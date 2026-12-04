@@ -26,6 +26,7 @@ typedef struct
 	float	  yaw;
 	int		  skin;
 	int		  frame;
+	byte	  scale; // ENTSCALE_ENCODE: 16 is the model's own size
 } terrain_prop_t;
 
 typedef struct
@@ -140,16 +141,18 @@ static qmodel_t *PropModel (const char *name)
 	return Mod_ForName (path, false);
 }
 
-static void AddProp (qmodel_t *model, const vec3_t origin, float yaw, int skin)
+static terrain_prop_t *AddProp (qmodel_t *model, const vec3_t origin, float yaw, int skin)
 {
 	if (!model || terrain_num_props == MAX_TERRAIN_PROPS)
-		return;
+		return NULL;
 	terrain_prop_t *p = &terrain_props[terrain_num_props++];
 	p->model = model;
 	VectorCopy (origin, p->origin);
 	p->yaw = yaw;
 	p->skin = skin;
 	p->frame = 0;
+	p->scale = ENTSCALE_DEFAULT;
+	return p;
 }
 
 static void AddGlow (const vec3_t origin, float radius, float r, float g, float b, float flicker)
@@ -216,6 +219,96 @@ static void BuildStrings (const terrain_t *t, uint32_t *rng)
 		VectorCopy (str->bulbs[str->num_bulbs / 2], mid);
 		const float *c = bulb_colors[terrain_num_strings % 4];
 		AddGlow (mid, 240.0f, 0.55f + 0.45f * c[0], 0.55f + 0.45f * c[1], 0.55f + 0.45f * c[2], 0.15f);
+	}
+}
+
+/*
+One statue, on the open floor with room for it whole at its size: its box's corners in the open (a
+few tries). NULL when there was no room.
+*/
+static terrain_prop_t *PlaceStatue (const terrain_t *t, uint32_t *rng, qmodel_t *model, float scale, vec3_t spot)
+{
+	const float reach = scale * 0.6f * q_max (q_max (fabsf (model->mins[0]), fabsf (model->maxs[0])), q_max (fabsf (model->mins[1]), fabsf (model->maxs[1])));
+	qboolean	room = false;
+	for (int attempt = 0; attempt < 12 && !room; ++attempt)
+	{
+		if (!PropFloor (t, rng, 48.0f, spot)) // (the field saturates near 63 units)
+			break;
+		spot[2] -= model->mins[2] * scale + 4.0f; // its base on the floor, a little sunk
+		room = true;
+		for (int k = 0; k < 8 && room; ++k)
+		{
+			const vec3_t q = {spot[0] + ((k & 1) ? reach : -reach), spot[1] + ((k & 2) ? reach : -reach),
+							  spot[2] + ((k & 4) ? model->maxs[2] : model->mins[2] + 24.0f) * scale};
+			room = Terrain_SampleWorld (t, q) > 0.0f;
+		}
+	}
+	terrain_prop_t *p = room ? AddProp (model, spot, PropFrac (rng) * 360.0f, 0) : NULL;
+	if (p)
+		p->scale = (byte)ENTSCALE_ENCODE (scale);
+	return p;
+}
+
+/*
+Viking statues from Mjolnir (progs/hyperborea in the engine pak), a few to a cave whatever its look:
+a kneeling horned warrior on his axe and a stone raven, made larger than life. They have their own
+random stream, so the style's own props stay where they were.
+*/
+static void AddStatues (const terrain_t *t)
+{
+	static const struct
+	{
+		const char *model;
+		float		scale;
+	} statues[] = {{"progs/hyperborea/statue_axeman.mdl", 2.4f}, {"progs/hyperborea/statue_raven.mdl", 1.25f}};
+	uint32_t rng = t->seed * 0x9e3779b1u + 0x7f4a7c15u;
+	if (!rng)
+		rng = 1;
+	const qboolean glacier = R_TerrainStyle_Get ()->props == TERRAIN_PROPS_GLACIER;
+	const int	   count = (int)(PropRandom (&rng) % 3) + (glacier ? 1 : 0); // 0 to 2, the glacier's 1 to 3
+	for (int i = 0; i < count; ++i)
+	{
+		const int kind = (int)(PropRandom (&rng) % 2);
+		qmodel_t *model = PropModel (statues[kind].model);
+		vec3_t	  spot;
+		if (!model || !PlaceStatue (t, &rng, model, statues[kind].scale, spot))
+			continue;
+		if (glacier)
+		{
+			spot[2] += model->maxs[2] * statues[kind].scale * 0.5f;
+			AddGlow (spot, 260.0f, 0.35f, 0.6f, 1.0f, 0.04f); // a cold light on the stone
+		}
+	}
+}
+
+/*
+The festive caves' seals (terrain_festive, festive.c): a carved stone seal on its plinth, a glowing
+ice seal on a pedestal of runes, and a stele carved with a mural of seals firing beams from their
+eyes; up to two to a cave, three in the glacier. Their own random stream too.
+*/
+static void AddSeals (const terrain_t *t)
+{
+	static const char *const seals[] = {"progs/hyperborea/statue_seal.mdl", "progs/hyperborea/statue_iceseal.mdl", "progs/hyperborea/mural_seal.mdl"};
+	if (!terrain_festive.value)
+		return;
+	uint32_t rng = t->seed * 0x85ebca6bu + 0x1b873593u;
+	if (!rng)
+		rng = 1;
+	const qboolean glacier = R_TerrainStyle_Get ()->props == TERRAIN_PROPS_GLACIER;
+	const int	   count = 1 + (int)(PropRandom (&rng) % 2) + (glacier ? 1 : 0); // 1 or 2, the glacier's 2 or 3
+	for (int i = 0; i < count; ++i)
+	{
+		const int kind = (int)(PropRandom (&rng) % 3);
+		qmodel_t *model = PropModel (seals[kind]);
+		vec3_t	  spot;
+		if (!model || !PlaceStatue (t, &rng, model, 1.0f, spot))
+			continue;
+		Con_DPrintf ("terrain: %s at %.0f %.0f %.0f\n", seals[kind], spot[0], spot[1], spot[2]);
+		if (kind == 1)
+		{
+			spot[2] += model->maxs[2] * 0.6f;
+			AddGlow (spot, 220.0f, 0.4f, 0.75f, 1.0f, 0.0f); // the ice seal's own glow
+		}
 	}
 }
 
@@ -305,6 +398,11 @@ void R_TerrainProps_Rebuild (const terrain_t *t)
 				}
 			}
 	}
+	if (set != TERRAIN_PROPS_NONE)
+	{
+		AddStatues (t);
+		AddSeals (t);
+	}
 	Con_DPrintf ("terrain: style %d props %d strings %d lights %d\n", R_TerrainStyle_Current (), terrain_num_props, terrain_num_strings, terrain_num_glows);
 }
 
@@ -312,6 +410,27 @@ void R_TerrainProps_Rebuild (const terrain_t *t)
 Client frame, from CL_UpdateTEnts: the props go into the visible entity list as temporary
 entities and their lights into cl_dlights, so monsters and the player's weapon see them too.
 */
+/*
+A point inside one of the cave's buildings (sv_ruins.c: brush models from maps/hyperborea/): the props
+are placed from the seed alone and do not know where the server stood them, so they are left out
+there when drawn.
+*/
+static qboolean InRuin (const vec3_t p)
+{
+	for (int i = 1; i < cl.num_entities; ++i)
+	{
+		const entity_t *e = &cl.entities[i];
+		if (!e->model || e->model->type != mod_brush || strncmp (e->model->name, "maps/hyperborea/", 16))
+			continue;
+		int a = 0;
+		while (a < 3 && p[a] > e->origin[a] + e->model->mins[a] - 16.0f && p[a] < e->origin[a] + e->model->maxs[a] + 16.0f)
+			++a;
+		if (a == 3)
+			return true;
+	}
+	return false;
+}
+
 void R_Terrain_AddEntities (void)
 {
 	if (!terrain_props_for || terrain_props_for != terrain_client || !r_terrain_props.value || R_TerrainStyle_Current () == 0)
@@ -319,7 +438,9 @@ void R_Terrain_AddEntities (void)
 	for (int i = 0; i < terrain_num_props; ++i)
 	{
 		const terrain_prop_t *p = &terrain_props[i];
-		entity_t			 *ent = CL_NewTempEntity ();
+		if (InRuin (p->origin))
+			continue;
+		entity_t *ent = CL_NewTempEntity ();
 		if (!ent)
 			break;
 		ent->model = p->model;
@@ -327,11 +448,14 @@ void R_Terrain_AddEntities (void)
 		ent->angles[1] = p->yaw;
 		ent->skinnum = p->skin;
 		ent->frame = p->frame;
+		ent->netstate.scale = p->scale;
 	}
 	for (int i = 0; i < terrain_num_glows; ++i)
 	{
 		const terrain_glow_t *g = &terrain_glows[i];
-		dlight_t			 *dl = CL_AllocDlight (TERRAIN_LIGHT_KEY + i);
+		if (InRuin (g->origin))
+			continue;
+		dlight_t *dl = CL_AllocDlight (TERRAIN_LIGHT_KEY + i);
 		VectorCopy (g->origin, dl->origin);
 		const float wobble = 1.0f - g->flicker * (0.5f + 0.5f * sinf ((float)cl.time * 9.0f + (float)i * 2.3f) * sinf ((float)cl.time * 3.7f + (float)i));
 		dl->radius = g->radius * wobble;
