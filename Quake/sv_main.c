@@ -3113,6 +3113,7 @@ void SV_Init (void)
 	extern cvar_t rcon_password;
 
 	SV_Terrain_Init ();
+	SV_Giant_Init ();
 
 	// FTE optimized world geometry checks
 	extern cvar_t sv_fte_recursivehullckeck;
@@ -6501,8 +6502,10 @@ void SV_SpawnServer (const char *server)
 	pr_global_struct->serverflags = svs.serverflags;
 
 	SV_Terrain_NewMap ();
+	SV_Giant_NewMap ();
 	ED_LoadFromFile (SV_Terrain_MapEntities (qcvm->worldmodel->entities));
 	SV_Terrain_PlaceEntities ();
+	SV_Giant_PlaceEntities ();
 
 	sv.active = true;
 
