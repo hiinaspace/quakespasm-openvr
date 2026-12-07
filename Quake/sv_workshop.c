@@ -723,6 +723,7 @@ the progs' own weapon is held back (attack_finished stays ahead of time).
 */
 void SV_Workshop_PreThink (edict_t *ent)
 {
+	SV_Flight_PreThink (ent); // a flight's vote keys, before anything reads the impulse
 	const int num = NUM_FOR_EDICT (ent);
 	if (!WS_Active () || num < 1 || num > MAX_SCOREBOARD || ent->free || ent->v.health <= 0)
 		return;

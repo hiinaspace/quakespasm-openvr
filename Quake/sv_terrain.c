@@ -423,6 +423,12 @@ static terrain_crawler_t *CrawlerFind (edict_t *ent)
 	return NULL;
 }
 
+// A crawler even while it is airborne (SV_Terrain_IsCrawler is true only while it clings to a surface).
+int SV_Terrain_IsCrawlerEnt (edict_t *ent)
+{
+	return sv_terrain_num_crawlers && CrawlerFind (ent) != NULL;
+}
+
 int SV_Terrain_IsCrawler (edict_t *ent)
 {
 	terrain_crawler_t *c = sv_terrain_num_crawlers ? CrawlerFind (ent) : NULL;
@@ -3023,6 +3029,7 @@ void SV_Terrain_Init (void)
 	SV_Enemies_Init ();
 	SV_Festive_Init ();
 	SV_Ruins_Init ();
+	SV_Flight_Init ();
 	Cmd_AddCommand ("terrain_spawnenemy", SV_Terrain_SpawnEnemy_f);
 	Cmd_AddCommand ("terrain_clearmonsters", SV_Terrain_ClearMonsters_f);
 }

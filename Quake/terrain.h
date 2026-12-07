@@ -305,6 +305,7 @@ void		SV_Enemies_Clear (void);
 void		SV_Enemies_Precache (void);
 int			SV_Enemies_Adopt (struct edict_s *ent, int kind); // 0 saucer, 1 yeti, 2 + n Santa's robot n
 int			SV_Enemies_IsSaucer (const struct edict_s *ent);
+const char *SV_Enemies_KindName (const struct edict_s *ent); // "saucer", "yeti", "robot0".."robot2"; NULL for any other monster
 int			SV_Enemies_MoveToGoal (struct edict_s *ent, struct edict_s *goal, float dist);
 const char *SV_Enemies_Sound (const struct edict_s *ent, const char *sample);
 void		SV_Enemies_Frame (void);
@@ -368,6 +369,7 @@ int		   SV_Terrain_BoxInBrushes (const float origin[3], const float mins[3], con
 float SV_Terrain_WalkNormal (void); // least floor normal z that counts as ground; steeper on terrain than BSP's 0.7
 int	 SV_Terrain_CrawlerFrame (struct edict_s *ent); // 1 when the edict is a surface crawler and was moved here
 int	 SV_Terrain_IsCrawler (struct edict_s *ent);
+int	 SV_Terrain_IsCrawlerEnt (struct edict_s *ent); // a crawler even while it leaps
 int	 SV_Terrain_RelaxedSteps (void);
 float SV_Terrain_MonsterFloorNormal (void);
 int		   SV_Terrain_MoveToGoal (struct edict_s *ent, struct edict_s *goal, float dist); // 1 when it stepped the monster along a route
@@ -399,5 +401,14 @@ typedef struct // read-only view of the lava particles for drawing (listen serve
 const terrain_lava_view_t *SV_Terrain_LavaView (void); // NULL when nothing to draw
 void R_Terrain_Update (void);
 void	   R_Terrain_FinishMeshing (void); // waits for chunks meshing on worker threads; call before changing or freeing terrain_client
+
+/* The tasting flight (sv_flight.c): a scripted run of paired fights with telemetry. docs/flight.md.
+ * Every hook returns at once when no flight is running. */
+extern int sv_flight_phase; // 0 when no flight is running (debug scripts read this)
+extern int sv_flight_cell;	// index of the current cell in play order
+void	   SV_Flight_Init (void);
+void	   SV_Flight_Frame (void);					 // once a server frame, after the entities have run
+void	   SV_Flight_PreThink (struct edict_s *ent); // before PlayerPreThink: reads and consumes vote impulses
+void	   SV_Flight_Damage (struct edict_s *ent);	 // the player's dmg_take/dmg_save/dmg_inflictor, just before the engine clears them
 
 #endif

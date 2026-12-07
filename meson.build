@@ -303,6 +303,7 @@ srcs = [
     'Quake/r_terrain_props.c',
     'Quake/r_terrain_tex.c',
     'Quake/sv_terrain.c',
+    'Quake/sv_flight.c',
     'Quake/sv_terrain_lava.c',
     'Quake/sv_terrain_worm.c',
     'Quake/sv_terrain_ice.c',

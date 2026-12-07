@@ -252,6 +252,20 @@ int SV_Enemies_Adopt (edict_t *ent, int kind)
 	return 1;
 }
 
+// "saucer", "yeti" or "robot0".."robot2" for a monster this file took over (dead or alive); NULL otherwise.
+const char *SV_Enemies_KindName (const edict_t *ent)
+{
+	static const char *const robot_names[] = {"robot0", "robot1", "robot2"};
+	const enemy_t			*e = num_enemies ? EnemyFind (ent) : NULL;
+	if (!e)
+		return NULL;
+	if (e->kind == KIND_SAUCER)
+		return "saucer";
+	if (e->kind == KIND_YETI)
+		return "yeti";
+	return robot_names[CLAMP (0, e->robot, 2)];
+}
+
 int SV_Enemies_IsSaucer (const edict_t *ent)
 {
 	const enemy_t *e = num_enemies ? EnemyFind (ent) : NULL;

@@ -12949,6 +12949,7 @@ void SV_Physics (void)
 		SV_Enemies_Frame ();  // the saucers' bolts and the yetis' snowballs
 		SV_Ruins_Frame ();	  // a loaded game's buildings
 		SV_Festive_Frame ();  // elves' costumes, the seal's barks
+		SV_Flight_Frame ();	  // the tasting flight, when one runs
 	}
 
 	if (!(sv_freezenonclients.value && qcvm == &sv.qcvm))
