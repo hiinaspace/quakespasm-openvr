@@ -1,0 +1,149 @@
+# Tasting flights
+
+A flight is a 20 to 25 minute solo run of short fights ("cells") that a playtester plays once.
+The fights come in pairs that differ in exactly one thing. After each pair the player says which
+fight was better, and the engine writes a JSON-lines file of what happened. One flight gives one
+file per player; a handful of files side by side say which variants to keep, drop or tune.
+
+Everything is engine side (`Quake/sv_flight.c`) and changes no QuakeC. It does nothing unless a
+flight is started.
+
+## Running one
+
+From a build in `build-drg` with `run/` as the basedir:
+
+    tests/flight-desktop.sh            # the built-in `first` flight
+    tests/flight-desktop.sh smoke      # two pairs with 8 second caps, for a quick look
+
+That starts the engine (`-novr`, skill 1), binds `[` to `flight_mark bad` and `]` to
+`flight_mark good`, and runs `flight <name>`. Any engine you already have can do the same from the
+console: `flight first`.
+
+During a flight:
+
+- A fight starts after a 3 second "Fight N of M" count. It ends when every monster is dead, when
+  its time cap passes (default 90 s), or when you die. Dying does not restart the map.
+- Press `[` or `]` whenever a moment felt bad or good. Each press is recorded with where you were
+  and what last hurt you.
+- After the second fight of a pair, the monsters go away and you are asked which fight was
+  better: `1` first, `2` second, `3` no difference (number keys, or `flight_vote 1|2|same`).
+  The vote has no time limit. Then a one-key tag, `1` annoying, `2` unfair, `3` confusing,
+  `4` great, `5` nothing to add (`flight_tag <word>|none`). The tag times out after 10 s as "none".
+- You never see which variant is which; the order inside each pair is shuffled from the seed.
+
+At the end the engine prints the result path and shows it on screen. The file is
+`<gamedir>/flight/<flight>-<player>-<YYYYMMDD-HHMMSS>.jsonl` (for the stock layout,
+`run/id1/flight/`). With `flight_demos 1` (the default) each fight also records a demo beside it,
+named by cell number so the name does not say which variant it was.
+
+Commands: `flight <name>` (local single-player server only), `flight_stop`, `flight_status`,
+`flight_skip` (end the current fight early), `flight_mark good|bad`, `flight_vote 1|2|same`,
+`flight_tag <word>|none`. Cvars: `flight_seed` (0 picks one from the clock; the value used is
+logged in the header, set it to repeat an order) and `flight_demos`.
+Every cvar a manifest changes is put back when the flight ends or is stopped.
+
+## Manifests
+
+A flight is a line-based text file, `flights/<name>.flight` in the game directory (found through the
+normal file search, so it can sit in a pak or loose). `first` and `smoke` are also built in; a file
+with the same name wins. Blank lines and lines starting `#` are ignored. Directives, one per line:
+
+    flight <name>             the flight's name (letters, digits, _ -)
+    pair <id>                 starts a pair; everything below belongs to it until the next pair
+    question <text>           what the player is asked after the pair
+    shell <map>               the map both fights load: drgarena (flat arena) or drgbox (cave)
+    shell.a <map>             ...or a different map for variant A only (shell.b for B)
+    cap <seconds>             time cap per fight, 3 to 900, default 90
+    pre <console command>     run before the map loads (cvars, mostly)
+    post <console command>    run when the player has spawned, before the count
+    pre.a / pre.b / post.a / post.b   the same, for one variant only
+
+Several commands on a line are separated by `;`. A pair's two cells are variant A and variant B:
+the common (`pre`, `post`) lines run in both, the `.a` or `.b` lines only in theirs. Make the two
+differ in one thing.
+
+What a cell starts from. Before each cell every cvar the flight mentions is reset to its original
+value, then a baseline is applied, then the pair's `pre` lines: `terrain_karst 0`, `terrain_seed 1`,
+`terrain_crawlers 0`, `terrain_crawler_types monster_demon1:1:60:0.5`, `terrain_crawler_pounce 360`,
+`terrain_worm 0`, `terrain_saucers 0`, `terrain_yetis 0`, `terrain_santabots 0`, `terrain_ruins 0`,
+`terrain_pathfind 1`, `deathmatch 0`, `coop 0`. So the cave's random population is off in every cell
+(that is `terrain_crawlers`, `terrain_worm`, `terrain_saucers`, `terrain_yetis`, `terrain_santabots`
+and `terrain_ruins`); a pair turns on only what it tests. The map's own stock monsters are removed
+when the player spawns (unless `terrain_karst` is on, which brings its own roster). Skill is whatever
+the game is running at; the header records it.
+
+Useful commands in `post`:
+
+- `flight_spawn <monster_x|saucer|yeti|robot0|robot1|robot2> [count] [mindist] [maxdist]` puts
+  monsters on free floor around the player (saucers in the air), at that distance range, from a
+  random sequence seeded by the flight seed and the pair, so both cells of a pair get the same places.
+- `terrain_wake` makes monsters hunt. In a flight it is held until the count ends, so nothing
+  attacks during "Fight N of M".
+- Any other console command works too (`terrain_spawnenemy`, `god`...), but `impulse 9` and similar
+  cheats are not needed: every cell gives the same kit (all weapons, 100 shells, 200 nails,
+  100 rockets, 200 cells, 100 health, no armor, super shotgun in hand).
+
+### Worked example: adding a pair
+
+Add to `flights/first.flight` (copy the built-in text into the file first), before the last pair:
+
+    pair ogre_count
+    question Which fight was the better ogre fight?
+    shell drgarena
+    cap 120
+    post.a flight_spawn monster_ogre 1 400 800
+    post.b flight_spawn monster_ogre 3 400 800
+    post terrain_wake
+
+The two fights differ only in how many ogres there are; the question names no variant. Run
+`tests/flight-desktop.sh first` and check the cells with `flight_status`. To try a pair alone, make a
+file with just `flight mine` and that pair and run `tests/flight-desktop.sh mine`.
+
+## The result file
+
+JSON lines, appended and flushed as things happen, so a crashed or quit run leaves a usable file
+(it just has no `footer`). All times are seconds; `t` is time since the fight started.
+
+| type | fields |
+| --- | --- |
+| `header` | `flight`, `schema` (1), `engine`, `player`, `date`, `seed`, `skill`, `gamedir`, `demos`, `pairs` (list of `id`, `question`, `first`: which variant the player met first, `a` or `b`) |
+| `cell_start` | `pair`, `variant` (`a`/`b`), `order` (1 or 2), `cell`, `shell`, `cap`, `load_s`, `commands`, `monsters`, `roster` (kind to count) |
+| `dmg` | `pair`, `variant`, `order`, `t`, `take`, `save` (absorbed by armor), `inflictor`, `attacker` (classname), `kind` (`saucer`, `yeti`, `robot0..2`, `crawler` or null), `health` after. Hits in the same server frame are merged. |
+| `monster` | `pair`, `variant`, `class`, `kind`, `health0`, `born`, `first_dmg` and `death` (seconds since the monster appeared, null if it did not happen), `stuck_total`, `stuck_longest` (seconds it was hunting but moved under 16 units in a second), `dist` (travelled), `hurt_player`, `closest` (nearest approach to the player) |
+| `mark` | `pair`, `variant`, `order`, `kind` (`good`/`bad`), `t`, `pos`, `angles`, `last_attacker`, `last_hit_ago`, `health` |
+| `cell_end` | `pair`, `variant`, `order`, `reason` (`cleared`, `cap`, `death`, `skip`, `stopped`), `duration`, `kills`, `total`, `dmg_total`, `dmg_by_class`, `terrain_ops` (digs during the fight), `pos` (the player once a second), `demo`, `player_health` |
+| `vote` | `pair`, `raw` (`1`, `2`, `same`: what was pressed), `variant` (`a`, `b`, `same`: resolved), `seconds` to answer |
+| `tag` | `pair`, `word` |
+| `footer` | `completed`, `duration`, `cells`, `note` |
+
+`tools/flight/summary.py FILE [MORE...]` prints it per pair (see below). `tests/flight_check.py FILE`
+checks a file's structure.
+
+## For agents helping a playtester
+
+Adding or changing a pair: edit the manifest as above, not the engine. Keep a pair to one
+difference, keep the question neutral (it must not name a variant), keep the cap short enough that a
+fight ends. New enemies or placements need `flight_spawn` kinds that already exist; anything else is
+an engine change. Check a changed manifest by running it (`tests/flight-desktop.sh <name>` or
+`tests/run-headless.sh tests/flight_first.gdb`, which walks every cell of `first`) and reading the
+`cell_start` roster and `load_s`: a cell that spawned fewer monsters than the pair says has a
+placement problem.
+
+Reading a result: `python3 -I tools/flight/summary.py run/id1/flight/<file>.jsonl`. For each pair it
+prints the question, the player's vote resolved to A, B or no difference, the tag, and per variant the
+fight length and how it ended, damage taken by attacker class, the median time a monster lived once
+first hurt, the total seconds monsters were stuck, and the marks. Several files together also get a
+vote tally per pair.
+
+What the numbers do and do not show:
+
+- Four players is a tiny sample. Treat a pair as keep, drop or tune evidence only when the votes are
+  near-unanimous and the numbers agree with them (the preferred variant is not the one with a stuck
+  or never-arriving enemy). A split vote means "no evidence", not "the same".
+- Order is shuffled, but a player can still prefer the second fight because they warmed up. Look at
+  whether votes follow the variant or follow the order.
+- Metrics and bots can show that an enemy is broken (stuck, never reached the player, killed the
+  player in seconds) but not that it is fun. Never decide a fun question from damage totals.
+- Marks and tags are the player's own words; the positions in a mark let you watch the moment in
+  the demo recorded for that cell.
+- Send the raw `.jsonl` back to whoever asked for it, unedited. Do not tidy or summarise it first.

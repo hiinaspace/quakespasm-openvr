@@ -394,6 +394,11 @@ With `developer 1` the seal props print where they stand.
 Debug commands: `terrain_probe`, `terrain_ents`, `terrain_wake`, `terrain_dig`, `terrain_fill`,
 `terrain_spawn`, `terrain_bench`, `terrain_clhash`.
 
+## Tasting flights
+
+A scripted 20 to 25 minute run of paired fights with votes and a JSON-lines log, for playtesters.
+See `docs/flight.md`. Start one with `tests/flight-desktop.sh`.
+
 ## Tests
 
 - `gcc -O2 -std=c11 -IQuake tests/terrain_fixture.c Quake/terrain.c Quake/terrain_ice.c -lm && ./a.out`

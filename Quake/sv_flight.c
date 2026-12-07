@@ -120,7 +120,7 @@ static const char flight_builtin_first[] =
 	"cap 120\n"
 	"shell.a drgarena\n"
 	"shell.b drgbox\n"
-	"pre.b terrain_seed 6\n"
+	"pre.b terrain_seed 18\n"
 	"post flight_spawn yeti 1 450 700\n"
 	"post terrain_wake\n"
 	"\n"
@@ -128,7 +128,7 @@ static const char flight_builtin_first[] =
 	"question Where was the saucer a better fight?\n"
 	"shell.a drgarena\n"
 	"shell.b drgbox\n"
-	"pre.b terrain_seed 1\n"
+	"pre.b terrain_seed 8\n"
 	"post flight_spawn saucer 2 350 600\n"
 	"post terrain_wake\n"
 	"\n"
@@ -675,6 +675,10 @@ static void Flight_Respawn (edict_t *ent)
 		PR_ExecuteProgram (pr_global_struct->SetNewParms);
 	pr_global_struct->self = EDICT_TO_PROG (ent);
 	PR_ExecuteProgram (pr_global_struct->PutClientInServer);
+	// the dead body's water state (-1 or -2 for a tossed corpse) is not a living player's; the private
+	// walk check reads it before the next physics frame recomputes it
+	ent->v.waterlevel = 0;
+	ent->v.watertype = CONTENTS_EMPTY;
 }
 
 static void Flight_Safe (edict_t *ent, qboolean safe)
@@ -1067,8 +1071,8 @@ static void Flight_Finish (qboolean completed, const char *why)
 		if (ent && ent->v.health > 0)
 		{
 			Flight_Safe (ent, false);
-			if (ent->v.movetype == MOVETYPE_NONE)
-				ent->v.movetype = MOVETYPE_WALK;
+
+
 		}
 		Flight_Leave (old);
 	}
@@ -1133,6 +1137,7 @@ static void Flight_StartCell (int ci)
 	}
 	fl.demo_on = flight_demos.value && cls.demorecording;
 	fl.last_t = 0;
+	fl.phase_t = Flight_Time (); // the new server's clock starts over
 }
 
 // The player is in the new map: tidy the cave, run the cell's post commands, give the loadout and
@@ -1176,7 +1181,6 @@ static void Flight_Spawned (void)
 	edict_t *ent = PLAYER ();
 	Flight_Loadout (ent);
 	Flight_Safe (ent, true);
-	ent->v.movetype = MOVETYPE_NONE; // held still for the countdown
 	Flight_Leave (old);
 	fl.last_t = Flight_Time ();
 	fl.next_print = 0;
@@ -1190,7 +1194,6 @@ static void Flight_BeginFight (void)
 	qcvm_t				*old = Flight_Enter ();
 	edict_t				*ent = PLAYER ();
 	Flight_Safe (ent, false);
-	ent->v.movetype = MOVETYPE_WALK;
 	fl.t0 = Flight_Time ();
 	fl.ops0 = Flight_OpCount ();
 	Flight_ScanMonsters (0);
@@ -1218,7 +1221,6 @@ static void Flight_VotePrep (void)
 	edict_t *ent = PLAYER ();
 	if (ent->v.health <= 0 || ent->v.deadflag != DEAD_NO)
 		Flight_Respawn (ent); // not the stock restart: that re-runs the map
-	ent->v.movetype = MOVETYPE_WALK;
 	ent->v.health = 100;
 	Flight_Safe (ent, true);
 	Flight_Leave (old);
@@ -1344,7 +1346,7 @@ void SV_Flight_Frame (void)
 	{
 	case FP_LOADING:
 		if (sv.state == ss_active && !strcmp (sv.name, fl.shell) && client->active && client->spawned && client->knowntoqc &&
-			now - fl.phase_t > 0.2)
+			cls.state == ca_connected && cls.signon == SIGNONS && now - fl.phase_t > 0.3)
 			Flight_Queue (ACT_SPAWNED);
 		else if (Sys_DoubleTime () - fl.load_wall0 > 90.0)
 			Flight_Finish (false, "the map never finished loading");
@@ -1493,13 +1495,16 @@ static void Flight_f (void)
 	J_Begin ("header");
 	J_Str ("flight", man.name);
 	J_Int ("schema", FLIGHT_SCHEMA);
-	J_Str ("engine", "vkQuake " VKQUAKE_VER_STRING " (built " __DATE__ ")");
+	J_Str ("engine", "vkQuake " VKQUAKE_VER_STRING " (Under the Workshop)");
 	J_Str ("player", fl.player);
 	if (tmv && strftime (stamp, sizeof (stamp), "%Y-%m-%dT%H:%M:%S", tmv))
 		J_Str ("date", stamp);
 	J_Int ("seed", (int)(fl.seed & 0x7fffffff));
 	J_Int ("skill", (int)skill.value);
-	J_Str ("gamedir", COM_GetGameNames (false));
+	{
+		const char *games = COM_GetGameNames (false);
+		J_Str ("gamedir", games && games[0] ? games : "id1");
+	}
 	J_Bool ("demos", flight_demos.value != 0);
 	J_Add (",\"pairs\":[");
 	for (int i = 0; i < man.num_pairs; ++i)
