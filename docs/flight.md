@@ -31,6 +31,9 @@ During a flight:
   `4` great, `5` nothing to add (`flight_tag <word>|none`). The tag times out after 10 s as "none".
 - You never see which variant is which; the order inside each pair is shuffled from the seed.
 
+While a flight runs, the Single Player menu (Escape, then Single Player) has two extra rows: "End this
+fight", where the cursor starts, and "Stop the flight". They do what `flight_skip` and `flight_stop` do.
+
 At the end the engine prints the result path and shows it on screen. The file is
 `<gamedir>/flight/<flight>-<player>-<YYYYMMDD-HHMMSS>.jsonl` (for the stock layout,
 `run/id1/flight/`). With `flight_demos 1` (the default) each fight also records a demo beside it,

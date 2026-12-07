@@ -1058,7 +1058,10 @@ int				m_singleplayer_cursor;
 static qboolean m_singleplayer_showlevels, m_singleplayer_showkarst;
 static void M_Menu_Karst_f (void);
 #define SINGLEPLAYER_KARST (3 + !!m_singleplayer_showlevels)
-#define SINGLEPLAYER_ITEMS (SINGLEPLAYER_KARST + !!m_singleplayer_showkarst)
+#define SINGLEPLAYER_FLIGHT (SINGLEPLAYER_KARST + !!m_singleplayer_showkarst)
+// During a tasting flight (sv_flight.c) two more rows: end the current fight, stop the whole flight.
+extern int sv_flight_phase;
+#define SINGLEPLAYER_ITEMS (SINGLEPLAYER_FLIGHT + (sv_flight_phase ? 2 : 0))
 
 static void M_Menu_SinglePlayer_f (void)
 {
@@ -1067,7 +1070,9 @@ static void M_Menu_SinglePlayer_f (void)
 	key_dest = key_menu;
 	m_state = m_singleplayer;
 	m_singleplayer_showkarst = COM_FileExists ("maps/drgbox.bsp", NULL);
-	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
+	if (sv_flight_phase)
+		m_singleplayer_cursor = SINGLEPLAYER_FLIGHT; // the likely reason to open the menu mid-flight
+	else if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
 		m_singleplayer_cursor = 0;
 }
 
@@ -1084,6 +1089,13 @@ static void M_SinglePlayer_Draw (cb_context_t *cbx)
 		M_DrawTransPic (cbx, 72, 92, Draw_CachePic ("gfx/sp_maps.lmp"));
 	if (m_singleplayer_showkarst)
 		M_PrintWhite (cbx, 74, 36 + SINGLEPLAYER_KARST * 20, "New Karst Cave");
+	if (sv_flight_phase)
+	{
+		M_PrintWhite (cbx, 74, 36 + SINGLEPLAYER_FLIGHT * 20, "End this fight");
+		M_PrintWhite (cbx, 74, 36 + (SINGLEPLAYER_FLIGHT + 1) * 20, "Stop the flight");
+	}
+	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS) // the flight ended while the menu was open
+		m_singleplayer_cursor = 0;
 
 	f = (int)(realtime * 10) % 6;
 
@@ -1122,6 +1134,14 @@ static void M_SinglePlayer_Key (int key)
 		if (m_singleplayer_showkarst && m_singleplayer_cursor == SINGLEPLAYER_KARST)
 		{
 			M_Menu_Karst_f ();
+			break;
+		}
+		if (sv_flight_phase && m_singleplayer_cursor >= SINGLEPLAYER_FLIGHT)
+		{
+			Cbuf_AddText (m_singleplayer_cursor == SINGLEPLAYER_FLIGHT ? "flight_skip\n" : "flight_stop\n");
+			IN_Activate ();
+			key_dest = key_game;
+			m_state = m_none;
 			break;
 		}
 		switch (m_singleplayer_cursor)
