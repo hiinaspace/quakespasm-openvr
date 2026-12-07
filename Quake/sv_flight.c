@@ -376,6 +376,8 @@ static struct
 	// the cell
 	qboolean cell_started, cell_ended, demo_on, wake_pending;
 	double	 t0, phase_t, next_print, last_t, tick_acc, pos_acc, vote_t0;
+	int		 target[3];		// edict numbers of the vote targets (0 = none)
+	qboolean fire_up;		// the fire button has been seen released since the vote opened
 	int		 ops0;
 	int		 kills, total_mon, num_mon, num_pos, num_class;
 	char	 demo[96];
@@ -393,6 +395,7 @@ static short flight_lookup[FLIGHT_LOOKUP];
 
 static cvar_t flight_seed = {"flight_seed", "0", CVAR_NONE};
 static cvar_t flight_demos = {"flight_demos", "1", CVAR_NONE};
+static cvar_t flight_vote_style = {"flight_vote_style", "1", CVAR_NONE}; // 0 keys only, 1 keys and shootable targets
 
 typedef struct
 {
@@ -521,13 +524,15 @@ static const char *Flight_PhaseName (void)
 static qcvm_t *Flight_Enter (void)
 {
 	qcvm_t *old = qcvm;
-	PR_SwitchQCVM (&sv.qcvm);
+	if (old != &sv.qcvm) // already inside the server (a think or a frame hook): nothing to switch
+		PR_SwitchQCVM (&sv.qcvm);
 	return old;
 }
 
 static void Flight_Leave (qcvm_t *old)
 {
-	PR_SwitchQCVM (old);
+	if (old != &sv.qcvm)
+		PR_SwitchQCVM (old);
 }
 
 static void Flight_Center (const char *text)
@@ -1037,6 +1042,7 @@ static void Flight_Track (double t)
  * ------------------------------------------------------------------------------------------ */
 
 static void Flight_StartCell (int ci);
+static void Flight_FreeTargets (void);
 
 static void Flight_Queue (int action)
 {
@@ -1060,6 +1066,7 @@ static void Flight_Finish (qboolean completed, const char *why)
 	if (fl.file)
 		fclose (fl.file);
 	fl.file = NULL;
+	Flight_FreeTargets ();
 	Flight_RestoreCvars ();
 	Flight_FreeSaved ();
 	if (fl.demo_on && cls.demorecording)
@@ -1214,6 +1221,123 @@ static void Flight_BeginFight (void)
 	Flight_SetPhase (FP_FIGHT);
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * Vote targets: three labelled balls in front of the player, shot to vote (no keys needed in VR).
+ * The server makes the entities (stock model, no QuakeC); the labels are drawn by the renderer from
+ * SV_Flight_TargetLabel. The aim is the weapon hand's pose when the command carries one, else the view.
+ * ------------------------------------------------------------------------------------------ */
+
+#define FLIGHT_TARGETS		 3
+#define FLIGHT_TARGET_MODEL	 "progs/lavaball.mdl"
+#define FLIGHT_TARGET_RADIUS 28.0f
+#define FLIGHT_TARGET_ARC	 38.0f // degrees between neighbours
+
+static const char *const flight_target_label[FLIGHT_TARGETS] = {"1 FIRST", "2 SECOND", "3 SAME"};
+static const char *const flight_target_raw[FLIGHT_TARGETS] = {"1", "2", "same"};
+static float			 flight_label_origin[FLIGHT_TARGETS][3];
+static int				 flight_label_count;
+
+static void Flight_FreeTargets (void)
+{
+	flight_label_count = 0;
+	if (!sv.active)
+	{
+		memset (fl.target, 0, sizeof (fl.target));
+		return;
+	}
+	qcvm_t *old = Flight_Enter ();
+	for (int i = 0; i < FLIGHT_TARGETS; ++i)
+	{
+		if (fl.target[i] > svs.maxclients && fl.target[i] < qcvm->num_edicts)
+		{
+			edict_t *ed = EDICT_NUM (fl.target[i]);
+			if (!ed->free && !strcmp (PR_GetString (ed->v.classname), "flight_target"))
+				ED_Free (ed);
+		}
+		fl.target[i] = 0;
+	}
+	Flight_Leave (old);
+}
+
+static void Flight_SpawnTargets (edict_t *player)
+{
+	flight_label_count = 0;
+	if (flight_vote_style.value < 1)
+		return;
+	const int model = SV_Precache_Model (FLIGHT_TARGET_MODEL);
+	vec3_t	  eye;
+	VectorAdd (player->v.origin, player->v.view_ofs, eye);
+	const float base = player->v.v_angle[1];
+	for (int i = 0; i < FLIGHT_TARGETS; ++i)
+	{
+		const float yaw = (base + (1 - i) * FLIGHT_TARGET_ARC) * ((float)M_PI / 180.0f);
+		vec3_t		dir = {cosf (yaw), sinf (yaw), 0.0f}, far, at;
+		VectorMA (eye, 176.0f, dir, far);
+		const trace_t tr = SV_Move (eye, vec3_origin, vec3_origin, far, MOVE_NOMONSTERS, player);
+		const float	  dist = q_max (tr.fraction * 176.0f - 32.0f, 48.0f); // short of a wall, but never on top of the player
+		VectorMA (eye, dist, dir, at);
+		at[2] -= 30.0f; // below the centre of the view, where the prompt text is
+		edict_t *ed = ED_Alloc ();
+		ed->v.classname = PR_SetEngineString ("flight_target");
+		ed->v.movetype = MOVETYPE_NONE;
+		ed->v.solid = SOLID_NOT;
+		ed->v.modelindex = (float)(sv.models[model] ? model : 0);
+		if (ed->v.modelindex)
+			ed->v.model = PR_SetEngineString (FLIGHT_TARGET_MODEL);
+		ed->v.effects = i == 0 ? 64.0f : i == 1 ? 128.0f : 192.0f; // EF_BLUE, EF_RED, both
+		VectorCopy (at, ed->v.origin);
+		SV_LinkEdict (ed, false);
+		fl.target[i] = NUM_FOR_EDICT (ed);
+		VectorCopy (at, flight_label_origin[i]);
+	}
+	flight_label_count = FLIGHT_TARGETS;
+}
+
+// For the renderer: where label `index` goes and what it says; false when no vote is showing it.
+qboolean SV_Flight_TargetLabel (int index, vec3_t origin, const char **label)
+{
+	if (!fl.running || sv_flight_phase != FP_VOTE || index < 0 || index >= flight_label_count)
+		return false;
+	VectorCopy (flight_label_origin[index], origin);
+	*label = flight_target_label[index];
+	return true;
+}
+
+// Which target the player's aim passes through (the nearest along the ray), or -1.
+static int Flight_TargetAimed (edict_t *player)
+{
+	const usercmd_t *cmd = &svs.clients[0].cmd;
+	vec3_t			 angles, eye, forward, right, up;
+	VectorCopy (player->v.v_angle, angles);
+	VectorAdd (player->v.origin, player->v.view_ofs, eye);
+	if (cmd->vr_active && cmd->vr_handpos_relative && VectorLength (cmd->vr_handpos) <= 96.0f && isfinite (cmd->vr_handrot[0]) && isfinite (cmd->vr_handrot[1]) &&
+		isfinite (cmd->vr_handrot[2]) && isfinite (cmd->vr_handpos[0]) && isfinite (cmd->vr_handpos[1]) && isfinite (cmd->vr_handpos[2]))
+	{
+		VectorAdd (player->v.origin, cmd->vr_handpos, eye);
+		VectorCopy (cmd->vr_handrot, angles);
+	}
+	AngleVectors (angles, forward, right, up);
+	int	  best = -1;
+	float best_t = 1e30f;
+	for (int i = 0; i < FLIGHT_TARGETS && i < flight_label_count; ++i)
+	{
+		vec3_t to;
+		VectorSubtract (flight_label_origin[i], eye, to);
+		const float along = DotProduct (to, forward);
+		if (along <= 0.0f)
+			continue;
+		const float off2 = DotProduct (to, to) - along * along;
+		if (off2 > FLIGHT_TARGET_RADIUS * FLIGHT_TARGET_RADIUS || along >= best_t)
+			continue;
+		const trace_t tr = SV_Move (eye, vec3_origin, vec3_origin, flight_label_origin[i], MOVE_NOMONSTERS, player);
+		if (tr.fraction < 1.0f)
+			continue; // rock in the way
+		best = i;
+		best_t = along;
+	}
+	return best;
+}
+
 static void Flight_VotePrep (void)
 {
 	Flight_Exec ("terrain_clearmonsters all");
@@ -1223,6 +1347,8 @@ static void Flight_VotePrep (void)
 		Flight_Respawn (ent); // not the stock restart: that re-runs the map
 	ent->v.health = 100;
 	Flight_Safe (ent, true);
+	fl.fire_up = false;
+	Flight_SpawnTargets (ent);
 	Flight_Leave (old);
 	fl.vote_t0 = Flight_Time ();
 	fl.next_print = 0;
@@ -1259,7 +1385,7 @@ static void Flight_Step_f (void)
 	}
 }
 
-static void Flight_Vote (const char *raw)
+static void Flight_Vote (const char *raw, const char *via)
 {
 	const flight_pair_t *pair = &man.pairs[fl.ci / 2];
 	const int			 first_b = fl.first_b[fl.ci / 2];
@@ -1269,8 +1395,10 @@ static void Flight_Vote (const char *raw)
 	J_Str ("raw", raw);
 	J_Str ("variant", resolved);
 	J_Num ("seconds", Flight_Time () - fl.vote_t0, 1);
+	J_Str ("via", via);
 	J_End ();
-	Con_Printf ("flight: vote recorded for %s\n", pair->id);
+	Flight_FreeTargets ();
+	Con_Printf ("flight: vote recorded for %s (%s)\n", pair->id, via);
 	fl.vote_t0 = Flight_Time ();
 	fl.next_print = 0;
 	Flight_SetPhase (FP_TAG);
@@ -1290,7 +1418,8 @@ static void Flight_Tag (const char *word)
 static void Flight_Prompt (void)
 {
 	if (sv_flight_phase == FP_VOTE)
-		Flight_Center (va ("%s\n\n1 = first fight   2 = second fight   3 = no difference", man.pairs[fl.ci / 2].question));
+		Flight_Center (va ("%s\n\n1 = first fight   2 = second fight   3 = no difference%s", man.pairs[fl.ci / 2].question,
+			flight_label_count ? "\n\nor shoot a labelled target" : ""));
 	else if (sv_flight_phase == FP_TAG)
 		Flight_Center ("Anything to add about those two fights?\n\n1 annoying   2 unfair   3 confusing   4 great   5 nothing to add");
 }
@@ -1310,8 +1439,25 @@ void SV_Flight_PreThink (edict_t *ent)
 		ent->v.button0 = ent->v.button1 = ent->v.button2 = 0;
 		return;
 	}
+	const qboolean fire = ent->v.button0 != 0;
 	if (sv_flight_phase == FP_COUNTDOWN || sv_flight_phase == FP_VOTE || sv_flight_phase == FP_TAG)
 		ent->v.button0 = 0; // no shooting while it counts down or asks
+	if (sv_flight_phase == FP_VOTE && flight_label_count)
+	{
+		// shooting at a target votes; the fire button must have been up once since the vote opened (and the
+		// vote open a moment), so a trigger still held from the fight casts nothing
+		if (!fire)
+			fl.fire_up = true;
+		else if (fl.fire_up && Flight_Time () - fl.vote_t0 >= 0.8)
+		{
+			const int hit = Flight_TargetAimed (ent);
+			if (hit >= 0)
+			{
+				Flight_Vote (flight_target_raw[hit], "target");
+				return;
+			}
+		}
+	}
 	if (!impulse)
 		return;
 	int pick = 0;
@@ -1325,7 +1471,7 @@ void SV_Flight_PreThink (edict_t *ent)
 	svs.clients[0].cmd.impulse = 0;
 	svs.clients[0].private_latched_impulse = 0;
 	if (sv_flight_phase == FP_VOTE)
-		Flight_Vote (pick == 3 ? "same" : pick == 1 ? "1" : "2");
+		Flight_Vote (pick == 3 ? "same" : pick == 1 ? "1" : "2", "key");
 	else
 		Flight_Tag (flight_tags[pick - 1]);
 }
@@ -1595,7 +1741,7 @@ static void Flight_Vote_f (void)
 	}
 	const char *a = Cmd_Argv (1);
 	if (!strcmp (a, "1") || !strcmp (a, "2") || !strcmp (a, "same"))
-		Flight_Vote (a);
+		Flight_Vote (a, "cmd");
 	else
 		Con_Printf ("flight_vote 1|2|same\n");
 }
@@ -1776,6 +1922,27 @@ static void Flight_DebugHurt_f (void)
 }
 
 /*
+flight_debug_lookat <n>
+Turns the player's view toward vote target n (1-3), for the vote-by-shooting test.
+*/
+static void Flight_DebugLookAt_f (void)
+{
+	const int n = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) - 1 : -1;
+	if (!sv.active || n < 0 || n >= flight_label_count)
+	{
+		Con_Printf ("flight_debug_lookat: no such target\n");
+		return;
+	}
+	vec3_t eye, d;
+	VectorAdd (PLAYER ()->v.origin, PLAYER ()->v.view_ofs, eye);
+	VectorSubtract (flight_label_origin[n], eye, d);
+	cl.viewangles[PITCH] = -atan2f (d[2], sqrtf (d[0] * d[0] + d[1] * d[1])) * (180.0f / (float)M_PI);
+	cl.viewangles[YAW] = atan2f (d[1], d[0]) * (180.0f / (float)M_PI);
+	Con_Printf ("flight_debug_lookat: target %d at %.0f %.0f %.0f, view now %.1f %.1f\n", n + 1, flight_label_origin[n][0], flight_label_origin[n][1], flight_label_origin[n][2],
+		cl.viewangles[PITCH], cl.viewangles[YAW]);
+}
+
+/*
 flight_probe
 Prints how open the space around the player is: the free distance along 24 horizontal directions
 (out to 1600 units) and straight up, to pick caves for a manifest.
@@ -1812,6 +1979,7 @@ void SV_Flight_Init (void)
 {
 	Cvar_RegisterVariable (&flight_seed);
 	Cvar_RegisterVariable (&flight_demos);
+	Cvar_RegisterVariable (&flight_vote_style);
 	Cmd_AddCommand ("flight", Flight_f);
 	Cmd_AddCommand ("flight_stop", Flight_Stop_f);
 	Cmd_AddCommand ("flight_status", Flight_Status_f);
@@ -1824,5 +1992,6 @@ void SV_Flight_Init (void)
 	Cmd_AddCommand ("flight_probe", Flight_Probe_f);
 	Cmd_AddCommand ("flight_debug_kill", Flight_DebugKill_f);
 	Cmd_AddCommand ("flight_debug_hurtme", Flight_DebugHurt_f);
+	Cmd_AddCommand ("flight_debug_lookat", Flight_DebugLookAt_f);
 	memset (flight_lookup, 0xff, sizeof (flight_lookup));
 }

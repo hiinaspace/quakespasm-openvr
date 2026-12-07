@@ -2763,6 +2763,8 @@ R_DrawParticlesTask
 ================
 */
 static void R_DrawCoopNametags (cb_context_t *cbx);
+static void R_DrawFlightLabels (cb_context_t *cbx);
+qboolean	SV_Flight_TargetLabel (int index, vec3_t origin, const char **label); // sv_flight.c
 static void R_DrawCoopFilledSilhouettes (cb_context_t *cbx);
 static void R_DrawCoopPlayerOutlines (cb_context_t *cbx);
 static void R_DrawCoopWheelSelectedSilhouette (cb_context_t *cbx);
@@ -2788,7 +2790,10 @@ static void R_DrawParticlesTask (void *unused)
 	R_SceneViewport (fte_blend_cbx, 0.0f);
 	R_DrawCoopFilledSilhouettes (fte_blend_cbx);
 	if (!vulkan_globals.stereo_active)
+	{
 		R_DrawCoopNametags (fte_blend_cbx);
+		R_DrawFlightLabels (fte_blend_cbx);
+	}
 }
 
 static void R_CoopPlayerShirtColor (int player, float boost, float min_peak, vec3_t color)
@@ -2978,6 +2983,28 @@ static void R_DrawCoopNametags (cb_context_t *cbx)
 	R_EndDebugUtilsLabel (cbx);
 }
 
+/* The tasting flight's vote targets (sv_flight.c) are plain entities; this puts their words next to
+ * them, as world text like the co-op tags so it follows each eye in VR. Nothing outside a vote. */
+static void R_DrawFlightLabels (cb_context_t *cbx)
+{
+	extern gltexture_t *char_texture;
+	const vec3_t black = {0, 0, 0}, gold = {1.0f, 0.85f, 0.3f};
+	if (!char_texture || !sv.active)
+		return;
+	for (int i = 0; i < 3; ++i)
+	{
+		vec3_t		origin, shadow_origin;
+		const char *label;
+		if (!SV_Flight_TargetLabel (i, origin, &label))
+			continue;
+		origin[2] += 26.0f;
+		VectorMA (origin, 0.6f, vright, shadow_origin);
+		VectorMA (shadow_origin, -0.6f, vup, shadow_origin);
+		Draw_String_3DColor (cbx, shadow_origin, vright, vup, 6.0f, label, black, 0.8f);
+		Draw_String_3DColor (cbx, origin, vright, vup, 6.0f, label, gold, 1.0f);
+	}
+}
+
 /*
 ================
 R_DrawViewModelTask
@@ -3018,6 +3045,7 @@ static void R_DrawViewModelTask (void *unused)
 		R_DrawCoopPlayerOutlines (cbx);
 		R_DrawCoopWheelSelectedSilhouette (cbx);
 		R_DrawCoopNametags (cbx);
+		R_DrawFlightLabels (cbx);
 		if (foreground_wheel)
 		{
 			const VkClearAttachment depth_clear = {

@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Summarises tasting-flight result files. Usage: python3 -I tools/flight/summary.py FILE.jsonl [MORE.jsonl ...]
 Per pair: the question, each player's vote resolved to A/B/same plus tag, and per variant the
-duration, how the fight ended, damage taken by attacker class, median monster lifetime under fire
+duration, how the fight ended, damage taken by attacker class (own grenades and rockets are "self"), median monster lifetime under fire
 (first damage to death), total stuck seconds and marks. Standard library only."""
 import json
 import statistics
 import sys
+
+
+def attacker_label(name):
+    """The engine logs damage the player did to themselves (their own grenades, rockets) with attacker "player"."""
+    return "self" if name == "player" else name
 
 
 def load(path):
@@ -40,7 +45,7 @@ def summarise(path):
         print(f"\n   [{pid}] {p['question']}")
         label = {"a": "A", "b": "B", "same": "no difference"}
         print(f"     vote: {label.get(vote['variant'], '?') if vote else 'none recorded'}"
-              + (f" (key {vote['raw']}, {vote['seconds']} s to answer)" if vote else "")
+              + (f" (answer {vote['raw']}{', via ' + vote['via'] if vote.get('via') else ''}, {vote['seconds']} s to answer)" if vote else "")
               + f"   tag: {tag['word'] if tag else '-'}   first fight was {p['first'].upper()}")
         out[pid] = vote["variant"] if vote else None
         for v in ("a", "b"):
@@ -53,7 +58,7 @@ def summarise(path):
             life = [m["death"] - m["first_dmg"] for m in mons if m.get("death") is not None and m.get("first_dmg") is not None]
             stuck = sum(m.get("stuck_total", 0) for m in mons)
             marks = [r for r in recs if r["type"] == "mark" and r["pair"] == pid and r["variant"] == v]
-            dmg = ", ".join(f"{k} {int(x)}" for k, x in sorted(ce["dmg_by_class"].items(), key=lambda kv: -kv[1])) or "none"
+            dmg = ", ".join(f"{attacker_label(k)} {int(x)}" for k, x in sorted(ce["dmg_by_class"].items(), key=lambda kv: -kv[1])) or "none"
             med = f"{statistics.median(life):.1f} s (n={len(life)})" if life else "n/a"
             ml = f"{ce['kills']}/{ce['total']} down"
             print(f"     {v.upper()}: {ce['duration']:.0f} s, ended by {ce['reason']}, {ml}; damage taken {int(ce['dmg_total'])} ({dmg})")
