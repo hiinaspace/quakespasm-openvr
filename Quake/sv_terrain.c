@@ -2851,6 +2851,30 @@ void SV_Terrain_SendToClient (client_t *client)
 	}
 }
 
+// True once every client that can be sent the Karst result has been sent it (also with no clients).
+qboolean SV_Terrain_KarstResultsSent (void)
+{
+	for (int i = 0; i < svs.maxclients; ++i)
+		if (sv_terrain_sent[i].live && !sv_terrain_sent[i].result_sent)
+			return false;
+	return true;
+}
+
+// Debug: ends the Karst Survey the way reaching the beacon does (for tests that cannot play it).
+static void SV_Karst_Finish_f (void)
+{
+	if (!sv.active || !sv_karst_version || !karst_beacon || karst_finished)
+	{
+		Con_Printf ("karst_finish: no Karst Survey running\n");
+		return;
+	}
+	karst_result_seconds = (int)CLAMP (0.0, qcvm->time - karst_started, 86400.0);
+	karst_result_total = (int)pr_global_struct->total_monsters;
+	karst_result_kills = (int)pr_global_struct->killed_monsters;
+	karst_finished = 1;
+	Con_Printf ("Karst Survey ended by karst_finish\n");
+}
+
 static void SV_Karst_Features_f (void)
 {
 	static const struct { const char *name; unsigned bit; } options[] = {
@@ -3020,6 +3044,7 @@ void SV_Terrain_Init (void)
 	Cmd_AddCommand ("karst_features", SV_Karst_Features_f);
 	Cmd_AddCommand ("karst_rebuild", SV_Karst_Rebuild_f);
 	Cmd_AddCommand ("karst_next", SV_Karst_Next_f);
+	Cmd_AddCommand ("karst_finish", SV_Karst_Finish_f);
 	Cmd_AddCommand ("terrain_wake", SV_Terrain_Wake_f);
 	Cmd_AddCommand ("terrain_flare", SV_Terrain_Flare_f);
 	SV_Terrain_WormInit ();

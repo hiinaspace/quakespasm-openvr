@@ -164,6 +164,7 @@ void Terrain_GenerateKarstVaults (terrain_t *t, const int relief[RELIEF_PARAM_CO
 void Terrain_KarstGlacierLayout (const terrain_t *t, unsigned features, terrain_karst_layout_t *layout);
 void Terrain_GenerateKarstGlacier (terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features);
 int SV_Terrain_KarstComplete (void);
+qboolean SV_Terrain_KarstResultsSent (void);
 const char *SV_Terrain_MapEntities (const char *original);
 
 void	   Terrain_Generate (terrain_t *t); // carves the seed's cave with ordinary dig ops

@@ -1,0 +1,282 @@
+/*
+ * The coop hub (see docs/coop.md). Stock QuakeC only: the hub map's portals are trigger_changelevel
+ * entities whose "map" key is a reserved name below. Host_Changelevel_f asks SV_Hub_Portal before it
+ * looks for a BSP, so touching a portal runs the entry's action. SV_Hub_Frame prints each portal's
+ * label to players who walk up to it and, for a cave entered from the hub, takes everyone back to
+ * the hub after the Karst Survey is complete. GPL-2.0-or-later, as the rest of the engine.
+ */
+#include "quakedef.h"
+#include "terrain.h"
+#include "sv_hub.h"
+#include <time.h>
+
+static cvar_t terrain_hub = {"terrain_hub", "", CVAR_NONE};				// map to return to after a Karst Survey; empty: no hub
+static cvar_t terrain_hub_dwell = {"terrain_hub_dwell", "15", CVAR_NONE}; // seconds the result stays up before the return
+static cvar_t terrain_hub_cave = {"terrain_hub_cave", "drgbox", CVAR_NONE}; // the map a Karst portal loads
+
+#define HUB_MAX_PORTALS 8
+#define HUB_LABEL_REPEAT 3.0   // seconds between repeats of a label while a player stays near
+#define HUB_LABEL_RANGE	 96.0f // horizontal reach beyond a portal volume
+#define HUB_LABEL_RANGE_Z 64.0f
+#define HUB_COOLDOWN	 3.0 // seconds a portal that stays on the level ignores further touches
+
+typedef int (*hub_action_t) (char *map, size_t size);
+
+typedef struct
+{
+	const char	*name;	 // the reserved "map" value
+	const char	*label;	 // centerprint near the portal
+	hub_action_t action; // SV_HUB_LEVEL or SV_HUB_HANDLED
+} hub_entry_t;
+
+static int Hub_KarstNew (char *map, size_t size);
+static int Hub_FlightFirst (char *map, size_t size);
+
+// The one table of reserved names. To add a portal, add a line here and an action above it.
+static const hub_entry_t hub_table[] = {
+	{"karst_new", "KARST SURVEY\nStep in for a new cave\nfresh seed every time", Hub_KarstNew},
+	{"flight_first", "TASTING FLIGHT\nStep in to start it", Hub_FlightFirst},
+};
+
+static struct
+{
+	int	  edict;
+	int	  entry;
+} hub_portals[HUB_MAX_PORTALS];
+static int	  hub_num_portals;
+static double hub_last_label[MAX_SCOREBOARD][HUB_MAX_PORTALS];
+static unsigned hub_last_seed, hub_run_count;
+static qboolean hub_run_pending; // a Karst portal started the level that is loading
+static qboolean hub_run;		 // this level is a cave entered from the hub
+static qboolean hub_returning;
+static double	hub_complete_at;
+static double	hub_unlock_at;
+
+static void Hub_Centerprint (client_t *client, const char *text)
+{
+	if (client->message.overflowed || client->message.cursize + (int)strlen (text) + 4 > client->message.maxsize / 2)
+		return;
+	MSG_WriteByte (&client->message, svc_centerprint);
+	MSG_WriteString (&client->message, text);
+}
+
+static void Hub_CenterprintAll (const char *text)
+{
+	for (int i = 0; i < svs.maxclients; ++i)
+		if (svs.clients[i].active && svs.clients[i].spawned)
+			Hub_Centerprint (&svs.clients[i], text);
+}
+
+// A seed that differs from the last one handed out (and from the cvar's current value the first time).
+static unsigned Hub_NewSeed (void)
+{
+	if (!hub_last_seed)
+		hub_last_seed = (unsigned)Cvar_VariableValue ("terrain_seed");
+	unsigned x = (unsigned)time (NULL) * 2654435761u ^ (unsigned)(Sys_DoubleTime () * 1000000.0) ^ (++hub_run_count * 0x9e3779b9u);
+	x ^= x >> 16;
+	x *= 0x7feb352du;
+	x ^= x >> 15;
+	x *= 0x846ca68bu;
+	x ^= x >> 16;
+	unsigned seed = 1 + x % 80; // the Karst menu's range
+	if (seed == hub_last_seed)
+		seed = seed % 80 + 1;
+	return hub_last_seed = seed;
+}
+
+// The same settings M_KarstLaunch applies for its default cave type (glacier, every feature on), a
+// new seed, and the current maxplayers and coop. Skill and the crawler count stay as the server has them.
+static int Hub_KarstNew (char *map, size_t size)
+{
+	const char *cave = terrain_hub_cave.string;
+	char		path[MAX_QPATH];
+	q_snprintf (path, sizeof (path), "maps/%s.bsp", cave);
+	if (!*cave || !COM_FileExists (path, NULL))
+	{
+		Con_Printf ("hub: the Karst portal needs %s in the game data\n", path);
+		Hub_CenterprintAll ("The cave map is missing from the server.");
+		return SV_HUB_HANDLED;
+	}
+	if (deathmatch.value)
+		Con_Printf ("hub: deathmatch is on, so the cave map will not get a cave (use coop 1, deathmatch 0)\n");
+	const unsigned seed = Hub_NewSeed ();
+	Cvar_SetValue ("terrain_karst", TERRAIN_KARST_GLACIER_VERSION);
+	Cvar_SetValue ("terrain_karst_features", KARST_FULL_ALL);
+	Cvar_SetValue ("terrain_seed", (float)seed);
+	Con_Printf ("hub: new Karst cave on %s, seed %u, %d players, coop %d\n", cave, seed, svs.maxclients, (int)coop.value);
+	hub_run_pending = true;
+	q_strlcpy (map, cave, size);
+	return SV_HUB_LEVEL;
+}
+
+// The tasting flight is single-player today. This is the one function a coop flight replaces.
+static int Hub_FlightFirst (char *map, size_t size)
+{
+	(void)map;
+	(void)size;
+	if (svs.maxclients == 1)
+	{
+		Con_Printf ("hub: starting the tasting flight\n");
+		Cbuf_AddText ("flight first\n");
+	}
+	else
+	{
+		Con_Printf ("hub: coop flights are not available yet\n");
+		Hub_CenterprintAll ("Coop flights are not available yet.\nThe tasting flight is single player for now.");
+	}
+	return SV_HUB_HANDLED;
+}
+
+/*
+Called by changelevel before it looks for a BSP. SV_HUB_LEVEL: go on with the map written to `map`.
+SV_HUB_HANDLED: the portal did its work; touches are ignored for a moment so a player standing in
+the volume does not repeat it every frame.
+*/
+int SV_Hub_Portal (const char *name, char *map, size_t size)
+{
+	for (size_t i = 0; i < countof (hub_table); ++i)
+	{
+		if (q_strcasecmp (name, hub_table[i].name))
+			continue;
+		const int result = hub_table[i].action (map, size);
+		if (result == SV_HUB_HANDLED)
+			hub_unlock_at = Sys_DoubleTime () + HUB_COOLDOWN; // changelevel_issued is cleared by SV_Hub_Frame then
+		return result;
+	}
+	return SV_HUB_NOT_PORTAL;
+}
+
+static void Hub_Portal_f (void)
+{
+	if (Cmd_Argc () != 2)
+	{
+		Con_Printf ("hub_portal <name>: does what touching that portal does (karst_new, flight_first)\n");
+		return;
+	}
+	if (!sv.active)
+	{
+		Con_Printf ("hub_portal: no server\n");
+		return;
+	}
+	Cbuf_AddText (va ("changelevel %s\n", Cmd_Argv (1)));
+}
+
+static const char *Hub_FieldString (edict_t *ent, const char *field)
+{
+	ddef_t *def = ED_FindField (field);
+	if (!def || (def->type & ~DEF_SAVEGLOBAL) != ev_string)
+		return "";
+	return COM_SkipSpace (PR_GetString (GetEdictFieldValue (ent, def->ofs)->string));
+}
+
+// Called once the map's entities exist: finds the portals and settles whether this is a hub-launched cave.
+void SV_Hub_NewMap (void)
+{
+	hub_num_portals = 0;
+	memset (hub_last_label, 0, sizeof (hub_last_label));
+	hub_run = hub_run_pending;
+	hub_run_pending = false;
+	hub_returning = false;
+	hub_complete_at = 0;
+	hub_unlock_at = 0;
+	for (int e = svs.maxclients + 1; e < qcvm->num_edicts && hub_num_portals < HUB_MAX_PORTALS; ++e)
+	{
+		edict_t *ent = EDICT_NUM (e);
+		if (ent->free || strcmp (PR_GetString (ent->v.classname), "trigger_changelevel"))
+			continue;
+		const char *map = Hub_FieldString (ent, "map");
+		for (size_t i = 0; i < countof (hub_table); ++i)
+		{
+			if (q_strcasecmp (map, hub_table[i].name))
+				continue;
+			hub_portals[hub_num_portals].edict = e;
+			hub_portals[hub_num_portals++].entry = (int)i;
+			Con_Printf ("hub: portal %s at edict %d\n", hub_table[i].name, e);
+			break;
+		}
+	}
+	if (hub_run)
+		Con_Printf ("hub: this cave was entered from the hub; extraction returns to \"%s\"\n", terrain_hub.string);
+}
+
+static void Hub_Labels (void)
+{
+	const double now = Sys_DoubleTime ();
+	for (int c = 0; c < svs.maxclients; ++c)
+	{
+		client_t *client = &svs.clients[c];
+		if (!client->active || !client->spawned || !client->edict || client->edict->v.health <= 0)
+			continue;
+		const float *o = client->edict->v.origin;
+		for (int p = 0; p < hub_num_portals; ++p)
+		{
+			edict_t *portal = EDICT_NUM (hub_portals[p].edict);
+			if (portal->free)
+				continue;
+			qboolean near = true;
+			for (int i = 0; i < 3 && near; ++i)
+			{
+				const float lo = portal->v.origin[i] + portal->v.mins[i], hi = portal->v.origin[i] + portal->v.maxs[i];
+				const float reach = i == 2 ? HUB_LABEL_RANGE_Z : HUB_LABEL_RANGE;
+				near = o[i] >= lo - reach && o[i] <= hi + reach;
+			}
+			if (!near)
+			{
+				hub_last_label[c][p] = 0;
+				continue;
+			}
+			if (now - hub_last_label[c][p] >= HUB_LABEL_REPEAT)
+			{
+				Hub_Centerprint (client, hub_table[hub_portals[p].entry].label);
+				hub_last_label[c][p] = now;
+			}
+		}
+	}
+}
+
+static qboolean Hub_ResultsSentToAll (void)
+{
+	return SV_Terrain_KarstResultsSent ();
+}
+
+// Every server frame, also while the world is frozen at the end of a Karst Survey.
+void SV_Hub_Frame (void)
+{
+	if (!sv.active)
+		return;
+	const double now = Sys_DoubleTime ();
+	if (hub_unlock_at && now >= hub_unlock_at)
+	{
+		hub_unlock_at = 0;
+		svs.changelevel_issued = false; // a portal that stayed on the level can be used again
+	}
+	if (hub_num_portals)
+		Hub_Labels ();
+	if (!hub_run || hub_returning || !terrain_hub.string[0] || !SV_Terrain_KarstComplete () || !Hub_ResultsSentToAll ())
+		return;
+	if (!hub_complete_at)
+	{
+		hub_complete_at = now;
+		Con_Printf ("hub: returning to \"%s\" in %.0f seconds\n", terrain_hub.string, terrain_hub_dwell.value);
+	}
+	if (now - hub_complete_at < terrain_hub_dwell.value)
+		return;
+	char path[MAX_QPATH];
+	q_snprintf (path, sizeof (path), "maps/%s.bsp", terrain_hub.string);
+	hub_returning = true;
+	if (!COM_FileExists (path, NULL))
+	{
+		Con_Printf ("hub: cannot return, %s is missing\n", path);
+		return;
+	}
+	Con_Printf ("hub: back to %s\n", terrain_hub.string);
+	Cbuf_AddText (va ("changelevel %s\n", terrain_hub.string));
+}
+
+void SV_Hub_Init (void)
+{
+	Cvar_RegisterVariable (&terrain_hub);
+	Cvar_RegisterVariable (&terrain_hub_dwell);
+	Cvar_RegisterVariable (&terrain_hub_cave);
+	Cmd_AddCommand ("hub_portal", Hub_Portal_f);
+}

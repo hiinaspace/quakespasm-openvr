@@ -21,6 +21,8 @@ From a `nix develop` build in `build-drg` with `run/` as the basedir:
 
 Sections below: "Ice worm", "Falling ice", "Particle lava".
 
+Coop server with a hub map and portals to a new cave each time: `docs/coop.md`.
+
 ## Run it
 
 1. Compile `tests/maps/drgbox.map` with `qbsp` from ericw-tools and put `drgbox.bsp` in

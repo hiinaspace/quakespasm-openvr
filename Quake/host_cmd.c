@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "sv_hub.h"
 #include "terrain.h"
 extern cvar_t sv_autosave, sv_autosave_interval;
 #include "q_ctype.h"
@@ -1751,9 +1752,14 @@ static void Host_Changelevel_f (void)
 		Con_Printf ("Only the server may changelevel\n");
 		return;
 	}
+	// the coop hub's portals are reserved names, not maps
+	char portal_map[MAX_QPATH];
+	const int portal = SV_Hub_Portal (Cmd_Argv (1), portal_map, sizeof (portal_map));
+	if (portal == SV_HUB_HANDLED)
+		return;
 	Host_SavegameDrain ();
 
-	if (autoload.value && sv.lastsave[0] && !q_strcasecmp (sv.name, Cmd_Argv (1)) && current_skill == (int)(skill.value + 0.5) && svs.maxclients == 1 &&
+	if (portal == SV_HUB_NOT_PORTAL && autoload.value && sv.lastsave[0] && !q_strcasecmp (sv.name, Cmd_Argv (1)) && current_skill == (int)(skill.value + 0.5) && svs.maxclients == 1 &&
 		!cl.intermission && svs.clients[0].active && (svs.clients[0].edict->v.health <= 0))
 	{
 		Cbuf_AddText ("\nrestart\n");
@@ -1761,7 +1767,7 @@ static void Host_Changelevel_f (void)
 	}
 
 	// johnfitz -- check for client having map before anything else
-	q_snprintf (level, sizeof (level), "maps/%s.bsp", Cmd_Argv (1));
+	q_snprintf (level, sizeof (level), "maps/%s.bsp", portal == SV_HUB_LEVEL ? portal_map : Cmd_Argv (1));
 	if (!COM_FileExists (level, NULL))
 		Host_Error ("cannot find map %s", level);
 	// johnfitz
@@ -1771,7 +1777,7 @@ static void Host_Changelevel_f (void)
 	key_dest = key_game; // remove console or menu
 	PR_SwitchQCVM (&sv.qcvm);
 	SV_SaveSpawnparms ();
-	q_strlcpy (level, Cmd_Argv (1), sizeof (level));
+	q_strlcpy (level, portal == SV_HUB_LEVEL ? portal_map : Cmd_Argv (1), sizeof (level));
 	SV_SpawnServer (level);
 	PR_SwitchQCVM (NULL);
 	// also issue an error if spawn failed -- O.S.

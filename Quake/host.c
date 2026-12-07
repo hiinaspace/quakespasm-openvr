@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // host.c -- coordinates spawning and killing of local servers
 
 #include "quakedef.h"
+#include "sv_hub.h"
 #include "terrain.h"
 #include "addon_catalog.h"
 #include "bgmusic.h"
@@ -1037,6 +1038,8 @@ void Host_ServerFrame (void)
 		SV_FinishPrivateUsercmds ();
 		Host_AutosaveFrame ();
 	}
+
+	SV_Hub_Frame (); // also while a finished Karst Survey has the world frozen
 
 	if (sv_speeds.value)
 		t2 = Sys_DoubleTime ();

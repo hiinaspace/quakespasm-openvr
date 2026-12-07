@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <errno.h>
 #include "quakedef.h"
+#include "sv_hub.h"
 #include "terrain.h"
 #include "skyroom_metadata.h"
 #include "pmove.h"
@@ -3119,6 +3120,7 @@ void SV_Init (void)
 	extern cvar_t rcon_password;
 
 	SV_Terrain_Init ();
+	SV_Hub_Init ();
 
 	// FTE optimized world geometry checks
 	extern cvar_t sv_fte_recursivehullckeck;
@@ -6512,6 +6514,7 @@ void SV_SpawnServer (const char *server)
 	SV_Terrain_NewMap ();
 	ED_LoadFromFile (SV_Terrain_MapEntities (qcvm->worldmodel->entities));
 	SV_Terrain_PlaceEntities ();
+	SV_Hub_NewMap ();
 
 	sv.active = true;
 
