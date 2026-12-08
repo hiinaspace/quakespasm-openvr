@@ -3,13 +3,13 @@
 # headless sway (wlroots) session. Used for the scripted terrain checks.
 #   tests/run-headless.sh tests/terrain_play.gdb [basedir]     (basedir defaults to ./run)
 # DRG_ARGS holds extra engine arguments placed before the map loads, e.g. "-game ad".
-# Output: <basedir>/id1/condump.txt, screenshots beside it, engine log in $TMPDIR/drg-headless.log
+# Output: <basedir>/id1/condump.txt, screenshots beside it, engine log in $TMPDIR/drg-headless.log (or $DRG_LOG)
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 script="$(realpath "$1")"
 base="$(realpath "${2:-$repo/run}")"
 work="$(mktemp -d)"
-log="${TMPDIR:-/tmp}/drg-headless.log"
+log="${DRG_LOG:-${TMPDIR:-/tmp}/drg-headless.log}"
 cat > "$work/job.sh" <<J
 #!/usr/bin/env bash
 cd "$repo"
