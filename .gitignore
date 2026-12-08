@@ -47,3 +47,4 @@ helgrind.log
 # Local release settings and Python caches (never distribution inputs).
 Packaging/Release/local*.json
 Packaging/**/__pycache__/
+tools/flight/__pycache__/
