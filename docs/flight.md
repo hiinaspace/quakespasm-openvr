@@ -26,9 +26,12 @@ During a flight:
 - Press `[` or `]` whenever a moment felt bad or good. Each press is recorded with where you were
   and what last hurt you.
 - After the second fight of a pair, the monsters go away and you are asked which fight was
-  better: `1` first, `2` second, `3` no difference (number keys, or `flight_vote 1|2|same`).
-  The vote has no time limit. Then a one-key tag, `1` annoying, `2` unfair, `3` confusing,
-  `4` great, `5` nothing to add (`flight_tag <word>|none`). The tag times out after 10 s as "none".
+  better: `1` first, `2` second, `3` no difference (number keys, or `flight_vote 1|2|same`). Or shoot
+  one of the three labelled balls in front of you ("1 FIRST", "2 SECOND", "3 SAME"): fire while aiming
+  at it, with the weapon hand in VR or the view on a desktop, so no binding is needed in a headset. The
+  trigger must have been released once since the vote opened, so a held trigger votes nothing. The vote has no
+  time limit. Then a one-key tag, `1` annoying, `2` unfair, `3` confusing,
+  `4` great, `5` nothing to add (`flight_tag <word>|none`). The tag times out after 10 s as "none". The tag prompt is keys only.
 - You never see which variant is which; the order inside each pair is shuffled from the seed.
 
 While a flight runs, the Single Player menu (Escape, then Single Player) has two extra rows: "End this
@@ -42,7 +45,8 @@ named by cell number so the name does not say which variant it was.
 Commands: `flight <name>` (local single-player server only), `flight_stop`, `flight_status`,
 `flight_skip` (end the current fight early), `flight_mark good|bad`, `flight_vote 1|2|same`,
 `flight_tag <word>|none`. Cvars: `flight_seed` (0 picks one from the clock; the value used is
-logged in the header, set it to repeat an order) and `flight_demos`.
+logged in the header, set it to repeat an order), `flight_demos` and `flight_vote_style` (`1`, the default:
+the targets appear as well as the keys; `0`: keys only).
 Every cvar a manifest changes is put back when the flight ends or is stopped.
 
 ## Manifests
@@ -115,12 +119,44 @@ JSON lines, appended and flushed as things happen, so a crashed or quit run leav
 | `monster` | `pair`, `variant`, `class`, `kind`, `health0`, `born`, `first_dmg` and `death` (seconds since the monster appeared, null if it did not happen), `stuck_total`, `stuck_longest` (seconds it was hunting but moved under 16 units in a second), `dist` (travelled), `hurt_player`, `closest` (nearest approach to the player) |
 | `mark` | `pair`, `variant`, `order`, `kind` (`good`/`bad`), `t`, `pos`, `angles`, `last_attacker`, `last_hit_ago`, `health` |
 | `cell_end` | `pair`, `variant`, `order`, `reason` (`cleared`, `cap`, `death`, `skip`, `stopped`), `duration`, `kills`, `total`, `dmg_total`, `dmg_by_class`, `terrain_ops` (digs during the fight), `pos` (the player once a second), `demo`, `player_health` |
-| `vote` | `pair`, `raw` (`1`, `2`, `same`: what was pressed), `variant` (`a`, `b`, `same`: resolved), `seconds` to answer |
+| `vote` | `pair`, `raw` (`1`, `2`, `same`: the answer), `variant` (`a`, `b`, `same`: resolved), `seconds` to answer, `via` (how it was cast: `key`, `cmd` for `flight_vote`, `target` for a shot; absent in older files) |
 | `tag` | `pair`, `word` |
 | `footer` | `completed`, `duration`, `cells`, `note` |
 
-`tools/flight/summary.py FILE [MORE...]` prints it per pair (see below). `tests/flight_check.py FILE`
-checks a file's structure.
+`tools/flight/summary.py FILE [MORE...]` prints it per pair (see below), `tools/flight/report.py` builds a
+page from it (next section). `tests/flight_check.py FILE` checks a file's structure. Damage the player did to
+themselves (their own grenades and rockets) is logged with attacker `player`; both tools label it "self".
+
+## The report page and bookmark pictures
+
+    python3 -I tools/flight/report.py run/id1/flight/<file>.jsonl [MORE.jsonl ...] -o OUTDIR [--clips]
+
+writes `OUTDIR/index.html`, one self-contained page (images and clips are sibling files under
+`OUTDIR/clips/`, linked relatively; no script, no network). It has, per pair: the question; the verdict
+(which variant won, with the tally); what A and B actually were (the manifest commands that differ,
+from `cell_start.commands`, plus map, cap and starting monsters); one row per player with the answer, the
+variant it resolved to, how it was cast, the time taken and the tag; the numbers `summary.py` computes
+for each variant (end reason, length, damage by attacker, monster life under fire, stuck time, load);
+and every bookmark with its pictures. Given several files it also says whether the votes follow the
+variant or the order the fights were met in (this can only be told apart when the players' orders differ).
+Light and dark follow the browser.
+
+`--clips` first runs `tools/flight/clips.py`, which, for each `mark`, replays the demo of that fight
+(`cell_end.demo`, the `.dem` beside the JSONL) headless in the engine and saves 13 frames from 5 s before
+the mark to 1 s after (`--frames`, `--before`, `--after`), with one exactly at the mark; the page shows the
+still, the frames as a strip and, when `ffmpeg` is on the PATH (or `nix shell nixpkgs#ffmpeg`), a small webm. It needs
+the engine built in `build-drg`, uses the GPU through `tests/run-headless.sh`, and refuses to start while
+another `vkquake` runs (`--wait SECONDS` waits). A bookmark whose demo is missing (demos off, file not
+beside the JSONL) gets a note on the page instead of a picture. Results are kept in
+`OUTDIR/clips/index.json`; marks that already have pictures are not captured again (`--redo`).
+
+Demo time against the mark's `t`: the file records seconds since the fight started, not the server clock
+at that moment, so each demo is replayed once at a coarse step to trace the player's position over the
+demo clock, and the offset is found by matching that trace to the `pos` list in `cell_end` (once a second)
+and to the mark's own `pos`. The frame at the mark is the one where the replayed position is nearest the mark's
+`pos`; `index.json` and the page give the distance (a limit of 64 units marks a capture as checked, anything
+more is shown as "check this one"). A player standing still at the mark makes the exact moment ambiguous by the
+time they stood there.
 
 ## For agents helping a playtester
 
@@ -128,11 +164,14 @@ Adding or changing a pair: edit the manifest as above, not the engine. Keep a pa
 difference, keep the question neutral (it must not name a variant), keep the cap short enough that a
 fight ends. New enemies or placements need `flight_spawn` kinds that already exist; anything else is
 an engine change. Check a changed manifest by running it (`tests/flight-desktop.sh <name>` or
-`tests/run-headless.sh tests/flight_first.gdb`, which walks every cell of `first`) and reading the
+`tests/run-headless.sh tests/flight_first.gdb`, which walks every cell of `first`; `tests/flight_smoke.gdb` and
+`tests/flight_vote_target.gdb` give a quick file for `tests/flight_check.py`, the latter casting a vote by aiming
+and firing: `flight_debug_lookat <n>` turns the view toward target n) and reading the
 `cell_start` roster and `load_s`: a cell that spawned fewer monsters than the pair says has a
 placement problem.
 
-Reading a result: `python3 -I tools/flight/summary.py run/id1/flight/<file>.jsonl`. For each pair it
+Reading a result: build the page (`python3 -I tools/flight/report.py FILES -o OUTDIR --clips`) and open
+`OUTDIR/index.html`; or print the text summary, `python3 -I tools/flight/summary.py run/id1/flight/<file>.jsonl`. For each pair it
 prints the question, the player's vote resolved to A, B or no difference, the tag, and per variant the
 fight length and how it ended, damage taken by attacker class, the median time a monster lived once
 first hurt, the total seconds monsters were stuck, and the marks. Several files together also get a
@@ -147,6 +186,6 @@ What the numbers do and do not show:
   whether votes follow the variant or follow the order.
 - Metrics and bots can show that an enemy is broken (stuck, never reached the player, killed the
   player in seconds) but not that it is fun. Never decide a fun question from damage totals.
-- Marks and tags are the player's own words; the positions in a mark let you watch the moment in
-  the demo recorded for that cell.
+- Marks and tags are the player's own words; the report page shows the moment of each mark from the demo
+  recorded for that cell (the same demo can be played in the engine with `playdemo flight/<name>`).
 - Send the raw `.jsonl` back to whoever asked for it, unedited. Do not tidy or summarise it first.

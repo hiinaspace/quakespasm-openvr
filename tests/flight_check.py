@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Validates a flight JSONL file. Usage: python3 -I tests/flight_check.py FILE [--pairs N]
+"""Validates a flight JSONL file. Usage: python3 -I tests/flight_check.py FILE [--via key,cmd,target,...]
 Exit 0 when every check passes, 1 otherwise. Standard library only.
 
 Checks: every line is JSON; a header (schema 1) first and a completed footer last; one cell_start
 and one cell_end per cell (2 per pair); one vote per pair whose resolved variant agrees with the raw
 answer and the header's order; at least one dmg with an attacker classname, one monster with a death
-time, one mark. (The last three are what the smoke flight is built to produce.)"""
+time, one mark. (The last three are what the smoke flight is built to produce.)
+A vote's "via" (how it was cast: key, cmd or target) is optional in older files, but when present must
+be one of those. --via lists the expected "via" of each pair's vote, in order (tests/flight_vote_target.gdb
+expects target,cmd)."""
 import json
 import sys
 
@@ -15,6 +18,9 @@ def main(argv):
         print(__doc__)
         return 2
     path = argv[1]
+    want_via = None
+    if "--via" in argv:
+        want_via = argv[argv.index("--via") + 1].split(",")
     problems = []
     recs = []
     with open(path, encoding="utf-8") as f:
@@ -57,6 +63,8 @@ def main(argv):
             problems.append(f"pair {p['id']}: {len(v)} votes")
             continue
         raw, var = v[0].get("raw"), v[0].get("variant")
+        if "via" in v[0] and v[0]["via"] not in ("key", "cmd", "target"):
+            problems.append(f"pair {p['id']}: vote via {v[0]['via']!r} is not key, cmd or target")
         first = p.get("first")
         second = "b" if first == "a" else "a"
         want = {"1": first, "2": second, "same": "same"}.get(raw)
@@ -65,6 +73,10 @@ def main(argv):
         starts = [c for c in of("cell_start") if c.get("pair") == p["id"]]
         if [c.get("variant") for c in sorted(starts, key=lambda c: c.get("order", 0))] != [first, second]:
             problems.append(f"pair {p['id']}: cells did not run in the header's order")
+    if want_via is not None:
+        got = [v.get("via") for v in votes]
+        if got != want_via:
+            problems.append(f"votes were cast via {got}, expected {want_via}")
     if not any(r.get("attacker") for r in of("dmg")):
         problems.append("no dmg record with an attacker classname")
     if not any(r.get("death") is not None for r in of("monster")):
@@ -77,7 +89,7 @@ def main(argv):
             print("  - " + p)
         return 1
     print(f"OK {path}: {len(recs)} records, {len(pairs)} pairs, {len(of('dmg'))} dmg, "
-          f"{len(of('monster'))} monster, {len(of('mark'))} mark, {len(of('tag'))} tag")
+          f"{len(of('monster'))} monster, {len(of('mark'))} mark, {len(of('tag'))} tag, votes via {[v.get('via', '-') for v in votes]}")
     return 0
 
 

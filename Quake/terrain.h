@@ -411,6 +411,7 @@ extern int sv_flight_cell;	// index of the current cell in play order
 void	   SV_Flight_Init (void);
 void	   SV_Flight_Frame (void);					 // once a server frame, after the entities have run
 void	   SV_Flight_PreThink (struct edict_s *ent); // before PlayerPreThink: reads and consumes vote impulses
+qboolean   SV_Flight_TargetLabel (int index, vec3_t origin, const char **label); // the vote's shootable targets, for the renderer
 void	   SV_Flight_Damage (struct edict_s *ent);	 // the player's dmg_take/dmg_save/dmg_inflictor, just before the engine clears them
 
 #endif
