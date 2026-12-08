@@ -12,6 +12,7 @@
 
 static cvar_t terrain_hub = {"terrain_hub", "", CVAR_NONE};				// map to return to after a Karst Survey; empty: no hub
 static cvar_t terrain_hub_dwell = {"terrain_hub_dwell", "15", CVAR_NONE}; // seconds the result stays up before the return
+static cvar_t terrain_hub_timeout = {"terrain_hub_timeout", "20", CVAR_NONE}; // seconds after the mission ends before the return no longer waits for every client to get the result
 static cvar_t terrain_hub_cave = {"terrain_hub_cave", "drgbox", CVAR_NONE}; // the map a Karst portal loads
 
 #define HUB_MAX_PORTALS 8
@@ -49,7 +50,8 @@ static unsigned hub_last_seed, hub_run_count;
 static qboolean hub_run_pending; // a Karst portal started the level that is loading
 static qboolean hub_run;		 // this level is a cave entered from the hub
 static qboolean hub_returning;
-static double	hub_complete_at;
+static double	hub_ended_at;	 // when the Karst Survey was first seen complete
+static double	hub_complete_at; // when the return countdown started
 static double	hub_unlock_at;
 
 static void Hub_Centerprint (client_t *client, const char *text)
@@ -177,6 +179,7 @@ void SV_Hub_NewMap (void)
 	hub_run = hub_run_pending;
 	hub_run_pending = false;
 	hub_returning = false;
+	hub_ended_at = 0;
 	hub_complete_at = 0;
 	hub_unlock_at = 0;
 	for (int e = svs.maxclients + 1; e < qcvm->num_edicts && hub_num_portals < HUB_MAX_PORTALS; ++e)
@@ -252,12 +255,25 @@ void SV_Hub_Frame (void)
 	}
 	if (hub_num_portals)
 		Hub_Labels ();
-	if (!hub_run || hub_returning || !terrain_hub.string[0] || !SV_Terrain_KarstComplete () || !Hub_ResultsSentToAll ())
+	if (!hub_run || hub_returning || !terrain_hub.string[0] || !SV_Terrain_KarstComplete ())
 		return;
+	if (!hub_ended_at)
+		hub_ended_at = now;
 	if (!hub_complete_at)
 	{
-		hub_complete_at = now;
-		Con_Printf ("hub: returning to \"%s\" in %.0f seconds\n", terrain_hub.string, terrain_hub_dwell.value);
+		if (Hub_ResultsSentToAll ())
+		{
+			hub_complete_at = now;
+			Con_Printf ("hub: returning to \"%s\" in %.0f seconds\n", terrain_hub.string, terrain_hub_dwell.value);
+		}
+		else if (now - hub_ended_at >= terrain_hub_timeout.value)
+		{
+			// a client that is slow, stuck or gone must not keep everyone in a finished cave
+			hub_complete_at = now - terrain_hub_dwell.value;
+			Con_Printf ("hub: the result did not reach every client within %.0f seconds, returning to \"%s\" now\n", terrain_hub_timeout.value, terrain_hub.string);
+		}
+		else
+			return;
 	}
 	if (now - hub_complete_at < terrain_hub_dwell.value)
 		return;
@@ -273,10 +289,32 @@ void SV_Hub_Frame (void)
 	Cbuf_AddText (va ("changelevel %s\n", terrain_hub.string));
 }
 
+// Debug and server-admin command: brings everyone back to the hub now, from any level (abandon a cave).
+static void Hub_Return_f (void)
+{
+	char path[MAX_QPATH];
+	if (!sv.active)
+	{
+		Con_Printf ("hub_return: no server\n");
+		return;
+	}
+	q_snprintf (path, sizeof (path), "maps/%s.bsp", terrain_hub.string);
+	if (!terrain_hub.string[0] || !COM_FileExists (path, NULL))
+	{
+		Con_Printf ("hub_return: terrain_hub is not set to a map that exists\n");
+		return;
+	}
+	hub_returning = true;
+	Con_Printf ("hub: back to %s\n", terrain_hub.string);
+	Cbuf_AddText (va ("changelevel %s\n", terrain_hub.string));
+}
+
 void SV_Hub_Init (void)
 {
 	Cvar_RegisterVariable (&terrain_hub);
 	Cvar_RegisterVariable (&terrain_hub_dwell);
+	Cvar_RegisterVariable (&terrain_hub_timeout);
 	Cvar_RegisterVariable (&terrain_hub_cave);
+	Cmd_AddCommand ("hub_return", Hub_Return_f);
 	Cmd_AddCommand ("hub_portal", Hub_Portal_f);
 }

@@ -9,6 +9,7 @@
 #include "terrain.h"
 
 static int cl_terrain_ops_applied;
+static cvar_t cl_terrain_probe = {"cl_terrain_probe", "0", CVAR_NONE}; // test aid: print the map and cave hash once a second
 
 static void CL_Terrain_Free (void)
 {
@@ -240,6 +241,19 @@ static void CL_Terrain_Hash_f (void)
 		cl_terrain_ops_applied, terrain_active ? (unsigned long long)Terrain_Hash (terrain_active) : 0ull);
 }
 
+// Called every client frame while connected. With cl_terrain_probe 1, prints one line a second that a
+// test can follow: the map name, how far signon got, and the client cave's hash and op count.
+void CL_Terrain_Probe (void)
+{
+	static double next;
+	if (!cl_terrain_probe.value || realtime < next)
+		return;
+	next = realtime + 1.0;
+	Con_Printf (
+		"probe: map %s signon %d client %016llx ops %d\n", cl.mapname[0] ? cl.mapname : "-", cls.signon,
+		terrain_client ? (unsigned long long)Terrain_Hash (terrain_client) : 0ull, cl_terrain_ops_applied);
+}
+
 static void CL_Karst_Result_f (void)
 {
 	if (Cmd_Argc () != 4 || cl.intermission != 1 || !terrain_client)
@@ -265,5 +279,6 @@ void CL_Terrain_Init (void)
 	Cmd_AddCommand_ServerCommand ("karst_result", CL_Karst_Result_f);
 	Cmd_AddCommand_ServerCommand ("terrain_ops", CL_Terrain_Ops_f);
 	Cmd_AddCommand ("terrain_clhash", CL_Terrain_Hash_f);
+	Cvar_RegisterVariable (&cl_terrain_probe);
 	CL_Workshop_Init ();
 }

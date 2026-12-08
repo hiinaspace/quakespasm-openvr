@@ -2851,6 +2851,62 @@ void SV_Terrain_SendToClient (client_t *client)
 	}
 }
 
+/*
+terrain_dig_at / terrain_fill_at [x y z] [radius]
+Applies one sphere op at a point on the server console, which has no view to aim with (for tests of a
+dedicated server). Without a point, at the first player's feet. Radius is in Quake units, default 56.
+*/
+static void SV_Terrain_EditAt (int kind)
+{
+	if (!terrain_active || !sv.active)
+	{
+		Con_Printf ("no terrain here\n");
+		return;
+	}
+	float pos[3] = {0, 0, 0}, radius = 56.0f;
+	if (Cmd_Argc () >= 4)
+	{
+		for (int i = 0; i < 3; ++i)
+			pos[i] = (float)atof (Cmd_Argv (1 + i));
+		if (Cmd_Argc () > 4)
+			radius = (float)atof (Cmd_Argv (4));
+	}
+	else
+	{
+		int i;
+		for (i = 0; i < svs.maxclients; ++i)
+			if (svs.clients[i].active && svs.clients[i].spawned && svs.clients[i].edict)
+				break;
+		if (i == svs.maxclients)
+		{
+			Con_Printf ("no player to dig at; give a point\n");
+			return;
+		}
+		VectorCopy (svs.clients[i].edict->v.origin, pos);
+		if (Cmd_Argc () > 1)
+			radius = (float)atof (Cmd_Argv (1));
+	}
+	Con_Printf ("terrain: %s at %.0f %.0f %.0f r=%g changed %d samples\n", kind == TERRAIN_OP_DIG ? "dig" : "fill", pos[0], pos[1], pos[2], radius, SV_Terrain_Edit (kind, pos, radius));
+}
+
+static void SV_Terrain_DigAt_f (void)
+{
+	SV_Terrain_EditAt (TERRAIN_OP_DIG);
+}
+
+static void SV_Terrain_FillAt_f (void)
+{
+	SV_Terrain_EditAt (TERRAIN_OP_FILL);
+}
+
+// terrain_hash: the server's cave hash and op count now, to compare with a client's terrain_clhash / probe line.
+static void SV_Terrain_Hash_f (void)
+{
+	Con_Printf (
+		"terrain_hash: server %016llx ops %d\n", terrain_active ? (unsigned long long)Terrain_Hash (terrain_active) : 0ull,
+		terrain_active ? sv_terrain_num_ops : 0);
+}
+
 // True once every client that can be sent the Karst result has been sent it (also with no clients).
 qboolean SV_Terrain_KarstResultsSent (void)
 {
@@ -2868,9 +2924,14 @@ static void SV_Karst_Finish_f (void)
 		Con_Printf ("karst_finish: no Karst Survey running\n");
 		return;
 	}
+	const qboolean switched = !qcvm; // a dedicated server's console has no QuakeC VM selected
+	if (switched)
+		PR_SwitchQCVM (&sv.qcvm);
 	karst_result_seconds = (int)CLAMP (0.0, qcvm->time - karst_started, 86400.0);
 	karst_result_total = (int)pr_global_struct->total_monsters;
 	karst_result_kills = (int)pr_global_struct->killed_monsters;
+	if (switched)
+		PR_SwitchQCVM (NULL);
 	karst_finished = 1;
 	Con_Printf ("Karst Survey ended by karst_finish\n");
 }
@@ -3045,6 +3106,9 @@ void SV_Terrain_Init (void)
 	Cmd_AddCommand ("karst_rebuild", SV_Karst_Rebuild_f);
 	Cmd_AddCommand ("karst_next", SV_Karst_Next_f);
 	Cmd_AddCommand ("karst_finish", SV_Karst_Finish_f);
+	Cmd_AddCommand ("terrain_hash", SV_Terrain_Hash_f);
+	Cmd_AddCommand ("terrain_dig_at", SV_Terrain_DigAt_f);
+	Cmd_AddCommand ("terrain_fill_at", SV_Terrain_FillAt_f);
 	Cmd_AddCommand ("terrain_wake", SV_Terrain_Wake_f);
 	Cmd_AddCommand ("terrain_flare", SV_Terrain_Flare_f);
 	SV_Terrain_WormInit ();

@@ -3657,6 +3657,7 @@ int CL_ReadFromServer (void)
 
 	cl.oldtime = cl.time;
 	cl.time += host_frametime;
+	CL_Terrain_Probe ();
 
 	needs_relink = true;
 	do

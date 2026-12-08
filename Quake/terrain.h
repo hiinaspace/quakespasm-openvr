@@ -288,6 +288,7 @@ extern terrain_t *terrain_pmove;		// whichever of the two the running player mov
 float			  Terrain_PmoveWalkNormal (void);
 void			  CL_Terrain_Init (void);
 void			  CL_Terrain_Clear (void);
+void			  CL_Terrain_Probe (void); // cl_terrain_probe: a status line a second, for tests
 void			  CL_Workshop_Init (void);
 void			  CL_Workshop_Clear (void);
 int				  CL_Workshop_Active (void); // the server runs the workshop tools here (vr_weapon_menu.c lists them)

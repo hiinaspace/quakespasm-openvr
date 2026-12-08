@@ -13,9 +13,12 @@ textures come from the stock pak, through a small wad made from it:
     mkdir -p /tmp/hub
     python3 -I tests/maps/pak-textures-to-wad.py run/id1/pak0.pak /tmp/hub/hub.wad
     nix shell nixpkgs#ericw-tools -c qbsp -wadpath /tmp/hub tests/maps/workhub.map
-    mv tests/maps/workhub.bsp run/id1/maps/
+    mv tests/maps/workhub.bsp run/id1/maps/      # run/id1 holds symlinks to the game data; never commit pak files
 
-(`light` and `vis` are optional; the map is small.) The cave map is the usual `drgbox.bsp`, see
+(`vis` is optional and the map is small. The nixpkgs `ericw-tools` is version 0.18.1, built without
+Embree, and its `light` stops with "no backend available"; so the BSP from `qbsp` alone is unlit and
+the hub has no baked light. A `light` built with Embree would fix that; this
+was not done.) The cave map is the usual `drgbox.bsp`, see
 `docs/under-the-workshop.md`. Every player needs both maps locally, as the engine does not send maps.
 
 ## Start and join
@@ -35,7 +38,7 @@ for. The names live in one table, `hub_table` in `Quake/sv_hub.c`.
 
 | Name | Does |
 | --- | --- |
-| `karst_new` | Picks a new seed (1 to 80, never the one before), sets the settings of the Karst menu's default cave (glacier, all features), keeps maxplayers and coop, and changelevels everyone to the cave map (`terrain_hub_cave`, default `drgbox`). The seed is printed to the server console. Skill and `terrain_karst_fiends` stay as the server has them. |
+| `karst_new` | Picks a new seed (1 to 80, never the one before; the cave recipe was audited only for 1 to 80, see `docs/karst-seed-audit.md`, so the range stays), sets the settings of the Karst menu's default cave (glacier, all features), keeps maxplayers and coop, and changelevels everyone to the cave map (`terrain_hub_cave`, default `drgbox`). The seed is printed to the server console. Skill and `terrain_karst_fiends` stay as the server has them. |
 | `flight_first` | Starts `flight first` when the server has one player slot, otherwise tells everyone "Coop flights are not available yet". The function is `Hub_FlightFirst`; a coop flight replaces only that. |
 
 Labels: when a player is within about 96 units of a portal's volume, the engine centerprints its
@@ -47,20 +50,50 @@ label (again every 3 seconds while they stay). The hub map has no text art.
 
 `terrain_hub <map>` (empty by default) names the hub. When a cave that was entered through the
 `karst_new` portal is finished (a player reaches the extraction beacon after both targets), the world
-freezes and the result shows as before. When every client has been sent the result and
-`terrain_hub_dwell` seconds (15) have passed, the server changelevels everyone to the hub. With
-`terrain_hub` empty, or for a cave started any other way (the Karst menu, `map drgbox`), nothing
-changes from before: the intermission just stays up. `karst_finish` on the server console ends a
-running Survey the way reaching the beacon does (for tests).
+freezes and the result shows as before. When every client has been sent the result, the server waits
+`terrain_hub_dwell` seconds (15) and then changelevels everyone to the hub; the clients stay
+connected, and the changelevel makes each one free its cave (`//terrain_init none`). If the result has
+not reached every client `terrain_hub_timeout` seconds (20) after the mission ended, the server
+returns everyone anyway. With `terrain_hub` empty, or for a cave started any other way (the Karst menu,
+`map drgbox`), nothing changes from before: the intermission just stays up.
+
+Server console commands for tests and admins: `hub_portal <name>` (what touching that portal does),
+`karst_finish` (ends a running Survey the way the beacon does), `hub_return` (everyone back to the hub
+now, from any level, e.g. to abandon a cave), `terrain_hash` (the server's cave hash and op count),
+`terrain_dig_at` / `terrain_fill_at [x y z] [radius]` (a sphere edit; without a point, at the first
+player). A client started with `+cl_terrain_probe 1` prints one line a second:
+`probe: map <name> signon <n> client <hash> ops <n>`.
 
 ## Test
 
-`tests/coop_hub_loopback.sh` starts a loopback server and two headless clients, goes
-hub, cave, hub, cave through the portal command and compares each client's terrain hash with the
-server's. It needs a GPU and sway like `tests/run-headless.sh`. It has not been run yet.
+`tests/coop_hub_loopback.sh [port]` (default 27960) starts a dedicated server on 127.0.0.1 and three
+headless clients (two first, the third joins the running cave), and checks from the logs: the server
+starts on the hub; two clients join and sit on the hub; `karst_new` puts both in `drgbox` with a
+client hash equal to the server's; after a dig, a fill and a dig the hashes still match with 3 ops; the
+late client gets the same hash and op count; `karst_finish` returns all three to the hub with the cave
+freed (client hash 0) and one `Connecting to` line per client (no reconnect); a second `karst_new` draws
+a different seed and the hashes match again. It needs a GPU and sway like `tests/run-headless.sh`, and
+should be run through `local-job --`. Set `HUB_TEST_DIR` for the log directory. It passed on 2026-12-07
+(seeds 35 then 44). Not covered: the 20 second fallback, a client that reconnects mid-cave, and four
+real players.
 
-## Known not to work for remote clients
+Each client or server instance needs its own `-basedir`: the engine ignores `-userdir` here. The test
+makes one of symlinks into `run/` per instance. A client that runs a looping `wait` alias from
+`+exec` never finishes signon, which is why the probe is an engine cvar and not a config script.
 
-Inherited from `docs/under-the-workshop.md`: lava particles, falling ice bodies and the worm debug
-view are drawn from server memory, so a remote client does not see them. The cave itself and digging
-are networked (seed plus op log), and only clients on the pinned protocol get the cave.
+## What a remote client does not see
+
+The listen-server player sees these; a client on a dedicated server does not.
+
+- Lava particles (the lava is drawn from server memory, with no netsync).
+- Falling ice bodies while they move: the cut and the stamp where the body comes to rest are ops and
+  arrive, so the cave matches, but the moving body is drawn from server memory.
+- The worm debug view.
+- The in-game `terrain_dig`, `terrain_fill`, `terrain_spawn` and `terrain_probe` commands need a local
+  server, so a remote client cannot use them (use `terrain_dig_at` on the server).
+- `terrain_clhash` on a dedicated server does not exist; use `terrain_hash` there.
+
+Not looked at: what the three clients actually draw. The test used headless windows and compared
+hashes and log lines; nobody saw a frame. So whether the above is the complete list is not known, and
+the dark hub, sound, and the VR view of a remote client were not checked. Only clients on the pinned
+protocol get the cave.
