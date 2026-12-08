@@ -5,7 +5,9 @@
 
 Writes OUTDIR/index.html: for each pair the question, what variants A and B were (the manifest lines
 that differ), every player's vote resolved to a variant plus tag, a tally, the numbers summary.py
-computes for each variant, and for every bookmark its pictures. Self-contained: images and clips are
+computes for each variant, and for every bookmark its pictures. A coop file (several players, played
+together on one server) is shown as one flight per player: each player has a row in the vote table
+and their own columns of numbers (their damage, deaths, digs and bookmarks; the fights are shared). Self-contained: images and clips are
 sibling files under OUTDIR/clips/ linked relatively, there is no script and no network resource.
 
 The pictures come from clips.py, which replays each bookmarked fight's demo headless in the engine.
@@ -46,23 +48,45 @@ def slug(text):
 
 
 class Flight:
-    """One result file."""
+    """One player's flight out of one result file (a solo file is one Flight; a coop file has one per player)."""
 
-    def __init__(self, path, number):
+    def __init__(self, path, number, label=None, pid=None, name=None, shared=None):
         self.path = Path(path)
-        self.label = f"P{number}"
-        self.recs, self.bad = SUM.load(path)
+        self.label = label or f"P{number}"
+        self.shared = shared  # all records of the file, for what the players did together
+        recs, self.bad = SUM.load(path)
+        if shared is None:
+            self.shared = recs
+        if pid is None:
+            self.recs = recs
+        else:
+            self.recs = SUM.player_view(recs, pid, name)
+        self.pid, self.name = pid, name
         self.header = next((r for r in self.recs if r.get("type") == "header"), None)
         self.footer = next((r for r in self.recs if r.get("type") == "footer"), None)
         self.pairs = {p["id"]: p for p in (self.header or {}).get("pairs", [])}
-        marks = {}
-        self.marks = []
+        self.marks = []  # keyed like clips.py's: the mark's place among all marks of the file
         for r in self.recs:
             if r.get("type") == "mark":
-                self.marks.append((f"{self.path.stem}-m{len(self.marks)}", r))
+                self.marks.append((f"{self.path.stem}-m{r.get('_ord', len(self.marks))}", r))
+        self.joined_cells = {}
+        for r in self.shared:
+            if r.get("type") == "cell_start":
+                self.joined_cells[(r["pair"], r["variant"])] = r.get("players")
+        self.left = any(r.get("type") == "player_leave" and r.get("pid") == pid for r in self.shared) if pid is not None else False
 
     def of(self, kind, pair):
         return next((r for r in self.recs if r.get("type") == kind and r.get("pair") == pair), None)
+
+    def took_part(self, pair):
+        """Did this player take part in the second fight of the pair (the one they vote after)? None when the file does not say."""
+        players = [pl for (pr, v), pl in self.joined_cells.items() if pr == pair and pl is not None]
+        if not players or self.pid is None:
+            return None
+        return all(self.pid in pl for pl in players)
+
+    def vote_close(self, pair):
+        return next((r for r in self.shared if r.get("type") == "vote_close" and r.get("pair") == pair), None)
 
 
 # --------------------------------------------------------------------------------------------
@@ -113,7 +137,7 @@ def vote_rows(flights, pid):
         if not p:
             continue
         v, t = fl.of("vote", pid), fl.of("tag", pid)
-        rows.append({"flight": fl, "first": p.get("first"), "vote": v, "tag": t["word"] if t else None, "variant": v["variant"] if v else None})
+        rows.append({"flight": fl, "pair": pid, "first": p.get("first"), "vote": v, "tag": t["word"] if t else None, "variant": v["variant"] if v else None})
     return rows
 
 
@@ -255,10 +279,25 @@ def numbers_table(flights, pid):
         row("Damage taken", dmg),
         row("Monster life under fire (median)", lambda n: f"{n['life_median']:.1f} s <span class=\"mute small\">(n={n['life_n']})</span>" if n["life_n"] else "n/a"),
         row("Monsters stuck (total)", lambda n: fmt_s(n["stuck"], 1)),
+        *([row("Player died", lambda n: ("at " + fmt_s(n["death_t"])) if n.get("died") else "no" + (" (left during the fight)" if n.get("left") else "")),
+           row("Digs (to the nearest player)", lambda n: str(n.get("digs") or 0))]
+          if any(fl.pid is not None for fl, _, _ in cols) else []),
         row("Load time", lambda n: fmt_s(n["load_s"], 1)),
         row("Bookmarks", lambda n: ", ".join(f"{E(m['kind'])} at {m['t']:.1f} s" for m in n["marks"]) or "none"),
     ]
     return f'<div class="scroll"><table>{head1}{head2}{"".join(rows)}</table></div>'
+
+
+def no_vote_reason(fl, pair):
+    """Why a player has no vote for a pair: they were not there, they left, or the vote closed on its timeout without them."""
+    if fl.took_part(pair) is False:
+        return "did not take part in these fights (joined later)"
+    close = fl.vote_close(pair)
+    if fl.pid is not None and close and fl.pid in close.get("missing", []):
+        return f"no vote: the vote closed by {close['reason']} after {close['seconds']} s without this player's answer"
+    if fl.left:
+        return "no vote recorded (left the flight)"
+    return "no vote recorded"
 
 
 def vote_table(flights, pid, rows, only_a, only_b):
@@ -277,7 +316,7 @@ def vote_table(flights, pid, rows, only_a, only_b):
             out += (f"<tr><td>{E(fl.label)} <span class=\"mute small\">{E(str(fl.header.get('player', '')))}</span></td>{td(order)}{td(E(RAW_WORD.get(v['raw'], v['raw'])))}"
                     f"{td(chose)}{td(E(VIA_WORD.get(v.get('via'), v.get('via') or 'not recorded')))}{td(E(str(v.get('seconds', '-'))) + ' s', 'num')}{td(E(r['tag'] or '-'))}</tr>")
         else:
-            out += f"<tr><td>{E(fl.label)}</td>{td(order)}<td colspan=5 class=\"mute\">no vote recorded</td></tr>"
+            out += f"<tr><td>{E(fl.label)}</td>{td(order)}<td colspan=5 class=\"mute\">{E(no_vote_reason(fl, r['pair']))}</td></tr>"
     return out + "</table>"
 
 
@@ -363,6 +402,10 @@ def build(flights, clips, title):
     out = [f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)}</title><style>{CSS}</style></head><body><main>']
     out.append(f"<h1>{E(title)}</h1>")
     out.append('<p class="mute">Which variant won each pair, how the votes were cast, the numbers behind them, and a picture for every bookmark. A and B are the manifest\'s two variants; players never saw which was which.</p>')
+    if any(fl.pid is not None for fl in flights):
+        out.append('<p class="note">A coop flight: the players were on one server and played the same fights in the same order, and each voted privately. '
+                   'How long a fight lasted, how it ended and what the monsters did are the same in every column; damage taken, deaths, digs, bookmarks and votes are each player\'s own. '
+                   'The engine does not record who dug, so a dig counts for the nearest player.</p>')
     out.append('<div class="scroll"><table><tr><th>File</th><th>Player</th><th>Flight</th><th>Date</th><th>Seed</th><th>State</th></tr>')
     for fl in flights:
         h = fl.header or {}
@@ -398,7 +441,17 @@ def main(argv):
         r = subprocess.run(cmd)
         if r.returncode:
             print("report: clips.py reported problems (see above); the page says which bookmarks have no picture", file=sys.stderr)
-    flights = [Flight(p, i + 1) for i, p in enumerate(args.files)]
+    flights = []
+    for p in args.files:
+        recs, _ = SUM.load(p)
+        players = SUM.players_of(recs)
+        if len(players) < 2 or not any(r.get("type") == "player_join" for r in recs):
+            flights.append(Flight(p, len(flights) + 1))
+            continue
+        names = [n for _, n in players]
+        for pid, name in players:
+            label = name if names.count(name) == 1 and name else f"{name or 'player'} #{pid}"
+            flights.append(Flight(p, len(flights) + 1, label=label, pid=pid, name=name))
     bad = [f.path for f in flights if not f.header]
     if bad:
         print(f"report: not a flight file (no header): {', '.join(map(str, bad))}", file=sys.stderr)

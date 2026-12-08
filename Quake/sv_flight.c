@@ -12,9 +12,10 @@
  */
 #include "quakedef.h"
 #include "terrain.h"
+#include "sv_hub.h"
 #include <time.h>
 
-#define FLIGHT_SCHEMA	 1
+#define FLIGHT_SCHEMA	 2
 #define FLIGHT_MAX_PAIRS 16
 #define FLIGHT_MAX_CMDS	 24
 #define FLIGHT_MAX_SAVED 96
@@ -22,6 +23,8 @@
 #define FLIGHT_MAX_POS	 1024
 #define FLIGHT_MAX_CLASS 24
 #define FLIGHT_LOOKUP	 65536
+#define FLIGHT_SLOTS	 MAX_SCOREBOARD
+#define FLIGHT_JOIN_WAIT 25.0 // seconds a cell waits for a client that has not finished loading it
 
 enum
 {
@@ -362,12 +365,33 @@ typedef struct
 	float take;
 } flight_class_t;
 
+// One record per player of the flight, indexed by server slot. A slot whose client changes (a leaver
+// replaced by a joiner) gets a new record and a new pid; pids are never reused within a flight.
+typedef struct
+{
+	qboolean	 tracked, present;		 // has a record; is connected and in the world right now
+	qboolean	 in_cell, end_written;	 // took part in the current fight; its player_end is already written
+	qboolean	 elig, voted, tagged;	 // asked this pair's vote; has answered the vote / the tag
+	qboolean	 fire_up, dead;			 // the fire button was seen up since the vote opened; died in this fight
+	int			 pid, num_class, num_pos, digs;
+	char		 name[40], last_attacker[48];
+	const void	*conn; // the client's connection when it was first seen (a different one means another player)
+	double		 death_t, last_hit_t;
+	float		 dmg_total, health;
+	flight_class_t cls[FLIGHT_MAX_CLASS];
+	float		 pos[FLIGHT_MAX_POS][3];
+} flight_pl_t;
+
 static struct
 {
-	qboolean running;
+	qboolean running, multi;
 	int		 action, ci, total;
 	FILE	*file;
-	char	 path[MAX_OSPATH], base[96], player[40];
+	char	 path[MAX_OSPATH], base[96], player[40], return_map[MAX_QPATH];
+	flight_pl_t pl[FLIGHT_SLOTS];
+	int			next_pid, ops_seen;
+	qboolean	roster_set;
+	double		gone_since;
 	double	 wall0, load_wall0, load_s;
 	unsigned seed;
 	int		 first_b[FLIGHT_MAX_PAIRS];
@@ -377,17 +401,11 @@ static struct
 	qboolean cell_started, cell_ended, demo_on, wake_pending;
 	double	 t0, phase_t, next_print, last_t, tick_acc, pos_acc, vote_t0;
 	int		 target[3];		// edict numbers of the vote targets (0 = none)
-	qboolean fire_up;		// the fire button has been seen released since the vote opened
 	int		 ops0;
-	int		 kills, total_mon, num_mon, num_pos, num_class;
+	int		 kills, total_mon, num_mon;
 	char	 demo[96];
-	double	 last_hit_t;
-	char	 last_attacker[48];
-	float	 dmg_total;
 	unsigned rng;
 	flight_mon_t   mon[FLIGHT_MAX_MON];
-	flight_class_t cls[FLIGHT_MAX_CLASS];
-	float		   pos[FLIGHT_MAX_POS][3];
 	char		   reason[16];
 } fl;
 
@@ -396,6 +414,7 @@ static short flight_lookup[FLIGHT_LOOKUP];
 static cvar_t flight_seed = {"flight_seed", "0", CVAR_NONE};
 static cvar_t flight_demos = {"flight_demos", "1", CVAR_NONE};
 static cvar_t flight_vote_style = {"flight_vote_style", "1", CVAR_NONE}; // 0 keys only, 1 keys and shootable targets
+static cvar_t flight_vote_timeout = {"flight_vote_timeout", "30", CVAR_NONE}; // coop: seconds before a vote closes without the players who have not answered
 
 typedef struct
 {
@@ -412,7 +431,11 @@ static const char *const flight_baseline[] = {
 	"terrain_worm 0", "terrain_saucers 0", "terrain_yetis 0", "terrain_santabots 0", "terrain_ruins 0",
 	"terrain_pathfind 1", "deathmatch 0", "coop 0", NULL};
 
-#define PLAYER() (svs.clients[0].edict)
+// A coop flight keeps the server's own coop and deathmatch settings: the players are spawned as coop players.
+static qboolean Flight_BaselineApplies (const char *line)
+{
+	return !fl.multi || (strncmp (line, "coop ", 5) && strncmp (line, "deathmatch ", 11));
+}
 
 /* ---------------------------------------------------------------------------------------------
  * JSON lines
@@ -535,13 +558,47 @@ static void Flight_Leave (qcvm_t *old)
 		PR_SwitchQCVM (old);
 }
 
-static void Flight_Center (const char *text)
+
+// The slot is a connected client that has spawned into the level.
+static qboolean Flight_Live (int slot)
 {
-	client_t *c = &svs.clients[0];
-	if (!sv.active || !c->active || !c->spawned)
+	if (!sv.active || slot < 0 || slot >= svs.maxclients)
+		return false;
+	const client_t *c = &svs.clients[slot];
+	return c->active && c->spawned && c->edict && !c->edict->free;
+}
+
+// The server slot of a player edict, or -1.
+static int Flight_SlotOf (edict_t *ent)
+{
+	const int n = NUM_FOR_EDICT (ent) - 1;
+	return n >= 0 && n < svs.maxclients && n < FLIGHT_SLOTS ? n : -1;
+}
+
+// The first player in the world: what flight_spawn and the debug commands measure from.
+static edict_t *Flight_Anchor (void)
+{
+	for (int i = 0; i < svs.maxclients; ++i)
+		if (Flight_Live (i))
+			return svs.clients[i].edict;
+	return NULL;
+}
+
+static void Flight_Center (int slot, const char *text)
+{
+	if (!Flight_Live (slot))
+		return;
+	client_t *c = &svs.clients[slot];
+	if (c->message.overflowed || c->message.cursize + (int)strlen (text) + 4 > c->message.maxsize / 2)
 		return;
 	MSG_WriteChar (&c->message, svc_centerprint);
 	MSG_WriteString (&c->message, text);
+}
+
+static void Flight_CenterAll (const char *text)
+{
+	for (int i = 0; i < svs.maxclients; ++i)
+		Flight_Center (i, text);
 }
 
 static unsigned Flight_Rand (void)
@@ -591,11 +648,13 @@ static void Flight_ScanCmd (const char *line)
 	flight_saved[flight_num_saved++].old = Flight_Dup (var->string);
 }
 
+
 static void Flight_SaveCvars (void)
 {
 	flight_num_saved = 0;
 	for (int i = 0; flight_baseline[i]; ++i)
-		Flight_ScanCmd (flight_baseline[i]);
+		if (Flight_BaselineApplies (flight_baseline[i]))
+			Flight_ScanCmd (flight_baseline[i]);
 	for (int i = 0; i < man.num_pairs; ++i)
 		for (int k = 0; k < 3; ++k)
 		{
@@ -779,18 +838,126 @@ static int Flight_Alive (void)
 	return alive;
 }
 
-static void Flight_NoteClass (const char *name, float take)
+
+static void Flight_AddClass (flight_class_t *list, int *num, const char *name, float take)
 {
-	for (int i = 0; i < fl.num_class; ++i)
-		if (!strcmp (fl.cls[i].name, name))
+	for (int i = 0; i < *num; ++i)
+		if (!strcmp (list[i].name, name))
 		{
-			fl.cls[i].take += take;
+			list[i].take += take;
 			return;
 		}
-	if (fl.num_class == FLIGHT_MAX_CLASS)
+	if (*num == FLIGHT_MAX_CLASS)
 		return;
-	q_strlcpy (fl.cls[fl.num_class].name, name, sizeof (fl.cls[0].name));
-	fl.cls[fl.num_class++].take = take;
+	q_strlcpy (list[*num].name, name, sizeof (list[0].name));
+	list[(*num)++].take = take;
+}
+
+static void Flight_WriteClasses (const flight_class_t *list, int num)
+{
+	J_Add (",\"dmg_by_class\":{");
+	for (int i = 0; i < num; ++i)
+	{
+		J_Add (i ? "," : "");
+		J_Escaped (list[i].name);
+		J_Add (":%.0f", list[i].take);
+	}
+	J_Add ("}");
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The players of the flight
+ * ------------------------------------------------------------------------------------------ */
+
+// ,"pid":N,"name":"..." for a record that is about one player
+static void Flight_PlayerFields (int slot)
+{
+	J_Int ("pid", fl.pl[slot].pid);
+	J_Str ("name", fl.pl[slot].name);
+}
+
+static void Flight_ResetCellPlayer (flight_pl_t *pl)
+{
+	pl->in_cell = pl->end_written = pl->dead = false;
+	pl->num_class = pl->num_pos = pl->digs = 0;
+	pl->dmg_total = 0;
+	pl->last_attacker[0] = 0;
+	pl->last_hit_t = -1000;
+	pl->death_t = -1;
+	pl->health = 0;
+}
+
+static void Flight_PlayerJoined (int slot)
+{
+	flight_pl_t *pl = &fl.pl[slot];
+	const client_t *c = &svs.clients[slot];
+	memset (pl, 0, sizeof (*pl));
+	Flight_ResetCellPlayer (pl);
+	pl->tracked = true;
+	pl->pid = ++fl.next_pid;
+	q_strlcpy (pl->name, c->name, sizeof (pl->name));
+	pl->conn = c->netconnection;
+	J_Begin ("player_join");
+	Flight_PlayerFields (slot);
+	J_Int ("slot", slot);
+	J_Int ("cell", fl.ci + 1);
+	J_Str ("phase", sv_flight_phase == FP_IDLE ? "start" : sv_flight_phase == FP_LOADING ? "loading" : Flight_PhaseName ());
+	J_End ();
+	Con_Printf ("flight: player %d (%s) joined the flight\n", pl->pid, pl->name);
+	if (fl.multi && sv_flight_phase >= FP_COUNTDOWN)
+	{
+		// arrived while the flight was running: the same kit, safe, and in the next fight
+		qcvm_t	*old = Flight_Enter ();
+		edict_t *ent = svs.clients[slot].edict;
+		Flight_Loadout (ent);
+		Flight_Safe (ent, true);
+		Flight_Leave (old);
+		if (sv_flight_phase != FP_COUNTDOWN)
+			Flight_Center (slot, "A tasting flight is running.\nYou join at the next fight.");
+	}
+}
+
+static void Flight_PlayerEnd (int slot, qboolean left);
+
+static void Flight_PlayerLeft (int slot)
+{
+	flight_pl_t *pl = &fl.pl[slot];
+	if (fl.cell_started && !fl.cell_ended)
+		Flight_PlayerEnd (slot, true);
+	J_Begin ("player_leave");
+	Flight_PlayerFields (slot);
+	J_Int ("cell", fl.ci + 1);
+	J_Str ("phase", Flight_PhaseName ());
+	J_End ();
+	Con_Printf ("flight: player %d (%s) left the flight\n", pl->pid, pl->name);
+	pl->tracked = pl->present = false;
+}
+
+// Every server frame: notice joiners and leavers, and who is in the world right now. A slot whose client
+// connection changed is another player. (A solo flight keeps its one player across the map commands it
+// issues, which build a new server; only a coop flight tells players apart.)
+static void Flight_Sync (void)
+{
+	for (int i = 0; i < svs.maxclients && i < FLIGHT_SLOTS; ++i)
+	{
+		flight_pl_t	   *pl = &fl.pl[i];
+		const client_t *c = &svs.clients[i];
+		if (pl->tracked && fl.multi && (!c->active || c->netconnection != pl->conn))
+			Flight_PlayerLeft (i);
+		if (!pl->tracked && Flight_Live (i))
+			Flight_PlayerJoined (i);
+		pl->present = pl->tracked && Flight_Live (i);
+	}
+}
+
+// Who takes part in the current fight: whoever is in the world when it begins (or is skipped).
+static void Flight_SetRoster (void)
+{
+	if (fl.roster_set)
+		return;
+	fl.roster_set = true;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		fl.pl[i].in_cell = fl.pl[i].tracked && fl.pl[i].present;
 }
 
 static int Flight_OpCount (void)
@@ -807,11 +974,13 @@ static void Flight_CellContext (void)
 	J_Int ("order", fl.ci % 2 + 1);
 }
 
+
 static void Flight_WriteCellStart (void)
 {
 	if (fl.cell_started)
 		return;
 	fl.cell_started = true;
+	Flight_SetRoster ();
 	const flight_pair_t *pair = Flight_Pair ();
 	J_Begin ("cell_start");
 	Flight_CellContext ();
@@ -819,6 +988,15 @@ static void Flight_WriteCellStart (void)
 	J_Str ("shell", fl.shell);
 	J_Int ("cap", pair->cap);
 	J_Num ("load_s", fl.load_s, 2);
+	J_Add (",\"players\":[");
+	qboolean first_player = true;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		if (fl.pl[i].tracked && fl.pl[i].in_cell)
+		{
+			J_Add ("%s%d", first_player ? "" : ",", fl.pl[i].pid);
+			first_player = false;
+		}
+	J_Add ("]");
 	J_Add (",\"commands\":[");
 	qboolean first = true;
 	for (int k = 0; k < 4; ++k)
@@ -861,6 +1039,33 @@ static void Flight_WriteCellStart (void)
 	J_End ();
 }
 
+// One player's numbers for the fight that is ending (or that they are leaving).
+static void Flight_PlayerEnd (int slot, qboolean left)
+{
+	flight_pl_t *pl = &fl.pl[slot];
+	if (!pl->tracked || !pl->in_cell || pl->end_written || !fl.cell_started)
+		return;
+	pl->end_written = true;
+	if (Flight_Live (slot))
+		pl->health = svs.clients[slot].edict->v.health;
+	J_Begin ("player_end");
+	Flight_CellContext ();
+	Flight_PlayerFields (slot);
+	J_Bool ("left", left);
+	J_Bool ("died", pl->dead);
+	J_Opt ("death_t", pl->dead ? pl->death_t : -1.0, 2);
+	J_Num ("dmg_total", pl->dmg_total, 0);
+	Flight_WriteClasses (pl->cls, pl->num_class);
+	J_Int ("terrain_digs", pl->digs);
+	J_Add (",\"pos\":[");
+	for (int i = 0; i < pl->num_pos; ++i)
+		J_Add ("%s[%d,%d,%d]", i ? "," : "", (int)floorf (pl->pos[i][0] + 0.5f), (int)floorf (pl->pos[i][1] + 0.5f), (int)floorf (pl->pos[i][2] + 0.5f));
+	J_Add ("]");
+	J_Num ("player_health", pl->health, 0);
+	J_End ();
+}
+
+
 static void Flight_EndCell (const char *reason, double delay)
 {
 	if (fl.cell_ended)
@@ -871,29 +1076,30 @@ static void Flight_EndCell (const char *reason, double delay)
 	const double t = sv_flight_phase == FP_FIGHT ? Flight_Time () - fl.t0 : 0.0;
 	for (int i = 0; i < fl.num_mon; ++i)
 		Flight_WriteMonster (&fl.mon[i]);
-	edict_t *ent = PLAYER ();
+	// every player's own numbers, then the fight's: the sum over the players
+	flight_class_t sum[FLIGHT_MAX_CLASS];
+	int			   num_sum = 0;
+	float		   dmg_total = 0;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+	{
+		flight_pl_t *pl = &fl.pl[i];
+		if (!pl->tracked || !pl->in_cell)
+			continue;
+		Flight_PlayerEnd (i, false);
+		dmg_total += pl->dmg_total;
+		for (int k = 0; k < pl->num_class; ++k)
+			Flight_AddClass (sum, &num_sum, pl->cls[k].name, pl->cls[k].take);
+	}
 	J_Begin ("cell_end");
 	Flight_CellContext ();
 	J_Str ("reason", reason);
 	J_Num ("duration", t, 2);
 	J_Int ("kills", fl.kills);
 	J_Int ("total", fl.total_mon);
-	J_Num ("dmg_total", fl.dmg_total, 0);
-	J_Add (",\"dmg_by_class\":{");
-	for (int i = 0; i < fl.num_class; ++i)
-	{
-		J_Add (i ? "," : "");
-		J_Escaped (fl.cls[i].name);
-		J_Add (":%.0f", fl.cls[i].take);
-	}
-	J_Add ("}");
+	J_Num ("dmg_total", dmg_total, 0);
+	Flight_WriteClasses (sum, num_sum);
 	J_Int ("terrain_ops", Flight_OpCount () - fl.ops0);
-	J_Add (",\"pos\":[");
-	for (int i = 0; i < fl.num_pos; ++i)
-		J_Add ("%s[%d,%d,%d]", i ? "," : "", (int)floorf (fl.pos[i][0] + 0.5f), (int)floorf (fl.pos[i][1] + 0.5f), (int)floorf (fl.pos[i][2] + 0.5f));
-	J_Add ("]");
 	J_Str ("demo", fl.demo_on ? fl.demo : NULL);
-	J_Num ("player_health", ent ? ent->v.health : 0, 0);
 	J_End ();
 	if (fl.demo_on && cls.demorecording)
 		Cbuf_AddText ("stop\n");
@@ -921,10 +1127,15 @@ static edict_t *Flight_Attacker (edict_t *inflictor)
 	return a;
 }
 
+
 void SV_Flight_Damage (edict_t *ent)
 {
-	if (sv_flight_phase != FP_FIGHT || !sv.active || ent != PLAYER ())
+	if (sv_flight_phase != FP_FIGHT || !sv.active)
 		return;
+	const int slot = Flight_SlotOf (ent);
+	if (slot < 0 || !fl.pl[slot].in_cell)
+		return;
+	flight_pl_t *pl = &fl.pl[slot];
 	edict_t		*inflictor = PROG_TO_EDICT (ent->v.dmg_inflictor);
 	edict_t		*attacker = Flight_Attacker (inflictor);
 	const char	*kind = Flight_Kind (attacker);
@@ -932,6 +1143,7 @@ void SV_Flight_Damage (edict_t *ent)
 	const double t = Flight_Time () - fl.t0;
 	J_Begin ("dmg");
 	Flight_CellContext ();
+	Flight_PlayerFields (slot);
 	J_Num ("t", t, 2);
 	J_Num ("take", ent->v.dmg_take, 0);
 	J_Num ("save", ent->v.dmg_save, 0);
@@ -940,10 +1152,10 @@ void SV_Flight_Damage (edict_t *ent)
 	J_Str ("kind", kind);
 	J_Num ("health", ent->v.health, 0);
 	J_End ();
-	fl.dmg_total += ent->v.dmg_take;
-	Flight_NoteClass (kind ? kind : aclass, ent->v.dmg_take);
-	q_strlcpy (fl.last_attacker, kind ? kind : aclass, sizeof (fl.last_attacker));
-	fl.last_hit_t = t;
+	pl->dmg_total += ent->v.dmg_take;
+	Flight_AddClass (pl->cls, &pl->num_class, kind ? kind : aclass, ent->v.dmg_take);
+	q_strlcpy (pl->last_attacker, kind ? kind : aclass, sizeof (pl->last_attacker));
+	pl->last_hit_t = t;
 	const int index = NUM_FOR_EDICT (attacker);
 	if (index < FLIGHT_LOOKUP && flight_lookup[index] >= 0)
 		fl.mon[flight_lookup[index]].hurt_player = true;
@@ -953,9 +1165,44 @@ void SV_Flight_Damage (edict_t *ent)
  * The fight: per-frame tracking
  * ------------------------------------------------------------------------------------------ */
 
+
+// The player that a terrain op most likely came from: the nearest one in the fight within reach. The
+// engine does not record who dug, so this is a guess; a worm's or a monster's digs near a player count too.
+static void Flight_AttributeDigs (void)
+{
+	const terrain_op_t *ops;
+	const int			n = SV_Terrain_OpLog (&ops);
+	if (n < fl.ops_seen)
+		fl.ops_seen = n;
+	for (; fl.ops_seen < n; ++fl.ops_seen)
+	{
+		const terrain_op_t *op = &ops[fl.ops_seen];
+		if (op->kind != TERRAIN_OP_DIG || !terrain_active)
+			continue;
+		vec3_t at;
+		for (int k = 0; k < 3; ++k)
+			at[k] = (float)terrain_active->origin[k] + (float)op->center[k] * (float)TERRAIN_CELL / (float)TERRAIN_SUB;
+		int	  best = -1;
+		float best_d = 768.0f;
+		for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		{
+			if (!fl.pl[i].tracked || !fl.pl[i].in_cell || !fl.pl[i].present)
+				continue;
+			vec3_t d;
+			VectorSubtract (svs.clients[i].edict->v.origin, at, d);
+			if (VectorLength (d) < best_d)
+			{
+				best_d = VectorLength (d);
+				best = i;
+			}
+		}
+		if (best >= 0)
+			++fl.pl[best].digs;
+	}
+}
+
 static void Flight_Track (double t)
 {
-	edict_t *player = PLAYER ();
 	Flight_ScanMonsters (t);
 	fl.tick_acc += host_frametime;
 	const qboolean tick = fl.tick_acc >= 0.1;
@@ -993,9 +1240,14 @@ static void Flight_Track (double t)
 		if (moved < 256.0f)
 			m->dist += moved;
 		VectorCopy (ed->v.origin, m->last_pos);
-		vec3_t to_player;
-		VectorSubtract (ed->v.origin, player->v.origin, to_player);
-		m->closest = q_min (m->closest, VectorLength (to_player));
+		for (int p = 0; p < FLIGHT_SLOTS; ++p)
+		{
+			if (!fl.pl[p].tracked || !fl.pl[p].in_cell || !fl.pl[p].present)
+				continue;
+			vec3_t to_player;
+			VectorSubtract (ed->v.origin, svs.clients[p].edict->v.origin, to_player);
+			m->closest = q_min (m->closest, VectorLength (to_player));
+		}
 		if (health <= 0)
 		{
 			m->dead = true;
@@ -1029,12 +1281,35 @@ static void Flight_Track (double t)
 		}
 	}
 	fl.pos_acc += host_frametime;
-	if (fl.pos_acc >= 1.0 && fl.num_pos < FLIGHT_MAX_POS)
-	{
+	const qboolean sample = fl.pos_acc >= 1.0;
+	if (sample)
 		fl.pos_acc -= 1.0;
-		VectorCopy (player->v.origin, fl.pos[fl.num_pos]);
-		++fl.num_pos;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+	{
+		flight_pl_t *pl = &fl.pl[i];
+		if (!pl->tracked || !pl->in_cell || !pl->present)
+			continue;
+		edict_t *ent = svs.clients[i].edict;
+		pl->health = ent->v.health;
+		if (!pl->dead && (ent->v.health <= 0 || ent->v.deadflag != DEAD_NO))
+		{
+			pl->dead = true;
+			pl->death_t = t;
+			J_Begin ("death");
+			Flight_CellContext ();
+			Flight_PlayerFields (i);
+			J_Num ("t", t, 2);
+			J_Str ("last_attacker", pl->last_attacker[0] ? pl->last_attacker : NULL);
+			J_Add (",\"pos\":[%.0f,%.0f,%.0f]", ent->v.origin[0], ent->v.origin[1], ent->v.origin[2]);
+			J_End ();
+		}
+		if (sample && !pl->dead && pl->num_pos < FLIGHT_MAX_POS)
+		{
+			VectorCopy (ent->v.origin, pl->pos[pl->num_pos]);
+			++pl->num_pos;
+		}
 	}
+	Flight_AttributeDigs ();
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -1050,6 +1325,7 @@ static void Flight_Queue (int action)
 	Flight_SetPhase (FP_STEP);
 	Cbuf_AddText ("flight_step\n");
 }
+
 
 static void Flight_Finish (qboolean completed, const char *why)
 {
@@ -1071,16 +1347,12 @@ static void Flight_Finish (qboolean completed, const char *why)
 	Flight_FreeSaved ();
 	if (fl.demo_on && cls.demorecording)
 		Cbuf_AddText ("stop\n");
-	if (sv.active && svs.clients[0].spawned)
+	if (sv.active)
 	{
 		qcvm_t *old = Flight_Enter ();
-		edict_t *ent = PLAYER ();
-		if (ent && ent->v.health > 0)
-		{
-			Flight_Safe (ent, false);
-
-
-		}
+		for (int i = 0; i < svs.maxclients; ++i)
+			if (Flight_Live (i) && svs.clients[i].edict->v.health > 0)
+				Flight_Safe (svs.clients[i].edict, false);
 		Flight_Leave (old);
 	}
 	fl.running = false;
@@ -1089,18 +1361,33 @@ static void Flight_Finish (qboolean completed, const char *why)
 	if (completed)
 	{
 		Con_Printf ("flight: finished. Results: %s\n", fl.path);
-		Flight_Center (va ("Flight complete\n\n%s", fl.path));
+		if (!fl.multi)
+			Flight_CenterAll (va ("Flight complete\n\n%s", fl.path));
+		else
+			Flight_CenterAll ("Flight complete.\nBack to the hub.");
 	}
 	else
 		Con_Printf ("flight: ended early (%s). Partial results: %s\n", why, fl.path);
+	// a coop flight ends with everyone back where the portal was
+	qboolean anyone = false;
+	for (int i = 0; i < svs.maxclients; ++i)
+		anyone = anyone || svs.clients[i].active;
+	if (fl.multi && fl.return_map[0] && sv.active && anyone)
+	{
+		Con_Printf ("flight: back to %s\n", fl.return_map);
+		Cbuf_AddText (va ("changelevel %s\n", fl.return_map));
+	}
 }
+
 
 static void Flight_ResetCvars (void)
 {
 	Flight_RestoreCvars ();
 	for (int i = 0; flight_baseline[i]; ++i)
-		Flight_Exec (flight_baseline[i]);
+		if (Flight_BaselineApplies (flight_baseline[i]))
+			Flight_Exec (flight_baseline[i]);
 }
+
 
 static void Flight_StartCell (int ci)
 {
@@ -1112,13 +1399,19 @@ static void Flight_StartCell (int ci)
 	const char *shell = pair->shell[1 + fl.variant][0] ? pair->shell[1 + fl.variant] : pair->shell[0];
 	q_strlcpy (fl.shell, shell, sizeof (fl.shell));
 	memset (flight_lookup, 0xff, sizeof (flight_lookup));
-	fl.num_mon = fl.total_mon = fl.kills = fl.num_pos = fl.num_class = 0;
-	fl.cell_started = fl.cell_ended = fl.demo_on = fl.wake_pending = false;
-	fl.dmg_total = 0;
-	fl.last_hit_t = -1000;
-	fl.last_attacker[0] = 0;
+	fl.num_mon = fl.total_mon = fl.kills = 0;
+	fl.cell_started = fl.cell_ended = fl.demo_on = fl.wake_pending = fl.roster_set = false;
 	fl.demo[0] = 0;
 	fl.tick_acc = fl.pos_acc = 0;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		Flight_ResetCellPlayer (&fl.pl[i]);
+	char path[MAX_QPATH];
+	q_snprintf (path, sizeof (path), "maps/%s.bsp", shell);
+	if (!COM_FileExists (path, NULL))
+	{
+		Flight_Finish (false, va ("the server has no map %s", shell));
+		return;
+	}
 	Flight_ResetCvars ();
 	for (int k = 0; k < 2; ++k)
 	{
@@ -1127,7 +1420,9 @@ static void Flight_StartCell (int ci)
 			Flight_Exec (list->line[j]);
 	}
 	char cmd[200];
-	if (flight_demos.value)
+	if (fl.multi)
+		q_snprintf (cmd, sizeof (cmd), "changelevel %s", shell); // `map` would drop every client
+	else if (flight_demos.value)
 	{
 		q_snprintf (fl.demo, sizeof (fl.demo), "flight/%s-c%02d", fl.base, ci + 1);
 		q_snprintf (cmd, sizeof (cmd), "record %s %s", fl.demo, shell);
@@ -1142,13 +1437,14 @@ static void Flight_StartCell (int ci)
 		Flight_Finish (false, va ("could not load map %s", shell));
 		return;
 	}
-	fl.demo_on = flight_demos.value && cls.demorecording;
+	fl.demo_on = !fl.multi && flight_demos.value && cls.demorecording;
 	fl.last_t = 0;
 	fl.phase_t = Flight_Time (); // the new server's clock starts over
 }
 
 // The player is in the new map: tidy the cave, run the cell's post commands, give the loadout and
 // start the countdown. Runs from the command buffer (flight_step).
+
 static void Flight_Spawned (void)
 {
 	const flight_pair_t *pair = Flight_Pair ();
@@ -1185,9 +1481,12 @@ static void Flight_Spawned (void)
 		}
 	}
 	old = Flight_Enter ();
-	edict_t *ent = PLAYER ();
-	Flight_Loadout (ent);
-	Flight_Safe (ent, true);
+	for (int i = 0; i < svs.maxclients; ++i)
+		if (Flight_Live (i))
+		{
+			Flight_Loadout (svs.clients[i].edict);
+			Flight_Safe (svs.clients[i].edict, true);
+		}
 	Flight_Leave (old);
 	fl.last_t = Flight_Time ();
 	fl.next_print = 0;
@@ -1195,14 +1494,18 @@ static void Flight_Spawned (void)
 	Con_Printf ("flight: cell %d of %d loaded in %.2f s (%d map monsters removed)\n", fl.ci + 1, fl.total, fl.load_s, purged);
 }
 
+
 static void Flight_BeginFight (void)
 {
 	const flight_pair_t *pair = Flight_Pair ();
 	qcvm_t				*old = Flight_Enter ();
-	edict_t				*ent = PLAYER ();
-	Flight_Safe (ent, false);
+	Flight_Sync ();
+	Flight_SetRoster ();
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		if (fl.pl[i].tracked && fl.pl[i].in_cell && Flight_Live (i))
+			Flight_Safe (svs.clients[i].edict, false);
 	fl.t0 = Flight_Time ();
-	fl.ops0 = Flight_OpCount ();
+	fl.ops0 = fl.ops_seen = Flight_OpCount ();
 	Flight_ScanMonsters (0);
 	Flight_Leave (old);
 	Flight_WriteCellStart ();
@@ -1267,7 +1570,7 @@ static void Flight_SpawnTargets (edict_t *player)
 	const int model = SV_Precache_Model (FLIGHT_TARGET_MODEL);
 	vec3_t	  eye;
 	VectorAdd (player->v.origin, player->v.view_ofs, eye);
-	const float base = player->v.v_angle[1];
+	const float base = player->v.fixangle ? player->v.angles[1] : player->v.v_angle[1];
 	for (int i = 0; i < FLIGHT_TARGETS; ++i)
 	{
 		const float yaw = (base + (1 - i) * FLIGHT_TARGET_ARC) * ((float)M_PI / 180.0f);
@@ -1293,10 +1596,15 @@ static void Flight_SpawnTargets (edict_t *player)
 	flight_label_count = FLIGHT_TARGETS;
 }
 
-// For the renderer: where label `index` goes and what it says; false when no vote is showing it.
+// For the renderer, which only exists on the machine that hosts a listen server: where label `index` goes
+// and what it says; false when no vote is showing it to the local player. A client of a dedicated server
+// has no server state to read this from, so the coop prompt names the balls by colour instead.
+
 qboolean SV_Flight_TargetLabel (int index, vec3_t origin, const char **label)
 {
 	if (!fl.running || sv_flight_phase != FP_VOTE || index < 0 || index >= flight_label_count)
+		return false;
+	if (fl.pl[0].voted || (fl.multi && !fl.pl[0].elig)) // the local player (slot 0 of a listen server) has answered
 		return false;
 	VectorCopy (flight_label_origin[index], origin);
 	*label = flight_target_label[index];
@@ -1304,9 +1612,11 @@ qboolean SV_Flight_TargetLabel (int index, vec3_t origin, const char **label)
 }
 
 // Which target the player's aim passes through (the nearest along the ray), or -1.
-static int Flight_TargetAimed (edict_t *player)
+
+static int Flight_TargetAimed (int slot)
 {
-	const usercmd_t *cmd = &svs.clients[0].cmd;
+	edict_t			*player = svs.clients[slot].edict;
+	const usercmd_t *cmd = &svs.clients[slot].cmd;
 	vec3_t			 angles, eye, forward, right, up;
 	VectorCopy (player->v.v_angle, angles);
 	VectorAdd (player->v.origin, player->v.view_ofs, eye);
@@ -1338,22 +1648,45 @@ static int Flight_TargetAimed (edict_t *player)
 	return best;
 }
 
+
 static void Flight_VotePrep (void)
 {
 	Flight_Exec ("terrain_clearmonsters all");
 	qcvm_t *old = Flight_Enter ();
-	edict_t *ent = PLAYER ();
-	if (ent->v.health <= 0 || ent->v.deadflag != DEAD_NO)
-		Flight_Respawn (ent); // not the stock restart: that re-runs the map
-	ent->v.health = 100;
-	Flight_Safe (ent, true);
-	fl.fire_up = false;
-	Flight_SpawnTargets (ent);
+	int		eligible = 0;
+	edict_t *anchor = NULL;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+	{
+		flight_pl_t *pl = &fl.pl[i];
+		pl->voted = pl->tagged = pl->fire_up = false;
+		pl->elig = pl->tracked && pl->present && pl->in_cell;
+		if (!Flight_Live (i))
+			continue;
+		edict_t *ent = svs.clients[i].edict;
+		// A coop vote gathers everyone at the spawn points, where the three balls are in front of all of
+		// them; a solo player stays where the fight left them unless they died (not the stock restart,
+		// which re-runs the map).
+		if (fl.multi || ent->v.health <= 0 || ent->v.deadflag != DEAD_NO)
+			Flight_Respawn (ent);
+		ent->v.health = 100;
+		Flight_Safe (ent, true);
+		if (pl->elig)
+		{
+			++eligible;
+			if (!anchor)
+				anchor = ent;
+		}
+	}
+	if (!anchor)
+		anchor = Flight_Anchor ();
+	if (anchor)
+		Flight_SpawnTargets (anchor);
 	Flight_Leave (old);
 	fl.vote_t0 = Flight_Time ();
 	fl.next_print = 0;
 	fl.last_t = Flight_Time ();
 	Flight_SetPhase (FP_VOTE);
+	Con_Printf ("flight: vote open for %s (%d players)\n", Flight_Pair ()->id, eligible);
 }
 
 static void Flight_Step_f (void)
@@ -1385,75 +1718,191 @@ static void Flight_Step_f (void)
 	}
 }
 
-static void Flight_Vote (const char *raw, const char *via)
+
+// Who still has to answer: players asked this pair's vote who are in the world and have not voted.
+static int Flight_Waiting (int *asked)
 {
-	const flight_pair_t *pair = &man.pairs[fl.ci / 2];
-	const int			 first_b = fl.first_b[fl.ci / 2];
-	const char			*resolved = !strcmp (raw, "same") ? "same" : !strcmp (raw, "1") ? (first_b ? "b" : "a") : (first_b ? "a" : "b");
-	J_Begin ("vote");
-	J_Str ("pair", pair->id);
-	J_Str ("raw", raw);
-	J_Str ("variant", resolved);
+	int waiting = 0, n = 0;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+	{
+		const flight_pl_t *pl = &fl.pl[i];
+		if (!pl->tracked || !pl->elig || !pl->present)
+			continue;
+		++n;
+		if (!pl->voted)
+			++waiting;
+	}
+	if (asked)
+		*asked = n;
+	return waiting;
+}
+
+static void Flight_CloseVote (const char *why)
+{
+	J_Begin ("vote_close");
+	J_Str ("pair", man.pairs[fl.ci / 2].id);
+	J_Str ("reason", why);
 	J_Num ("seconds", Flight_Time () - fl.vote_t0, 1);
-	J_Str ("via", via);
+	J_Add (",\"voted\":[");
+	qboolean first = true;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		if (fl.pl[i].tracked && fl.pl[i].elig && fl.pl[i].voted)
+		{
+			J_Add ("%s%d", first ? "" : ",", fl.pl[i].pid);
+			first = false;
+		}
+	J_Add ("],\"missing\":[");
+	first = true;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		if (fl.pl[i].tracked && fl.pl[i].elig && !fl.pl[i].voted)
+		{
+			J_Add ("%s%d", first ? "" : ",", fl.pl[i].pid);
+			first = false;
+		}
+	J_Add ("]");
 	J_End ();
 	Flight_FreeTargets ();
-	Con_Printf ("flight: vote recorded for %s (%s)\n", pair->id, via);
+	Con_Printf ("flight: vote for %s closed (%s)\n", man.pairs[fl.ci / 2].id, why);
 	fl.vote_t0 = Flight_Time ();
 	fl.next_print = 0;
 	Flight_SetPhase (FP_TAG);
 }
 
+// Closes the vote when every player in the world has answered, or the time is up (coop only: a solo
+// player has no limit).
+static void Flight_CheckVote (void)
+{
+	if (sv_flight_phase != FP_VOTE)
+		return;
+	int asked;
+	if (!Flight_Waiting (&asked))
+		Flight_CloseVote (asked ? "all" : "nobody");
+	else if (fl.multi && flight_vote_timeout.value > 0 && Flight_Time () - fl.vote_t0 >= flight_vote_timeout.value)
+		Flight_CloseVote ("timeout");
+}
+
+static void Flight_Vote (int slot, const char *raw, const char *via)
+{
+	flight_pl_t			*pl = &fl.pl[slot];
+	const flight_pair_t *pair = &man.pairs[fl.ci / 2];
+	const int			 first_b = fl.first_b[fl.ci / 2];
+	const char			*resolved = !strcmp (raw, "same") ? "same" : !strcmp (raw, "1") ? (first_b ? "b" : "a") : (first_b ? "a" : "b");
+	pl->voted = true;
+	J_Begin ("vote");
+	J_Str ("pair", pair->id);
+	Flight_PlayerFields (slot);
+	J_Str ("raw", raw);
+	J_Str ("variant", resolved);
+	J_Num ("seconds", Flight_Time () - fl.vote_t0, 1);
+	J_Str ("via", via);
+	J_End ();
+	Con_Printf ("flight: vote recorded for %s from player %d (%s)\n", pair->id, pl->pid, via);
+	Flight_Center (slot, "Vote recorded.\n\nWaiting for the others...");
+	Flight_CheckVote ();
+}
+
 static const char *const flight_tags[] = {"annoying", "unfair", "confusing", "great", "none"};
 
-static void Flight_Tag (const char *word)
+
+static void Flight_CheckTags (void)
 {
+	if (sv_flight_phase != FP_TAG)
+		return;
+	const double now = Flight_Time ();
+	qboolean	 timeout = now - fl.vote_t0 >= 10.0, open = false;
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+	{
+		flight_pl_t *pl = &fl.pl[i];
+		if (!pl->tracked || !pl->elig || !pl->present || pl->tagged)
+			continue;
+		if (!timeout)
+		{
+			open = true;
+			continue;
+		}
+		pl->tagged = true;
+		J_Begin ("tag");
+		J_Str ("pair", man.pairs[fl.ci / 2].id);
+		Flight_PlayerFields (i);
+		J_Str ("word", "none");
+		J_End ();
+	}
+	if (!open)
+		Flight_Queue (ACT_NEXTPAIR);
+}
+
+static void Flight_Tag (int slot, const char *word)
+{
+	flight_pl_t *pl = &fl.pl[slot];
+	pl->tagged = true;
 	J_Begin ("tag");
 	J_Str ("pair", man.pairs[fl.ci / 2].id);
+	Flight_PlayerFields (slot);
 	J_Str ("word", word);
 	J_End ();
-	Flight_Queue (ACT_NEXTPAIR);
+	Flight_Center (slot, "Noted.\n\nWaiting for the others...");
+	Flight_CheckTags ();
 }
+
 
 static void Flight_Prompt (void)
 {
-	if (sv_flight_phase == FP_VOTE)
-		Flight_Center (va ("%s\n\n1 = first fight   2 = second fight   3 = no difference%s", man.pairs[fl.ci / 2].question,
-			flight_label_count ? "\n\nor shoot a labelled target" : ""));
-	else if (sv_flight_phase == FP_TAG)
-		Flight_Center ("Anything to add about those two fights?\n\n1 annoying   2 unfair   3 confusing   4 great   5 nothing to add");
+	int asked, waiting = Flight_Waiting (&asked);
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+	{
+		const flight_pl_t *pl = &fl.pl[i];
+		if (!pl->tracked || !pl->present)
+			continue;
+		if (!pl->elig)
+			Flight_Center (i, "The others are answering.\n\nYou join at the next fight.");
+		else if (sv_flight_phase == FP_VOTE && !pl->voted)
+			Flight_Center (i, va ("%s\n\n1 = first fight   2 = second fight   3 = no difference%s", man.pairs[fl.ci / 2].question,
+							  !flight_label_count ? "" : fl.multi ? "\n\nor shoot a ball: blue = first, red = second, purple = no difference" : "\n\nor shoot a labelled target"));
+		else if (sv_flight_phase == FP_VOTE)
+			Flight_Center (i, va ("Vote recorded.\n\nWaiting for the others (%d of %d answered)", asked - waiting, asked));
+		else if (sv_flight_phase == FP_TAG && !pl->tagged)
+			Flight_Center (i, "Anything to add about those two fights?\n\n1 annoying   2 unfair   3 confusing   4 great   5 nothing to add");
+		else if (sv_flight_phase == FP_TAG)
+			Flight_Center (i, "Noted.\n\nWaiting for the others...");
+	}
 }
 
 /* ---------------------------------------------------------------------------------------------
  * Server hooks
  * ------------------------------------------------------------------------------------------ */
 
+
 void SV_Flight_PreThink (edict_t *ent)
 {
-	if (!fl.running || ent != PLAYER ())
+	if (!fl.running)
 		return;
-	const int impulse = (int)ent->v.impulse;
+	const int slot = Flight_SlotOf (ent);
+	if (slot < 0 || !fl.pl[slot].tracked)
+		return;
+	flight_pl_t *pl = &fl.pl[slot];
+	const int	 impulse = (int)ent->v.impulse;
 	if (ent->v.health <= 0 && (sv_flight_phase == FP_FIGHT || sv_flight_phase == FP_AFTER))
 	{
-		// the stock death think restarts the map on a button; the flight moves on by itself
+		// the stock death think restarts the map (or, in coop, respawns the player where they died) on a
+		// button; the flight moves on by itself. A dead coop player waits for the next fight.
 		ent->v.button0 = ent->v.button1 = ent->v.button2 = 0;
 		return;
 	}
 	const qboolean fire = ent->v.button0 != 0;
 	if (sv_flight_phase == FP_COUNTDOWN || sv_flight_phase == FP_VOTE || sv_flight_phase == FP_TAG)
 		ent->v.button0 = 0; // no shooting while it counts down or asks
-	if (sv_flight_phase == FP_VOTE && flight_label_count)
+	if (sv_flight_phase == FP_VOTE && flight_label_count && pl->elig && !pl->voted)
 	{
 		// shooting at a target votes; the fire button must have been up once since the vote opened (and the
 		// vote open a moment), so a trigger still held from the fight casts nothing
 		if (!fire)
-			fl.fire_up = true;
-		else if (fl.fire_up && Flight_Time () - fl.vote_t0 >= 0.8)
+			pl->fire_up = true;
+		else if (pl->fire_up && Flight_Time () - fl.vote_t0 >= 0.8)
 		{
-			const int hit = Flight_TargetAimed (ent);
+			const int hit = Flight_TargetAimed (slot);
 			if (hit >= 0)
 			{
-				Flight_Vote (flight_target_raw[hit], "target");
+				Flight_Vote (slot, flight_target_raw[hit], "target");
 				return;
 			}
 		}
@@ -1461,20 +1910,21 @@ void SV_Flight_PreThink (edict_t *ent)
 	if (!impulse)
 		return;
 	int pick = 0;
-	if (sv_flight_phase == FP_VOTE && impulse >= 1 && impulse <= 3)
+	if (sv_flight_phase == FP_VOTE && pl->elig && !pl->voted && impulse >= 1 && impulse <= 3)
 		pick = impulse;
-	else if (sv_flight_phase == FP_TAG && impulse >= 1 && impulse <= 5)
+	else if (sv_flight_phase == FP_TAG && pl->elig && !pl->tagged && impulse >= 1 && impulse <= 5)
 		pick = impulse;
 	if (!pick)
 		return;
 	ent->v.impulse = 0; // the progs never see it
-	svs.clients[0].cmd.impulse = 0;
-	svs.clients[0].private_latched_impulse = 0;
+	svs.clients[slot].cmd.impulse = 0;
+	svs.clients[slot].private_latched_impulse = 0;
 	if (sv_flight_phase == FP_VOTE)
-		Flight_Vote (pick == 3 ? "same" : pick == 1 ? "1" : "2", "key");
+		Flight_Vote (slot, pick == 3 ? "same" : pick == 1 ? "1" : "2", "key");
 	else
-		Flight_Tag (flight_tags[pick - 1]);
+		Flight_Tag (slot, flight_tags[pick - 1]);
 }
+
 
 void SV_Flight_Frame (void)
 {
@@ -1487,20 +1937,48 @@ void SV_Flight_Frame (void)
 		return;
 	}
 	fl.last_t = now;
-	client_t *client = &svs.clients[0];
+	Flight_Sync ();
+	if (fl.multi)
+	{
+		// a coop flight with nobody connected has nothing to wait for
+		int active = 0;
+		for (int i = 0; i < svs.maxclients; ++i)
+			active += svs.clients[i].active ? 1 : 0;
+		if (active)
+			fl.gone_since = 0;
+		else if (!fl.gone_since)
+			fl.gone_since = Sys_DoubleTime ();
+		else if (Sys_DoubleTime () - fl.gone_since > 15.0)
+		{
+			Flight_Finish (false, "everyone left");
+			return;
+		}
+	}
 	switch (sv_flight_phase)
 	{
 	case FP_LOADING:
-		if (sv.state == ss_active && !strcmp (sv.name, fl.shell) && client->active && client->spawned && client->knowntoqc &&
-			cls.state == ca_connected && cls.signon == SIGNONS && now - fl.phase_t > 0.3)
+	{
+		// the cell starts once every connected client is in the new level, or the stragglers have had
+		// FLIGHT_JOIN_WAIT seconds (they join the flight when they arrive)
+		int active = 0, ready = 0;
+		for (int i = 0; i < svs.maxclients; ++i)
+		{
+			const client_t *c = &svs.clients[i];
+			active += c->active ? 1 : 0;
+			ready += c->active && c->spawned && c->knowntoqc ? 1 : 0;
+		}
+		const double waited = Sys_DoubleTime () - fl.load_wall0;
+		if (sv.state == ss_active && !strcmp (sv.name, fl.shell) && ready && (isDedicated || (cls.state == ca_connected && cls.signon == SIGNONS)) &&
+			now - fl.phase_t > 0.3 && (ready == active || waited > FLIGHT_JOIN_WAIT))
 			Flight_Queue (ACT_SPAWNED);
-		else if (Sys_DoubleTime () - fl.load_wall0 > 90.0)
+		else if (waited > 90.0)
 			Flight_Finish (false, "the map never finished loading");
 		break;
+	}
 	case FP_COUNTDOWN:
 		if (now >= fl.next_print)
 		{
-			Flight_Center (va ("Fight %d of %d", fl.ci + 1, fl.total));
+			Flight_CenterAll (va ("Fight %d of %d", fl.ci + 1, fl.total));
 			fl.next_print = now + 1.0;
 		}
 		if (now - fl.phase_t >= 3.0)
@@ -1510,9 +1988,17 @@ void SV_Flight_Frame (void)
 	{
 		const double t = now - fl.t0;
 		Flight_Track (t);
-		edict_t *ent = PLAYER ();
-		if (ent->v.health <= 0 || ent->v.deadflag != DEAD_NO)
-			Flight_EndCell ("death", 2.0);
+		int in_fight = 0, alive = 0;
+		for (int i = 0; i < FLIGHT_SLOTS; ++i)
+			if (fl.pl[i].tracked && fl.pl[i].in_cell && fl.pl[i].present)
+			{
+				++in_fight;
+				alive += fl.pl[i].dead ? 0 : 1;
+			}
+		if (in_fight == 0)
+			Flight_EndCell ("empty", 0.5); // everyone who started it has left
+		else if (alive == 0)
+			Flight_EndCell ("death", 2.0); // the roster is dead (the only player, in a solo flight)
 		else if (fl.total_mon == 0 ? t >= 1.0 : Flight_Alive () == 0)
 			Flight_EndCell ("cleared", 1.0);
 		else if (t >= man.pairs[fl.ci / 2].cap)
@@ -1525,13 +2011,15 @@ void SV_Flight_Frame (void)
 		break;
 	case FP_VOTE:
 	case FP_TAG:
-		if (now >= fl.next_print)
+		if (sv_flight_phase == FP_VOTE)
+			Flight_CheckVote ();
+		else
+			Flight_CheckTags ();
+		if ((sv_flight_phase == FP_VOTE || sv_flight_phase == FP_TAG) && now >= fl.next_print)
 		{
 			Flight_Prompt ();
 			fl.next_print = now + 1.0;
 		}
-		if (sv_flight_phase == FP_TAG && now - fl.vote_t0 >= 10.0)
-			Flight_Tag ("none");
 		break;
 	}
 }
@@ -1574,11 +2062,13 @@ static void Flight_Sanitize (char *dst, size_t size, const char *src)
 		q_strlcpy (dst, "player", size);
 }
 
+
 static void Flight_f (void)
 {
-	if (Cmd_Argc () != 2)
+	if (Cmd_Argc () < 2 || Cmd_Argc () > 3)
 	{
-		Con_Printf ("flight <name>: starts a tasting flight (built in: first, smoke; or flights/<name>.flight). flight_stop, flight_status\n");
+		Con_Printf ("flight <name> [return_map]: starts a tasting flight (built in: first, smoke; or flights/<name>.flight). flight_stop, flight_status\n"
+					"  on a coop server (maxplayers above 1, coop 1) every player takes part, and everyone returns to return_map (default terrain_hub) at the end\n");
 		return;
 	}
 	if (fl.running)
@@ -1586,9 +2076,15 @@ static void Flight_f (void)
 		Con_Printf ("flight: one is already running (flight_stop ends it)\n");
 		return;
 	}
-	if ((cls.state == ca_connected && !sv.active) || cls.demoplayback || (sv.active && svs.maxclients > 1))
+	if ((cls.state == ca_connected && !sv.active) || cls.demoplayback || !sv.active)
 	{
-		Con_Printf ("flight: needs a single-player local server\n");
+		Con_Printf ("flight: needs a local server (a single-player game, a listen server or a dedicated one)\n");
+		return;
+	}
+	const qboolean multi = svs.maxclients > 1;
+	if (multi && (!coop.value || deathmatch.value))
+	{
+		Con_Printf ("flight: a flight on a server with several slots needs coop 1 and deathmatch 0\n");
 		return;
 	}
 	char name[48];
@@ -1601,6 +2097,19 @@ static void Flight_f (void)
 		return;
 	}
 	memset (&fl, 0, sizeof (fl));
+	fl.multi = multi;
+	if (multi)
+	{
+		const char *ret = Cmd_Argc () > 2 ? Cmd_Argv (2) : terrain_hub_name ();
+		char		path[MAX_QPATH];
+		q_snprintf (path, sizeof (path), "maps/%s.bsp", ret);
+		if (ret[0] && Flight_Sane (ret) && COM_FileExists (path, NULL))
+			q_strlcpy (fl.return_map, ret, sizeof (fl.return_map));
+		else if (ret[0])
+			Con_Printf ("flight: cannot return to \"%s\" afterwards (no such map)\n", ret);
+	}
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		Flight_ResetCellPlayer (&fl.pl[i]);
 	fl.seed = (unsigned)flight_seed.value;
 	if (!fl.seed)
 		fl.seed = ((unsigned)time (NULL) * 2654435761u) ^ (unsigned)(Sys_DoubleTime () * 1000.0);
@@ -1613,11 +2122,11 @@ static void Flight_f (void)
 		h ^= h >> 15;
 		h *= 2246822519u;
 		h ^= h >> 13;
-		fl.first_b[i] = (h >> 7) & 1;
+		fl.first_b[i] = (h >> 7) & 1; // one order for everybody: they all play the same fights
 	}
 	char player[40];
-	Flight_Sanitize (player, sizeof (player), cl_name.string);
-	q_strlcpy (fl.player, cl_name.string, sizeof (fl.player));
+	Flight_Sanitize (player, sizeof (player), multi ? "coop" : cl_name.string);
+	q_strlcpy (fl.player, multi ? "coop" : cl_name.string, sizeof (fl.player));
 	const time_t	now = time (NULL);
 	char			stamp[32];
 	struct tm		*tmv = localtime (&now);
@@ -1641,6 +2150,7 @@ static void Flight_f (void)
 	J_Begin ("header");
 	J_Str ("flight", man.name);
 	J_Int ("schema", FLIGHT_SCHEMA);
+	J_Str ("mode", multi ? "coop" : "solo");
 	J_Str ("engine", "vkQuake " VKQUAKE_VER_STRING " (Under the Workshop)");
 	J_Str ("player", fl.player);
 	if (tmv && strftime (stamp, sizeof (stamp), "%Y-%m-%dT%H:%M:%S", tmv))
@@ -1651,7 +2161,7 @@ static void Flight_f (void)
 		const char *games = COM_GetGameNames (false);
 		J_Str ("gamedir", games && games[0] ? games : "id1");
 	}
-	J_Bool ("demos", flight_demos.value != 0);
+	J_Bool ("demos", !multi && flight_demos.value != 0);
 	J_Add (",\"pairs\":[");
 	for (int i = 0; i < man.num_pairs; ++i)
 	{
@@ -1664,7 +2174,8 @@ static void Flight_f (void)
 	}
 	J_Add ("]");
 	J_End ();
-	Con_Printf ("flight: %s, %d fights in %d pairs, seed %u. Results: %s\n", man.name, fl.total, man.num_pairs, fl.seed, fl.path);
+	Con_Printf ("flight: %s, %d fights in %d pairs, seed %u%s. Results: %s\n", man.name, fl.total, man.num_pairs, fl.seed, multi ? ", coop" : "", fl.path);
+	Flight_Sync (); // the players who are here now
 	Flight_StartCell (0);
 }
 
@@ -1678,6 +2189,7 @@ static void Flight_Stop_f (void)
 	Flight_Finish (false, "stopped with flight_stop");
 }
 
+
 static void Flight_Status_f (void)
 {
 	if (!fl.running)
@@ -1686,8 +2198,12 @@ static void Flight_Status_f (void)
 		return;
 	}
 	Con_Printf (
-		"flight: %s, fight %d of %d (%s), phase %s, seed %u\n  results: %s\n", man.name, fl.ci + 1, fl.total, man.pairs[fl.ci / 2].id,
-		Flight_PhaseName (), fl.seed, fl.path);
+		"flight: %s, fight %d of %d (%s), phase %s, seed %u%s\n  results: %s\n", man.name, fl.ci + 1, fl.total, man.pairs[fl.ci / 2].id,
+		Flight_PhaseName (), fl.seed, fl.multi ? ", coop" : "", fl.path);
+	for (int i = 0; i < FLIGHT_SLOTS; ++i)
+		if (fl.pl[i].tracked)
+			Con_Printf ("  player %d %s: %s%s%s%s\n", fl.pl[i].pid, fl.pl[i].name, fl.pl[i].present ? "here" : "away", fl.pl[i].in_cell ? ", in this fight" : "",
+				fl.pl[i].dead ? ", dead" : "", fl.pl[i].elig ? (fl.pl[i].voted ? ", voted" : ", asked") : "");
 }
 
 static void Flight_Skip_f (void)
@@ -1700,64 +2216,101 @@ static void Flight_Skip_f (void)
 	Flight_EndCell ("skip", 0.3);
 }
 
+
+// The player who typed a flight command: the client that sent it, or (for a command typed on a client)
+// nobody, because it has been forwarded to the server.
+static int Flight_Caller (void)
+{
+	if (cmd_source == src_client)
+		return (int)(host_client - svs.clients);
+	Cmd_ForwardToServer ();
+	return -1;
+}
+
+static void Flight_Say (const char *text)
+{
+	SV_ClientPrintf ("%s\n", text); // to the client whose command this is
+}
+
 static void Flight_Mark_f (void)
 {
 	if (Cmd_Argc () != 2 || (strcmp (Cmd_Argv (1), "good") && strcmp (Cmd_Argv (1), "bad")))
 	{
-		Con_Printf ("flight_mark good|bad\n");
+		if (cmd_source == src_client)
+			Flight_Say ("flight_mark good|bad");
+		else
+			Con_Printf ("flight_mark good|bad\n");
 		return;
 	}
-	if (!fl.running || !fl.cell_started || (sv_flight_phase != FP_FIGHT && sv_flight_phase != FP_AFTER))
+	const int slot = Flight_Caller ();
+	if (slot < 0)
+		return;
+	flight_pl_t *pl = &fl.pl[slot];
+	if (!fl.running || !fl.cell_started || !pl->tracked || !pl->in_cell || (sv_flight_phase != FP_FIGHT && sv_flight_phase != FP_AFTER))
 	{
-		Con_Printf ("flight_mark: no fight is running\n");
+		Flight_Say ("flight_mark: no fight is running for you");
 		return;
 	}
 	const char *kind = Cmd_Argv (1);
-	edict_t	   *ent = PLAYER ();
+	edict_t	   *ent = svs.clients[slot].edict;
 	const double t = Flight_Time () - fl.t0;
 	J_Begin ("mark");
 	Flight_CellContext ();
+	Flight_PlayerFields (slot);
 	J_Str ("kind", kind);
 	J_Num ("t", t, 2);
 	J_Add (",\"pos\":[%.0f,%.0f,%.0f]", ent->v.origin[0], ent->v.origin[1], ent->v.origin[2]);
 	J_Add (",\"angles\":[%.1f,%.1f,%.1f]", ent->v.v_angle[0], ent->v.v_angle[1], ent->v.v_angle[2]);
-	J_Str ("last_attacker", fl.last_attacker[0] ? fl.last_attacker : NULL);
-	if (fl.last_attacker[0])
-		J_Num ("last_hit_ago", t - fl.last_hit_t, 2);
+	J_Str ("last_attacker", pl->last_attacker[0] ? pl->last_attacker : NULL);
+	if (pl->last_attacker[0])
+		J_Num ("last_hit_ago", t - pl->last_hit_t, 2);
 	else
 		J_Add (",\"last_hit_ago\":null");
 	J_Num ("health", ent->v.health, 0);
 	J_End ();
-	Flight_Center (va ("Marked: %s", kind));
-	Con_Printf ("flight: marked %s at %.1f s\n", kind, t);
+	Flight_Center (slot, va ("Marked: %s", kind));
+	Con_Printf ("flight: player %d marked %s at %.1f s\n", pl->pid, kind, t);
 }
+
 
 static void Flight_Vote_f (void)
 {
-	if (!fl.running || sv_flight_phase != FP_VOTE)
+	const char *a = Cmd_Argv (1);
+	if (strcmp (a, "1") && strcmp (a, "2") && strcmp (a, "same"))
 	{
-		Con_Printf ("flight_vote: no vote is open\n");
+		if (cmd_source == src_client)
+			Flight_Say ("flight_vote 1|2|same");
+		else
+			Con_Printf ("flight_vote 1|2|same\n");
 		return;
 	}
-	const char *a = Cmd_Argv (1);
-	if (!strcmp (a, "1") || !strcmp (a, "2") || !strcmp (a, "same"))
-		Flight_Vote (a, "cmd");
-	else
-		Con_Printf ("flight_vote 1|2|same\n");
+	const int slot = Flight_Caller ();
+	if (slot < 0)
+		return;
+	if (!fl.running || sv_flight_phase != FP_VOTE || !fl.pl[slot].elig || fl.pl[slot].voted)
+	{
+		Flight_Say (fl.running && sv_flight_phase == FP_VOTE && fl.pl[slot].voted ? "flight_vote: you have voted already" : "flight_vote: no vote is open for you");
+		return;
+	}
+	Flight_Vote (slot, a, "cmd");
 }
+
 
 static void Flight_Tag_f (void)
 {
-	if (!fl.running || sv_flight_phase != FP_TAG)
+	const int slot = Flight_Caller ();
+	if (slot < 0)
+		return;
+	if (!fl.running || sv_flight_phase != FP_TAG || !fl.pl[slot].elig || fl.pl[slot].tagged)
 	{
-		Con_Printf ("flight_tag: no tag is being asked for\n");
+		Flight_Say ("flight_tag: no tag is being asked of you");
 		return;
 	}
 	char word[40];
 	Flight_Sanitize (word, sizeof (word), Cmd_Argc () > 1 ? Cmd_Argv (1) : "none");
-	if (!Cmd_Argc () || Cmd_Argc () < 2)
+	if (Cmd_Argc () < 2)
 		q_strlcpy (word, "none", sizeof (word));
-	Flight_Tag (word);
+	Flight_Tag (slot, word);
 }
 
 /*
@@ -1767,7 +2320,7 @@ Puts monsters on free floor (the saucer in the air above it) around the player, 
 */
 static void Flight_Spawn_f (void)
 {
-	if (!sv.active || !svs.clients[0].spawned || Cmd_Argc () < 2)
+	if (!sv.active || !Flight_Anchor () || Cmd_Argc () < 2)
 	{
 		Con_Printf ("flight_spawn <monster_x|saucer|yeti|robot0-2> [count] [min] [max]: needs a local server\n");
 		return;
@@ -1795,7 +2348,7 @@ static void Flight_Spawn_f (void)
 	const qboolean flying = kind == 0;
 	qcvm_t		  *old = Flight_Enter ();
 	dfunction_t	  *func = ED_FindFunction (host);
-	edict_t		  *player = PLAYER ();
+	edict_t		  *player = Flight_Anchor ();
 	int			   placed = 0;
 	vec3_t		   spots[16];
 	if (!func)
@@ -1869,7 +2422,7 @@ static void Flight_TDamage (edict_t *targ, edict_t *inflictor, edict_t *attacker
 
 static edict_t *Flight_Nearest (void)
 {
-	edict_t *player = PLAYER (), *best = NULL;
+	edict_t *player = Flight_Anchor (), *best = NULL;
 	float	 best_d = 1e30f;
 	for (int i = svs.maxclients + 1; i < qcvm->num_edicts; ++i)
 	{
@@ -1889,7 +2442,7 @@ static edict_t *Flight_Nearest (void)
 
 /*
 flight_debug_kill [all]      kills the nearest live monster (or all of them) through the progs' T_Damage
-flight_debug_hurtme <n>      damages the player by n, as if the nearest monster had done it
+flight_debug_hurtme <n> [slot]  damages that player (default the first) by n, as if the nearest monster had done it
 For the smoke test.
 */
 static void Flight_DebugKill_f (void)
@@ -1899,9 +2452,9 @@ static void Flight_DebugKill_f (void)
 	qcvm_t *old = Flight_Enter ();
 	const qboolean all = Cmd_Argc () > 1 && !strcmp (Cmd_Argv (1), "all");
 	int			   done = 0;
-	for (edict_t *ed = Flight_Nearest (); ed; ed = all ? Flight_Nearest () : NULL)
+	for (edict_t *ed = Flight_Anchor () ? Flight_Nearest () : NULL; ed; ed = all ? Flight_Nearest () : NULL)
 	{
-		Flight_TDamage (ed, PLAYER (), PLAYER (), 10000.0f);
+		Flight_TDamage (ed, Flight_Anchor (), Flight_Anchor (), 10000.0f);
 		if (++done > 64)
 			break;
 	}
@@ -1913,11 +2466,14 @@ static void Flight_DebugHurt_f (void)
 {
 	if (!sv.active || Cmd_Argc () < 2)
 		return;
+	edict_t *victim = Cmd_Argc () > 2 ? (Flight_Live (atoi (Cmd_Argv (2))) ? svs.clients[atoi (Cmd_Argv (2))].edict : NULL) : Flight_Anchor ();
+	if (!victim)
+		return;
 	qcvm_t *old = Flight_Enter ();
 	edict_t *m = Flight_Nearest ();
 	if (!m)
 		m = qcvm->edicts;
-	Flight_TDamage (PLAYER (), m, m, (float)atof (Cmd_Argv (1)));
+	Flight_TDamage (victim, m, m, (float)atof (Cmd_Argv (1)));
 	Flight_Leave (old);
 }
 
@@ -1928,13 +2484,13 @@ Turns the player's view toward vote target n (1-3), for the vote-by-shooting tes
 static void Flight_DebugLookAt_f (void)
 {
 	const int n = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) - 1 : -1;
-	if (!sv.active || n < 0 || n >= flight_label_count)
+	if (!sv.active || !Flight_Anchor () || n < 0 || n >= flight_label_count)
 	{
 		Con_Printf ("flight_debug_lookat: no such target\n");
 		return;
 	}
 	vec3_t eye, d;
-	VectorAdd (PLAYER ()->v.origin, PLAYER ()->v.view_ofs, eye);
+	VectorAdd (Flight_Anchor ()->v.origin, Flight_Anchor ()->v.view_ofs, eye);
 	VectorSubtract (flight_label_origin[n], eye, d);
 	cl.viewangles[PITCH] = -atan2f (d[2], sqrtf (d[0] * d[0] + d[1] * d[1])) * (180.0f / (float)M_PI);
 	cl.viewangles[YAW] = atan2f (d[1], d[0]) * (180.0f / (float)M_PI);
@@ -1949,10 +2505,10 @@ Prints how open the space around the player is: the free distance along 24 horiz
 */
 static void Flight_Probe_f (void)
 {
-	if (!sv.active)
+	if (!sv.active || !Flight_Anchor ())
 		return;
 	qcvm_t *old = Flight_Enter ();
-	edict_t *player = PLAYER ();
+	edict_t *player = Flight_Anchor ();
 	vec3_t	 eye, end;
 	VectorAdd (player->v.origin, player->v.view_ofs, eye);
 	float sum = 0, least = 1e9f, most = 0;
@@ -1980,13 +2536,15 @@ void SV_Flight_Init (void)
 	Cvar_RegisterVariable (&flight_seed);
 	Cvar_RegisterVariable (&flight_demos);
 	Cvar_RegisterVariable (&flight_vote_style);
+	Cvar_RegisterVariable (&flight_vote_timeout);
 	Cmd_AddCommand ("flight", Flight_f);
 	Cmd_AddCommand ("flight_stop", Flight_Stop_f);
 	Cmd_AddCommand ("flight_status", Flight_Status_f);
 	Cmd_AddCommand ("flight_skip", Flight_Skip_f);
-	Cmd_AddCommand ("flight_mark", Flight_Mark_f);
-	Cmd_AddCommand ("flight_vote", Flight_Vote_f);
-	Cmd_AddCommand ("flight_tag", Flight_Tag_f);
+	// the three players' commands run on the server for whoever sent them (a client's console forwards them)
+	Cmd_AddCommand_ClientCommand ("flight_mark", Flight_Mark_f);
+	Cmd_AddCommand_ClientCommand ("flight_vote", Flight_Vote_f);
+	Cmd_AddCommand_ClientCommand ("flight_tag", Flight_Tag_f);
 	Cmd_AddCommand ("flight_step", Flight_Step_f);
 	Cmd_AddCommand ("flight_spawn", Flight_Spawn_f);
 	Cmd_AddCommand ("flight_probe", Flight_Probe_f);

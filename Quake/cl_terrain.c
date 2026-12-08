@@ -10,6 +10,7 @@
 
 static int cl_terrain_ops_applied;
 static cvar_t cl_terrain_probe = {"cl_terrain_probe", "0", CVAR_NONE}; // test aid: print the map and cave hash once a second
+static cvar_t cl_test_cmdfile = {"cl_test_cmdfile", "", CVAR_NONE};	  // test aid: run each line appended to this file as a console command
 
 static void CL_Terrain_Free (void)
 {
@@ -245,7 +246,40 @@ static void CL_Terrain_Hash_f (void)
 // test can follow: the map name, how far signon got, and the client cave's hash and op count.
 void CL_Terrain_Probe (void)
 {
-	static double next;
+	static double next, next_file;
+	static long	  file_pos;
+	static char	  file_pending[512];
+	static int	  file_pending_len;
+	if (cl_test_cmdfile.string[0] && realtime >= next_file)
+	{
+		// scripted tests drive a headless client by appending lines to a file; only whole lines run
+		next_file = realtime + 0.2;
+		FILE *f = fopen (cl_test_cmdfile.string, "rb");
+		if (f)
+		{
+			char buf[256];
+			size_t n;
+			fseek (f, file_pos, SEEK_SET);
+			while ((n = fread (buf, 1, sizeof (buf), f)) > 0)
+			{
+				file_pos += (long)n;
+				for (size_t i = 0; i < n; ++i)
+				{
+					if (buf[i] == '\n')
+					{
+						file_pending[file_pending_len] = 0;
+						Con_Printf ("test command: %s\n", file_pending);
+						Cbuf_AddText (file_pending);
+						Cbuf_AddText ("\n");
+						file_pending_len = 0;
+					}
+					else if (file_pending_len < (int)sizeof (file_pending) - 1)
+						file_pending[file_pending_len++] = buf[i];
+				}
+			}
+			fclose (f);
+		}
+	}
 	if (!cl_terrain_probe.value || realtime < next)
 		return;
 	next = realtime + 1.0;
@@ -280,5 +314,6 @@ void CL_Terrain_Init (void)
 	Cmd_AddCommand_ServerCommand ("terrain_ops", CL_Terrain_Ops_f);
 	Cmd_AddCommand ("terrain_clhash", CL_Terrain_Hash_f);
 	Cvar_RegisterVariable (&cl_terrain_probe);
+	Cvar_RegisterVariable (&cl_test_cmdfile);
 	CL_Workshop_Init ();
 }

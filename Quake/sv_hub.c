@@ -14,6 +14,7 @@ static cvar_t terrain_hub = {"terrain_hub", "", CVAR_NONE};				// map to return 
 static cvar_t terrain_hub_dwell = {"terrain_hub_dwell", "15", CVAR_NONE}; // seconds the result stays up before the return
 static cvar_t terrain_hub_timeout = {"terrain_hub_timeout", "20", CVAR_NONE}; // seconds after the mission ends before the return no longer waits for every client to get the result
 static cvar_t terrain_hub_cave = {"terrain_hub_cave", "drgbox", CVAR_NONE}; // the map a Karst portal loads
+static cvar_t terrain_hub_flight = {"terrain_hub_flight", "first", CVAR_NONE}; // the flight the flight portal starts (a built-in or flights/<name>.flight)
 
 #define HUB_MAX_PORTALS 8
 #define HUB_LABEL_REPEAT 3.0   // seconds between repeats of a label while a player stays near
@@ -111,20 +112,33 @@ static int Hub_KarstNew (char *map, size_t size)
 	return SV_HUB_LEVEL;
 }
 
-// The tasting flight is single-player today. This is the one function a coop flight replaces.
+// Starts the tasting flight from the portal: solo on a one-slot server, otherwise the coop flight (every
+// player in it, everyone back on this map afterwards). The flight starts from the command buffer, since
+// the portal is touched from inside a changelevel.
 static int Hub_FlightFirst (char *map, size_t size)
 {
 	(void)map;
 	(void)size;
+	const char *flight = terrain_hub_flight.string;
+	for (const char *c = flight; *c; ++c)
+		if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-'))
+			flight = "first"; // a flight name is letters, digits, _ and -
 	if (svs.maxclients == 1)
 	{
 		Con_Printf ("hub: starting the tasting flight\n");
-		Cbuf_AddText ("flight first\n");
+		Cbuf_AddText (va ("flight %s\n", flight));
+	}
+	else if (!coop.value || deathmatch.value)
+	{
+		Con_Printf ("hub: the tasting flight needs coop 1 and deathmatch 0\n");
+		Hub_CenterprintAll ("The tasting flight needs a coop server.");
 	}
 	else
 	{
-		Con_Printf ("hub: coop flights are not available yet\n");
-		Hub_CenterprintAll ("Coop flights are not available yet.\nThe tasting flight is single player for now.");
+		// back to this very map afterwards, which is the hub whenever the portal exists
+		Con_Printf ("hub: starting the coop tasting flight, returning to %s\n", sv.name);
+		Hub_CenterprintAll ("Tasting flight starting.\n\nVotes are private.");
+		Cbuf_AddText (va ("flight %s %s\n", flight, sv.name));
 	}
 	return SV_HUB_HANDLED;
 }
@@ -309,12 +323,18 @@ static void Hub_Return_f (void)
 	Cbuf_AddText (va ("changelevel %s\n", terrain_hub.string));
 }
 
+const char *terrain_hub_name (void)
+{
+	return terrain_hub.string;
+}
+
 void SV_Hub_Init (void)
 {
 	Cvar_RegisterVariable (&terrain_hub);
 	Cvar_RegisterVariable (&terrain_hub_dwell);
 	Cvar_RegisterVariable (&terrain_hub_timeout);
 	Cvar_RegisterVariable (&terrain_hub_cave);
+	Cvar_RegisterVariable (&terrain_hub_flight);
 	Cmd_AddCommand ("hub_return", Hub_Return_f);
 	Cmd_AddCommand ("hub_portal", Hub_Portal_f);
 }

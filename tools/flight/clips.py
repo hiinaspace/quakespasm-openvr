@@ -76,6 +76,10 @@ def collect_marks(files):
             if r.get("type") != "mark":
                 continue
             ce = next((c for c in recs if c.get("type") == "cell_end" and c.get("pair") == r["pair"] and c.get("variant") == r["variant"]), None)
+            # schema 2 keeps each player's once-a-second positions in their player_end, not in the cell_end
+            pe = next((c for c in recs if c.get("type") == "player_end" and c.get("pair") == r["pair"] and c.get("variant") == r["variant"] and c.get("pid") == r.get("pid")), None)
+            if ce and pe:
+                ce = dict(ce, pos=pe.get("pos"), player_health=pe.get("player_health"))
             item = {"key": mark_key(path, ordinal), "file": str(path), "gamedir": gamedir, "mark": r, "cell_end": ce, "demo": None, "missing": None}
             ordinal += 1
             demo = ce.get("demo") if ce else None

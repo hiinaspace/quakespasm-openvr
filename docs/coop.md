@@ -39,7 +39,7 @@ for. The names live in one table, `hub_table` in `Quake/sv_hub.c`.
 | Name | Does |
 | --- | --- |
 | `karst_new` | Picks a new seed (1 to 80, never the one before; the cave recipe was audited only for 1 to 80, see `docs/karst-seed-audit.md`, so the range stays), sets the settings of the Karst menu's default cave (glacier, all features), keeps maxplayers and coop, and changelevels everyone to the cave map (`terrain_hub_cave`, default `drgbox`). The seed is printed to the server console. Skill and `terrain_karst_fiends` stay as the server has them. |
-| `flight_first` | Starts `flight first` when the server has one player slot, otherwise tells everyone "Coop flights are not available yet". The function is `Hub_FlightFirst`; a coop flight replaces only that. |
+| `flight_first` | Starts the tasting flight named by `terrain_hub_flight` (default `first`). On a one-slot server this is the solo flight. On a coop server (several slots, `coop 1`) it starts a coop flight for everyone connected, with the hub as the return map; see `docs/flight.md`, "Coop flights". On a server without `coop 1` it says the flight needs a coop server. The function is `Hub_FlightFirst`. |
 
 Labels: when a player is within about 96 units of a portal's volume, the engine centerprints its
 label (again every 3 seconds while they stay). The hub map has no text art.
@@ -97,3 +97,7 @@ Not looked at: what the three clients actually draw. The test used headless wind
 hashes and log lines; nobody saw a frame. So whether the above is the complete list is not known, and
 the dark hub, sound, and the VR view of a remote client were not checked. Only clients on the pinned
 protocol get the cave.
+
+## Testing a coop flight
+
+`tests/coop_flight_loopback.sh [port]` (default 27961) runs a dedicated coop server with `terrain_hub_flight smoke` and two headless clients. The clients are scripted through the cvar `cl_test_cmdfile <file>`: every whole line appended to that file runs as a console command on that client (checked every 0.2 s while connected; the line is printed as "test command: ..."). It starts the flight from the hub portal, has one client vote 1 and the other 2, lets a second pair time out with one voter, checks both clients are back on the hub without reconnecting, validates the file with `tests/flight_check.py` and builds a report page. Run it through `local-job`.

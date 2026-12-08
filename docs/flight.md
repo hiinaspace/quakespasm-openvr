@@ -1,9 +1,10 @@
 # Tasting flights
 
-A flight is a 20 to 25 minute solo run of short fights ("cells") that a playtester plays once.
+A flight is a 20 to 25 minute run of short fights ("cells") that a playtester plays once, alone or
+(on a coop server) together with others; see "Coop flights".
 The fights come in pairs that differ in exactly one thing. After each pair the player says which
-fight was better, and the engine writes a JSON-lines file of what happened. One flight gives one
-file per player; a handful of files side by side say which variants to keep, drop or tune.
+fight was better, and the engine writes a JSON-lines file of what happened. One solo flight gives one
+file per player (a coop flight gives one file on the server, with every player in it); a handful of files side by side say which variants to keep, drop or tune.
 
 Everything is engine side (`Quake/sv_flight.c`) and changes no QuakeC. It does nothing unless a
 flight is started.
@@ -42,7 +43,7 @@ At the end the engine prints the result path and shows it on screen. The file is
 `run/id1/flight/`). With `flight_demos 1` (the default) each fight also records a demo beside it,
 named by cell number so the name does not say which variant it was.
 
-Commands: `flight <name>` (local single-player server only), `flight_stop`, `flight_status`,
+Commands: `flight <name> [return_map]` (a local server: single-player, listen or dedicated; several slots need `coop 1` and `deathmatch 0`), `flight_stop`, `flight_status`,
 `flight_skip` (end the current fight early), `flight_mark good|bad`, `flight_vote 1|2|same`,
 `flight_tag <word>|none`. Cvars: `flight_seed` (0 picks one from the clock; the value used is
 logged in the header, set it to repeat an order), `flight_demos` and `flight_vote_style` (`1`, the default:
@@ -113,7 +114,7 @@ JSON lines, appended and flushed as things happen, so a crashed or quit run leav
 
 | type | fields |
 | --- | --- |
-| `header` | `flight`, `schema` (1), `engine`, `player`, `date`, `seed`, `skill`, `gamedir`, `demos`, `pairs` (list of `id`, `question`, `first`: which variant the player met first, `a` or `b`) |
+| `header` | `flight`, `schema` (2; the readers still take 1), `mode` (`solo` or `coop`), `engine`, `player`, `date`, `seed`, `skill`, `gamedir`, `demos`, `pairs` (list of `id`, `question`, `first`: which variant the player met first, `a` or `b`) |
 | `cell_start` | `pair`, `variant` (`a`/`b`), `order` (1 or 2), `cell`, `shell`, `cap`, `load_s`, `commands`, `monsters`, `roster` (kind to count) |
 | `dmg` | `pair`, `variant`, `order`, `t`, `take`, `save` (absorbed by armor), `inflictor`, `attacker` (classname), `kind` (`saucer`, `yeti`, `robot0..2`, `crawler` or null), `health` after. Hits in the same server frame are merged. |
 | `monster` | `pair`, `variant`, `class`, `kind`, `health0`, `born`, `first_dmg` and `death` (seconds since the monster appeared, null if it did not happen), `stuck_total`, `stuck_longest` (seconds it was hunting but moved under 16 units in a second), `dist` (travelled), `hurt_player`, `closest` (nearest approach to the player) |
@@ -121,6 +122,10 @@ JSON lines, appended and flushed as things happen, so a crashed or quit run leav
 | `cell_end` | `pair`, `variant`, `order`, `reason` (`cleared`, `cap`, `death`, `skip`, `stopped`), `duration`, `kills`, `total`, `dmg_total`, `dmg_by_class`, `terrain_ops` (digs during the fight), `pos` (the player once a second), `demo`, `player_health` |
 | `vote` | `pair`, `raw` (`1`, `2`, `same`: the answer), `variant` (`a`, `b`, `same`: resolved), `seconds` to answer, `via` (how it was cast: `key`, `cmd` for `flight_vote`, `target` for a shot; absent in older files) |
 | `tag` | `pair`, `word` |
+| `player_join`, `player_leave` | schema 2: `pid` (stable for the flight, from 1), `name`, `t`; a player who joins mid-flight gets a `player_join` then. |
+| `player_end` | schema 2, one per player of each fight: `pid`, `name`, `pair`, `variant`, `pos`, `health`, `dmg_total`, `dmg_by_class`, `terrain_ops`, `died`, `left`. In a coop file `cell_end` keeps the shared numbers (the damage is the players' sum) and the per-player ones live here. |
+| `death` | schema 2: `pid`, `name`, `pair`, `variant`, `t`, `last_attacker` |
+| `vote_close` | schema 2: `pair`, `reason` (`all`, `timeout`, `nobody`), `voted` (pids), `missing` (pids) |
 | `footer` | `completed`, `duration`, `cells`, `note` |
 
 `tools/flight/summary.py FILE [MORE...]` prints it per pair (see below), `tools/flight/report.py` builds a
@@ -189,3 +194,30 @@ What the numbers do and do not show:
 - Marks and tags are the player's own words; the report page shows the moment of each mark from the demo
   recorded for that cell (the same demo can be played in the engine with `playdemo flight/<name>`).
 - Send the raw `.jsonl` back to whoever asked for it, unedited. Do not tidy or summarise it first.
+
+## Coop flights
+
+On a server with `coop 1`, `deathmatch 0` and several slots, `flight <name> [return_map]` (or the hub's
+flight portal, see `docs/coop.md`) runs the flight for everyone connected. Cells load with `changelevel`,
+so nobody reconnects; the flight waits until every connected player has spawned (at most 25 s), and a
+player who joins later is given the loadout and takes part from the next cell. After the last vote
+everyone goes back to `return_map` (the hub when started from its portal). No demos are recorded for a coop flight.
+
+- Votes are private. Each player has their own prompt, answers with the number keys or `flight_vote`,
+  and then sees "waiting for others". A pair's vote closes when every connected player has answered
+  or after `flight_vote_timeout` seconds (default 30); a player who leaves stops counting. The tag
+  prompt after it works the same way per player. One shuffle seed and one result file serve everyone.
+- Target voting: the vote targets are shared entities, so a remote player cannot be given private text
+  labels. Instead the two targets are coloured (blue for 1, red for 2, both for "same") and the prompt's
+  centerprint says which is which. Shooting a target votes for the shooter only. Text labels are drawn
+  only for the host of a listen server. Keys and `flight_vote` work for everyone.
+- Numbers are per player: damage taken, bookmarks (`flight_mark`), deaths, positions once a second and
+  digs, each tagged with the player's `pid` and name. Terrain edits carry no owner, so a dig is credited
+  to the nearest player within 768 units (a guess).
+- A fight ends when the roster is cleared, at the time cap, or when every player in it is dead. A dead
+  player waits for the next cell; there is no respawn in the middle of a fight. Everyone is respawned
+  for the vote so the targets can be reached.
+- The server logs "flight: vote open ...", "vote recorded ..." and "vote ... closed (all|timeout|nobody)".
+- `tools/flight/summary.py` and `report.py` show a vote row and a column of numbers for each player;
+  `tests/flight_check.py FILE [--min-players N] [--differ] [--expect-timeout]` validates the file;
+  `tests/coop_flight_loopback.sh` is the end-to-end test.
