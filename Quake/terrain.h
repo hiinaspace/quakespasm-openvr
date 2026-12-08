@@ -388,6 +388,7 @@ void SV_Terrain_IceEdited (const terrain_op_t *op);			   // after a logged edit:
 int	 SV_Terrain_PushOp (const terrain_op_t *op);			   // applies and logs any op kind (SV_Terrain_Edit builds sphere ops on it)
 int	 SV_Terrain_IceDrawCount (void);
 int	 SV_Terrain_IceDraw (int i, const terrain_mesh_t **mesh, float pos[3], float rot[9], float com[3]); // interpolated pose of a live body
+qboolean SV_Workshop_LavaAllowed (void); // false on a dedicated or multi-slot server unless workshop_lava_coop 1
 void SV_Terrain_LavaInit (void);
 void SV_Terrain_LavaReset (void);
 void SV_Terrain_LavaFrame (void); // once per server frame, after the worm

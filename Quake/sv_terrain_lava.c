@@ -1366,6 +1366,8 @@ static void Lava_Stats (lava_stats_t *s)
 
 static int Lava_AddEmitter (const float pos[3], const float vel[3], float rate, float seconds, float spread, float heat)
 {
+	if (!SV_Workshop_LavaAllowed ())
+		return 0; // no lava source at all where a remote client could not see it
 	for (int e = 1; e < LAVA_EMITTERS; ++e) // slot 0 is the weapon
 		if (!L.em[e].active)
 		{
@@ -1538,7 +1540,7 @@ static int Lava_Muzzle (const float eye[3], const float forward[3], const float 
 static void LavaWeapon (void)
 {
 	emitter_t *em = &L.em[0];
-	if (!lava_held || !sv_player || sv_player->free)
+	if (!lava_held || !sv_player || sv_player->free || !SV_Workshop_LavaAllowed ())
 	{
 		em->active = 0;
 		return;
@@ -1574,7 +1576,7 @@ go, dying or leaving all stop it. Returns 0 when the nozzle is buried in rock or
 */
 int SV_Terrain_LavaSpray (int owner, const float eye[3], const float forward[3], const float up[3], const float player_vel[3])
 {
-	if (!terrain_active || !sv.active || owner < 1)
+	if (!terrain_active || !sv.active || owner < 1 || !SV_Workshop_LavaAllowed ())
 		return 0;
 	Lava_ReadCvars ();
 	Lava_Setup ();
@@ -1716,7 +1718,7 @@ static void Emit_f (void)
 	const float spread = Cmd_Argc () > 9 ? atof (Cmd_Argv (9)) : 0.03f;
 	const int	slot = Lava_AddEmitter (pos, vel, atof (Cmd_Argv (7)), atof (Cmd_Argv (8)), spread, terrain_lava_heat.value);
 	if (!slot)
-		Con_Printf ("terrain_lava_emit: no free emitter\n");
+		Con_Printf (SV_Workshop_LavaAllowed () ? "terrain_lava_emit: no free emitter\n" : "terrain_lava_emit: lava is off in coop (workshop_lava_coop 1)\n");
 }
 
 static void Clear_f (void)

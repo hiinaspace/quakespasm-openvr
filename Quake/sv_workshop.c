@@ -97,6 +97,7 @@ static cvar_t workshop_platgun_regen = {"workshop_platgun_regen", "10", CVAR_NON
 static cvar_t workshop_grapple_speed = {"workshop_grapple_speed", "1100", CVAR_NONE};
 static cvar_t workshop_grapple_pull = {"workshop_grapple_pull", "620", CVAR_NONE};
 static cvar_t workshop_grapple_range = {"workshop_grapple_range", "1600", CVAR_NONE};
+static cvar_t workshop_lava_coop = {"workshop_lava_coop", "0", CVAR_NONE};	   // 1 offers the lava sprayer on dedicated and multi-slot servers (remote clients cannot see its particles)
 static cvar_t workshop_lava_drain = {"workshop_lava_drain", "12", CVAR_NONE};	   // tank percent used per second of spraying
 static cvar_t workshop_lava_refill = {"workshop_lava_refill", "5", CVAR_NONE};	   // tank percent restored per second once the nozzle is shut; 0 never
 static cvar_t workshop_lava_delay = {"workshop_lava_delay", "1.0", CVAR_NONE};	   // seconds the nozzle stays shut before the tank starts to refill
@@ -573,10 +574,28 @@ PER PLAYER
 ==============================================================================
 */
 
+// The sprayer's particles are drawn from server memory, so a remote client cannot see them. Off on a dedicated
+// or multi-slot server unless workshop_lava_coop is set; solo and a one-slot listen server are unchanged.
+qboolean SV_Workshop_LavaAllowed (void)
+{
+	return workshop_lava_coop.value || !(isDedicated || svs.maxclients > 1);
+}
+
+static qboolean WS_ToolOffered (int i)
+{
+	return ws_tools[i].tool != TOOL_LAVAGUN || SV_Workshop_LavaAllowed ();
+}
+
 static void WS_SetTool (edict_t *player, ws_player_t *p, int tool)
 {
 	if (p->tool == tool)
 		return;
+	if (tool == TOOL_LAVAGUN && !SV_Workshop_LavaAllowed ())
+	{
+		if (host_client && host_client->edict == player)
+			SV_ClientPrintf ("lava sprayer is off in coop\n");
+		return;
+	}
 	if (p->tool == TOOL_GRAPPLE)
 		Grapple_Release (p);
 	if (p->tool == TOOL_LAVAGUN)
@@ -844,7 +863,9 @@ static void WS_Wheel (edict_t *ent, ws_player_t *p, int dir)
 	const int at = WS_ToolSlot (p->tool);
 	if (at >= 0)
 	{
-		const int next = at + dir;
+		int next = at + dir;
+		while (next >= 0 && next < NUM_WS_TOOLS && !WS_ToolOffered (next))
+			next += dir;
 		if (next >= 0 && next < NUM_WS_TOOLS)
 		{
 			WS_SetTool (ent, p, ws_tools[next].tool);
@@ -860,7 +881,12 @@ static void WS_Wheel (edict_t *ent, ws_player_t *p, int dir)
 	}
 	if (WS_StockWraps (ent, dir))
 	{
-		WS_SetTool (ent, p, ws_tools[dir > 0 ? 0 : NUM_WS_TOOLS - 1].tool);
+		int first = dir > 0 ? 0 : NUM_WS_TOOLS - 1;
+		while (first >= 0 && first < NUM_WS_TOOLS && !WS_ToolOffered (first))
+			first += dir > 0 ? 1 : -1;
+		if (first < 0 || first >= NUM_WS_TOOLS)
+			return;
+		WS_SetTool (ent, p, ws_tools[first].tool);
 		ent->v.impulse = 0;
 	}
 }
@@ -1071,6 +1097,7 @@ void SV_Workshop_Init (void)
 	Cvar_RegisterVariable (&workshop_grapple_speed);
 	Cvar_RegisterVariable (&workshop_grapple_pull);
 	Cvar_RegisterVariable (&workshop_grapple_range);
+	Cvar_RegisterVariable (&workshop_lava_coop);
 	Cvar_RegisterVariable (&workshop_lava_drain);
 	Cvar_RegisterVariable (&workshop_lava_refill);
 	Cvar_RegisterVariable (&workshop_lava_delay);
