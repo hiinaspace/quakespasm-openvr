@@ -26,6 +26,7 @@ static cvar_t sv_relief_cvars[RELIEF_PARAM_COUNT] = {
 };
 static int sv_relief[RELIEF_PARAM_COUNT];
 static cvar_t karst_features = {"terrain_karst_features", "63", CVAR_NONE};
+static cvar_t karst_finale = {"terrain_karst_finale", "1", CVAR_NONE};
 static cvar_t karst_fiends = {"terrain_karst_fiends", "12", CVAR_NONE};
 static cvar_t karst_fiend_health = {"terrain_karst_fiend_health", "65", CVAR_NONE};
 static cvar_t karst_fiend_speed = {"terrain_karst_fiend_speed", "0.42", CVAR_NONE};
@@ -2276,7 +2277,7 @@ static void KarstPlayerFrame (edict_t *player, int clientNumber)
 			karst_result_total = (int)pr_global_struct->total_monsters;
 			karst_result_kills = (int)pr_global_struct->killed_monsters;
 			karst_finished = KARST_COMPLETE;
-			if (sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && SV_Giant_FinaleAvailable ())
+			if (sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && karst_finale.value && SV_Giant_FinaleAvailable ())
 			{
 				karst_finished = KARST_ENTERING_FINALE;
 				Con_Printf ("Glacier extraction opens the Titan arena\n");
@@ -2989,6 +2990,7 @@ void SV_Terrain_Init (void)
 {
 	Cvar_RegisterVariable (&terrain_seed);
 	Cvar_RegisterVariable (&terrain_karst);
+	Cvar_RegisterVariable (&karst_finale);
 	Cvar_RegisterVariable (&karst_features);
 	Cvar_RegisterVariable (&karst_fiends);
 	Cvar_RegisterVariable (&karst_fiend_health);

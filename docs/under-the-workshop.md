@@ -369,6 +369,7 @@ With `developer 1` the seal props print where they stand.
 | `terrain_monsterstep` | 1 | slope-tolerant monster steps |
 | `terrain_pathfind` | 1 | walking monsters chasing a player follow a route through the cave; 0 is the stock chase |
 | `terrain_monsterclimb` | 3 | 32-unit levels a walking monster may jump up onto a ledge on its route; 0 is none |
+| `terrain_karst_finale` | 1 | a finished Glacier survey (recipe 7) continues to the Titan on `giant_glacier`; 0 completes the survey as before the finale |
 | `terrain_crawlers` | 4 | crawlers added at map load |
 | `terrain_crawler_sense`, `terrain_crawler_speed` | 900, 210 | |
 | `terrain_crawler_nav` | 2 | 0 straight at the enemy, 1 flow field through open air, 2 along surfaces |
