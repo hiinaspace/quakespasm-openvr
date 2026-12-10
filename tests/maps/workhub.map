@@ -2,6 +2,7 @@
 // trigger_changelevel volumes whose "map" is a name the engine reserves (Quake/sv_hub.c):
 //   karst_new     a new Karst Survey cave with a fresh seed
 //   flight_first  the tasting flight (single player today)
+//   titan         the Glacier Titan finale, once enough missions are done (north wall)
 // Build (ericw-tools; textures come from the stock pak, see tests/maps/pak-textures-to-wad.py):
 //   python3 -I tests/maps/pak-textures-to-wad.py run/id1/pak0.pak /tmp/hub/hub.wad
 //   qbsp -wadpath /tmp/hub tests/maps/workhub.map     (add light and vis if your ericw-tools has a backend)
@@ -138,6 +139,14 @@
 ( 0 0 8 ) ( 1 0 8 ) ( 0 1 8 ) trigger 0 0 0 1 1
 ( 0 0 120 ) ( 0 1 120 ) ( 1 0 120 ) trigger 0 0 0 1 1
 }
+{
+( -96 0 0 ) ( -96 1 0 ) ( -96 0 1 ) metal5_1 0 0 0 1 1
+( 96 0 0 ) ( 96 0 1 ) ( 96 1 0 ) metal5_1 0 0 0 1 1
+( 0 400 0 ) ( 0 400 1 ) ( 1 400 0 ) metal5_1 0 0 0 1 1
+( 0 496 0 ) ( 1 496 0 ) ( 0 496 1 ) metal5_1 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) metal5_1 0 0 0 1 1
+( 0 0 8 ) ( 0 1 8 ) ( 1 0 8 ) dem4_1 0 0 0 1 1
+}
 }
 {
 "classname" "light"
@@ -163,6 +172,25 @@
 "origin" "256 256 120"
 "light" "350"
 "_color" "0.5 1.0 0.7"
+}
+{
+"classname" "trigger_changelevel"
+"map" "titan"
+"spawnflags" "1"
+{
+( -96 0 0 ) ( -96 1 0 ) ( -96 0 1 ) trigger 0 0 0 1 1
+( 96 0 0 ) ( 96 0 1 ) ( 96 1 0 ) trigger 0 0 0 1 1
+( 0 400 0 ) ( 0 400 1 ) ( 1 400 0 ) trigger 0 0 0 1 1
+( 0 496 0 ) ( 1 496 0 ) ( 0 496 1 ) trigger 0 0 0 1 1
+( 0 0 8 ) ( 1 0 8 ) ( 0 1 8 ) trigger 0 0 0 1 1
+( 0 0 120 ) ( 0 1 120 ) ( 1 0 120 ) trigger 0 0 0 1 1
+}
+}
+{
+"classname" "light"
+"origin" "0 448 120"
+"light" "350"
+"_color" "0.6 0.8 1.0"
 }
 {
 "classname" "info_player_start"
