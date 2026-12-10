@@ -1663,6 +1663,7 @@ static void Host_Map_f (void)
 	}
 
 	svs.serverflags = 0; // haven't completed an episode yet
+	SV_Hub_NewSession ();
 	svs.coop_loadgame_late_join_spawns_near = false;
 	q_strlcpy (name, Cmd_Argv (1), sizeof (name));
 	// remove (any) trailing ".bsp" from mapname -- S.A.

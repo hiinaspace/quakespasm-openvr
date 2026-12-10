@@ -16,6 +16,8 @@ void SV_Hub_Init (void);
 int	 SV_Hub_Portal (const char *name, char *map, size_t size);
 void SV_Hub_NewMap (void);
 void SV_Hub_Frame (void);
+int	 SV_Hub_RunActive (void);		// this level was entered from a hub portal
+void SV_Hub_NewSession (void); // a new server: the mission count starts over
 const char *terrain_hub_name (void); // the terrain_hub cvar: the map a finished cave or flight returns to (empty: none)
 
 #endif

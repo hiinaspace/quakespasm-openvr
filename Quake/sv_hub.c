@@ -16,6 +16,9 @@ static cvar_t terrain_hub_timeout = {"terrain_hub_timeout", "20", CVAR_NONE}; //
 static cvar_t terrain_hub_cave = {"terrain_hub_cave", "drgbox", CVAR_NONE}; // the map a Karst portal loads
 static cvar_t terrain_hub_flight = {"terrain_hub_flight", "first", CVAR_NONE}; // the flight the flight portal starts (a built-in or flights/<name>.flight)
 
+static cvar_t terrain_hub_boss_after = {"terrain_hub_boss_after", "2", CVAR_NONE}; // missions completed in this server session before the Titan portal opens
+
+#define HUB_TITAN_MAP "giant_glacier"
 #define HUB_MAX_PORTALS 8
 #define HUB_LABEL_REPEAT 3.0   // seconds between repeats of a label while a player stays near
 #define HUB_LABEL_RANGE	 96.0f // horizontal reach beyond a portal volume
@@ -33,11 +36,13 @@ typedef struct
 
 static int Hub_KarstNew (char *map, size_t size);
 static int Hub_FlightFirst (char *map, size_t size);
+static int Hub_Titan (char *map, size_t size);
 
 // The one table of reserved names. To add a portal, add a line here and an action above it.
 static const hub_entry_t hub_table[] = {
 	{"karst_new", "KARST SURVEY\nStep in for a new cave\nfresh seed every time", Hub_KarstNew},
 	{"flight_first", "TASTING FLIGHT\nStep in to start it", Hub_FlightFirst},
+	{"titan", "GLACIER TITAN", Hub_Titan}, // the label is made by Hub_Label
 };
 
 static struct
@@ -49,7 +54,9 @@ static int	  hub_num_portals;
 static double hub_last_label[MAX_SCOREBOARD][HUB_MAX_PORTALS];
 static unsigned hub_last_seed, hub_run_count;
 static qboolean hub_run_pending; // a Karst portal started the level that is loading
-static qboolean hub_run;		 // this level is a cave entered from the hub
+static qboolean hub_run;		 // this level is a cave (or the Titan) entered from the hub
+static int		hub_missions;	 // Karst missions finished from the hub in this server session
+static qboolean hub_mission_counted; // this level's mission is in hub_missions
 static qboolean hub_returning;
 static double	hub_ended_at;	 // when the Karst Survey was first seen complete
 static double	hub_complete_at; // when the return countdown started
@@ -112,6 +119,47 @@ static int Hub_KarstNew (char *map, size_t size)
 	return SV_HUB_LEVEL;
 }
 
+static int Hub_MissionsLeft (void)
+{
+	return q_max (0, (int)terrain_hub_boss_after.value - hub_missions);
+}
+
+// The label of a portal: the Titan's depends on how many missions are left.
+static const char *Hub_Label (int entry)
+{
+	static char text[128];
+	if (hub_table[entry].action != Hub_Titan)
+		return hub_table[entry].label;
+	const int left = Hub_MissionsLeft ();
+	if (!left)
+		return "GLACIER TITAN\nThe way is open\nStep in to face it";
+	q_snprintf (text, sizeof (text), "GLACIER TITAN\nLocked: %d more mission%s", left, left == 1 ? "" : "s");
+	return text;
+}
+
+// The Titan portal: locked until terrain_hub_boss_after missions are done, then it sends everyone to the
+// Titan map as a hub run (so a defeated Titan brings everyone back).
+static int Hub_Titan (char *map, size_t size)
+{
+	const int left = Hub_MissionsLeft ();
+	if (left)
+	{
+		Con_Printf ("hub: the Glacier Titan is locked, %d of %d missions done, %d remaining\n", hub_missions, (int)terrain_hub_boss_after.value, left);
+		Hub_CenterprintAll (va ("The Glacier Titan is locked.\n\n%d mission%s remaining.", left, left == 1 ? "" : "s"));
+		return SV_HUB_HANDLED;
+	}
+	if (!SV_Giant_FinaleAvailable ())
+	{
+		Con_Printf ("hub: the Titan map or model is missing, or deathmatch is on\n");
+		Hub_CenterprintAll ("The Glacier Titan is not available on this server.");
+		return SV_HUB_HANDLED;
+	}
+	Con_Printf ("hub: Glacier Titan unlocked, going to %s\n", HUB_TITAN_MAP);
+	hub_run_pending = true;
+	q_strlcpy (map, HUB_TITAN_MAP, size);
+	return SV_HUB_LEVEL;
+}
+
 // Starts the tasting flight from the portal: solo on a one-slot server, otherwise the coop flight (every
 // player in it, everyone back on this map afterwards). The flight starts from the command buffer, since
 // the portal is touched from inside a changelevel.
@@ -166,7 +214,7 @@ static void Hub_Portal_f (void)
 {
 	if (Cmd_Argc () != 2)
 	{
-		Con_Printf ("hub_portal <name>: does what touching that portal does (karst_new, flight_first)\n");
+		Con_Printf ("hub_portal <name>: does what touching that portal does (karst_new, flight_first, titan)\n");
 		return;
 	}
 	if (!sv.active)
@@ -193,6 +241,7 @@ void SV_Hub_NewMap (void)
 	hub_run = hub_run_pending;
 	hub_run_pending = false;
 	hub_returning = false;
+	hub_mission_counted = false;
 	hub_ended_at = 0;
 	hub_complete_at = 0;
 	hub_unlock_at = 0;
@@ -213,7 +262,7 @@ void SV_Hub_NewMap (void)
 		}
 	}
 	if (hub_run)
-		Con_Printf ("hub: this cave was entered from the hub; extraction returns to \"%s\"\n", terrain_hub.string);
+		Con_Printf ("hub: this level was entered from the hub; the end of it returns to \"%s\"\n", terrain_hub.string);
 }
 
 static void Hub_Labels (void)
@@ -244,7 +293,7 @@ static void Hub_Labels (void)
 			}
 			if (now - hub_last_label[c][p] >= HUB_LABEL_REPEAT)
 			{
-				Hub_Centerprint (client, hub_table[hub_portals[p].entry].label);
+				Hub_Centerprint (client, Hub_Label (hub_portals[p].entry));
 				hub_last_label[c][p] = now;
 			}
 		}
@@ -269,13 +318,34 @@ void SV_Hub_Frame (void)
 	}
 	if (hub_num_portals)
 		Hub_Labels ();
-	if (!hub_run || hub_returning || !terrain_hub.string[0] || !SV_Terrain_KarstComplete ())
+	if (!hub_run || hub_returning)
+		return;
+	const qboolean titan = SV_Giant_TitanDefeated ();
+	if (!titan && !SV_Terrain_KarstComplete ())
+		return;
+	if (!hub_mission_counted)
+	{
+		hub_mission_counted = true;
+		if (titan)
+		{
+			hub_missions = 0;
+			Con_Printf ("hub: Glacier Titan defeated, the mission count is back to 0 (Titan locked)\n");
+		}
+		else
+		{
+			++hub_missions;
+			Con_Printf ("hub: mission %d complete, %d remaining before the Titan\n", hub_missions, Hub_MissionsLeft ());
+			if (!Hub_MissionsLeft ())
+				Hub_CenterprintAll ("The Glacier Titan is unlocked.");
+		}
+	}
+	if (!terrain_hub.string[0])
 		return;
 	if (!hub_ended_at)
 		hub_ended_at = now;
 	if (!hub_complete_at)
 	{
-		if (Hub_ResultsSentToAll ())
+		if (titan || Hub_ResultsSentToAll ())
 		{
 			hub_complete_at = now;
 			Con_Printf ("hub: returning to \"%s\" in %.0f seconds\n", terrain_hub.string, terrain_hub_dwell.value);
@@ -323,6 +393,17 @@ static void Hub_Return_f (void)
 	Cbuf_AddText (va ("changelevel %s\n", terrain_hub.string));
 }
 
+int SV_Hub_RunActive (void)
+{
+	return hub_run;
+}
+
+// A new server (the map command), as opposed to a changelevel, starts the mission count over.
+void SV_Hub_NewSession (void)
+{
+	hub_missions = 0;
+}
+
 const char *terrain_hub_name (void)
 {
 	return terrain_hub.string;
@@ -335,6 +416,7 @@ void SV_Hub_Init (void)
 	Cvar_RegisterVariable (&terrain_hub_timeout);
 	Cvar_RegisterVariable (&terrain_hub_cave);
 	Cvar_RegisterVariable (&terrain_hub_flight);
+	Cvar_RegisterVariable (&terrain_hub_boss_after);
 	Cmd_AddCommand ("hub_return", Hub_Return_f);
 	Cmd_AddCommand ("hub_portal", Hub_Portal_f);
 }

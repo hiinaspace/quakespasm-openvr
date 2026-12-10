@@ -135,6 +135,11 @@ int SV_Giant_FinaleAvailable (void)
 	return !deathmatch.value && COM_FileExists ("maps/" TITAN_MAP ".bsp", NULL) && COM_FileExists (TITAN_MODEL, NULL);
 }
 
+int SV_Giant_TitanDefeated (void)
+{
+	return giant.finale && giant.active && giant.ent && !giant.ent->free && giant.ent->v.health <= 0;
+}
+
 int SV_Giant_Active (void)
 {
 	return giant.active && giant.ent && !giant.ent->free;
@@ -1078,6 +1083,20 @@ done:
 	PR_SwitchQCVM (NULL);
 }
 
+// Debug: breaks every lock at once, so the next frame is the Titan's defeat (for tests that cannot play it).
+static void SV_Giant_Defeat_f (void)
+{
+	if (!sv.active || !giant.finale || !SV_Giant_Active ())
+	{
+		Con_Printf ("giant_defeat: no Glacier Titan running\n");
+		return;
+	}
+	for (int i = 0; i < NUM_WEAK; ++i)
+		if (giant.weak[i].ent && !giant.weak[i].ent->free)
+			giant.weak[i].ent->v.health = WEAK_HEALTH;
+	Con_Printf ("giant_defeat: every lock broken\n");
+}
+
 void SV_Giant_Init (void)
 {
 	Cvar_RegisterVariable (&giant_rate);
@@ -1089,4 +1108,5 @@ void SV_Giant_Init (void)
 	Cvar_RegisterVariable (&giant_hook_lift);
 	Cmd_AddCommand ("giant_info", SV_Giant_Info_f);
 	Cmd_AddCommand ("giant_aim", SV_Giant_Aim_f);
+	Cmd_AddCommand ("giant_defeat", SV_Giant_Defeat_f);
 }

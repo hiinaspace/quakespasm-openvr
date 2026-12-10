@@ -9,6 +9,7 @@
  */
 #include "quakedef.h"
 #include "terrain.h"
+#include "sv_hub.h"
 
 unsigned terrain_epoch; // bumped whenever terrain_active is replaced or freed
 
@@ -2283,7 +2284,7 @@ static void KarstPlayerFrame (edict_t *player, int clientNumber)
 			karst_result_total = (int)pr_global_struct->total_monsters;
 			karst_result_kills = (int)pr_global_struct->killed_monsters;
 			karst_finished = KARST_COMPLETE;
-			if (sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && karst_finale.value && SV_Giant_FinaleAvailable ())
+			if (sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && karst_finale.value && !SV_Hub_RunActive () && SV_Giant_FinaleAvailable ())
 			{
 				karst_finished = KARST_ENTERING_FINALE;
 				Con_Printf ("Glacier extraction opens the Titan arena\n");
