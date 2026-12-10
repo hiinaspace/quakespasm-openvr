@@ -4000,6 +4000,7 @@ static void Host_Loadgame_f (void)
 	// The loading process purposefully bypassed the free-list
 	// usage, so rebuild it now
 	ED_RebuildFreeList (true);
+	SV_Giant_RestoreFinale ();
 
 	if (fastload)
 	{

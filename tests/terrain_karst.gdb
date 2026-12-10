@@ -7,6 +7,7 @@ run
 ignore 1 120
 continue
 define verify_world
+  call (void)Cvar_Set("terrain_karst_finale", "0")
   if karst_targets[0] == 0 || karst_targets[1] == 0 || karst_beacon == 0 || terrain_client == 0
     echo KARST SETUP FAILED\n
     quit 2

@@ -26,6 +26,7 @@ static cvar_t sv_relief_cvars[RELIEF_PARAM_COUNT] = {
 };
 static int sv_relief[RELIEF_PARAM_COUNT];
 static cvar_t karst_features = {"terrain_karst_features", "63", CVAR_NONE};
+static cvar_t karst_finale = {"terrain_karst_finale", "1", CVAR_NONE};
 static cvar_t karst_fiends = {"terrain_karst_fiends", "12", CVAR_NONE};
 static cvar_t karst_fiend_health = {"terrain_karst_fiend_health", "65", CVAR_NONE};
 static cvar_t karst_fiend_speed = {"terrain_karst_fiend_speed", "0.42", CVAR_NONE};
@@ -43,7 +44,8 @@ static double karst_started;
 static int karst_result_seconds, karst_result_kills, karst_result_total;
 
 static int			 karst_targets[2], karst_beacon;
-static unsigned		 karst_finished, karst_dead;
+static enum { KARST_IN_PROGRESS, KARST_COMPLETE, KARST_ENTERING_FINALE } karst_finished;
+static unsigned karst_dead;
 static int			 karst_reported[MAX_SCOREBOARD];
 static qboolean		 sv_terrain_ice_used; // whether the region was generated with ice; clients regenerate it the same way
 static int			 sv_terrain_arena_floor = INT_MIN; // a drgarena* map's flat floor (lattice height); INT_MIN: a cave
@@ -219,7 +221,8 @@ void SV_Terrain_NewMap (void)
 			terrain_karst.value >= 3 ? TERRAIN_KARST_SLICES_VERSION :
 			terrain_karst.value >= 2 ? TERRAIN_KARST_CAMPAIGN_VERSION : TERRAIN_KARST_VERSION;
 	karst_targets[0] = karst_targets[1] = karst_beacon = 0;
-	karst_finished = karst_dead = 0;
+	karst_finished = KARST_IN_PROGRESS;
+	karst_dead = 0;
 	karst_started = 0;
 	karst_result_seconds = karst_result_kills = karst_result_total = 0;
 	memset (karst_reported, 0, sizeof (karst_reported));
@@ -2279,7 +2282,14 @@ static void KarstPlayerFrame (edict_t *player, int clientNumber)
 			karst_result_seconds = (int)CLAMP (0.0, qcvm->time - karst_started, 86400.0);
 			karst_result_total = (int)pr_global_struct->total_monsters;
 			karst_result_kills = (int)pr_global_struct->killed_monsters;
-			karst_finished = 1;
+			karst_finished = KARST_COMPLETE;
+			if (sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && karst_finale.value && SV_Giant_FinaleAvailable ())
+			{
+				karst_finished = KARST_ENTERING_FINALE;
+				Con_Printf ("Glacier extraction opens the Titan arena\n");
+				Cbuf_AddText ("changelevel giant_glacier\n");
+				return;
+			}
 			Con_Printf ("Karst Survey complete in %d:%02d, %d/%d enemies defeated\n",
 				karst_result_seconds / 60, karst_result_seconds % 60, karst_result_kills, karst_result_total);
 			return;
@@ -2840,7 +2850,7 @@ void SV_Terrain_SendToClient (client_t *client)
 			return; // the rest goes in a later frame
 		sent->ops += count;
 	}
-	if (SV_Terrain_KarstComplete () && !sent->result_sent)
+	if (sv_karst_version && karst_finished == KARST_COMPLETE && !sent->result_sent)
 	{
 		q_snprintf (command, sizeof (command), "//karst_result %d %d %d\n", karst_result_seconds, karst_result_kills, karst_result_total);
 		if (client->message.cursize + strlen (command) + 3 > client->message.maxsize / 2)
@@ -3071,6 +3081,7 @@ void SV_Terrain_Init (void)
 {
 	Cvar_RegisterVariable (&terrain_seed);
 	Cvar_RegisterVariable (&terrain_karst);
+	Cvar_RegisterVariable (&karst_finale);
 	Cvar_RegisterVariable (&karst_features);
 	Cvar_RegisterVariable (&karst_fiends);
 	Cvar_RegisterVariable (&karst_fiend_health);
