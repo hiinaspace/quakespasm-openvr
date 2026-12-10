@@ -1,6 +1,6 @@
 # Coop hub
 
-A lobby map with two portals, for a coop server that runs one cave after another without anyone
+A lobby map with three portals, for a coop server that runs one cave after another without anyone
 reconnecting. Everything is engine side (`Quake/sv_hub.c`) plus one map; the game uses the stock
 `progs.dat`.
 
@@ -41,10 +41,12 @@ for. The names live in one table, `hub_table` in `Quake/sv_hub.c`.
 | `karst_new` | Picks a new seed (1 to 80, never the one before; the cave recipe was audited only for 1 to 80, see `docs/karst-seed-audit.md`, so the range stays), sets the settings of the Karst menu's default cave (glacier, all features), keeps maxplayers and coop, and changelevels everyone to the cave map (`terrain_hub_cave`, default `drgbox`). The seed is printed to the server console. Skill and `terrain_karst_fiends` stay as the server has them. |
 | `flight_first` | Starts the tasting flight named by `terrain_hub_flight` (default `first`). On a one-slot server this is the solo flight. On a coop server (several slots, `coop 1`) it starts a coop flight for everyone connected, with the hub as the return map; see `docs/flight.md`, "Coop flights". On a server without `coop 1` it says the flight needs a coop server. The function is `Hub_FlightFirst`. |
 
+| `titan` | The Glacier Titan (`giant_glacier`, see `docs/glacier-titan.md`). Locked until `terrain_hub_boss_after` missions (default 2) have been completed in this server session. While locked, touching it only prints (console and a centerprint to every player) how many missions remain. Unlocked, it changelevels everyone to the Titan map as a hub run. See "The Titan". |
+
 Labels: when a player is within about 96 units of a portal's volume, the engine centerprints its
 label (again every 3 seconds while they stay). The hub map has no text art.
 
-`hub_portal <name>` on the server console does what touching that portal does (for tests).
+`hub_portal <name>` on the server console does what touching that portal does (for tests). The hub map has the Titan portal on a pedestal at the north wall, behind and between the other two.
 
 ## Returning to the hub
 
@@ -64,6 +66,16 @@ now, from any level, e.g. to abandon a cave), `terrain_hash` (the server's cave 
 player). A client started with `+cl_terrain_probe 1` prints one line a second:
 `probe: map <name> signon <n> client <hash> ops <n>`.
 
+## The Titan
+
+A mission is finished when a hub-launched cave is complete (the beacon, or `karst_finish`); the hub counts them in `hub_missions`, which lives for the server session. A new server (the `map` command) starts it at 0, a changelevel does not. `terrain_hub_boss_after` (default 2) is how many it takes to open the `titan` portal. The count is printed to the server console: `hub: mission 1 complete, 1 remaining before the Titan`.
+
+A hub-launched mission never goes on to the Titan by itself: on a hub run the finale of `terrain_karst_finale` is suppressed whatever the cvar says, and extraction returns everyone to the hub as before. Outside a hub run nothing changed: `map giant_glacier` or a Karst menu run with the cvar at 1 behave as on `drg-terrain`.
+
+The `titan` portal marks the Titan level as a hub run. When the Titan is defeated (the finale state in `sv_giant.c`, after its collapse), the server waits `terrain_hub_dwell` seconds (15) with the finale text up, changelevels everyone to the hub without a reconnect, and sets the mission count to 0, so the Titan is locked again. If every player dies on the Titan map, whatever stock coop respawn does happens; nothing was added. `giant_defeat` on the server console breaks every lock at once, so the Titan falls on the next frame (for tests, like `karst_finish`).
+
+The Titan is a map with no cave. A dedicated server runs it without trouble in the loopback test (the server builds the 8000 unit body, the lift sockets and decks are brush pushers moved from the server's frame, and two remote clients stay connected through the entry and the return). The test checks logs and the clients' signon, not what a client draws, and nobody played the Titan from a remote client; the lift riding for a remote player is not verified.
+
 ## Test
 
 `tests/coop_hub_loopback.sh [port]` (default 27960) starts a dedicated server on 127.0.0.1 and three
@@ -72,7 +84,7 @@ starts on the hub; two clients join and sit on the hub; `karst_new` puts both in
 client hash equal to the server's; after a dig, a fill and a dig the hashes still match with 3 ops; the
 late client gets the same hash and op count; `karst_finish` returns all three to the hub with the cave
 freed (client hash 0) and one `Connecting to` line per client (no reconnect); a second `karst_new` draws
-a different seed and the hashes match again. It needs a GPU and sway like `tests/run-headless.sh`, and
+a different seed and the hashes match again. Also `tests/coop_titan_loopback.sh [port]` (default 27962): dedicated server with `terrain_hub_boss_after 2` and two headless clients; hub, `hub_portal titan` refused (message names 2 remaining), two missions each with a `karst_finish` and equal client and server cave hashes, then `hub_portal titan` takes both to `giant_glacier`, `giant_defeat` returns both to the hub with one `Connecting to` line each, and the portal is locked again. It needs a GPU and sway like `tests/run-headless.sh`, and
 should be run through `local-job --`. Set `HUB_TEST_DIR` for the log directory. It passed on 2026-12-07
 (seeds 35 then 44). Not covered: the 20 second fallback, a client that reconnects mid-cave, and four
 real players.
