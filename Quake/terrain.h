@@ -447,5 +447,17 @@ void   SV_Terrain_StuckClear (const struct edict_s *ent);
 double SV_Terrain_CrawlerStall (struct edict_s *ent);
 void   SV_Terrain_KarstFiend (struct edict_s *ent);
 void   SV_Terrain_CrawlerForget (struct edict_s *ent);
+typedef struct
+{
+	int	   cell;	   // the walking-grid cell it stands in (-1: none, the stock chase then decides)
+	int	   field;	   // the goal's distance field there (-1: no field, 65535: cut off)
+	int	   step;	   // the next route step: 0 none, 1 flat, 2 drop, 3 climb
+	int	   stock;	   // the stock chase is deciding now (after a stuck verdict)
+	double stuck_for;  // seconds the stuck test has held it stuck
+	int	   cls;
+} terrain_walkprobe_t;
+int	 SV_Terrain_WalkProbe (struct edict_s *ent, struct edict_s *goal, terrain_walkprobe_t *out);
+int	 SV_Terrain_WalkNudge (struct edict_s *ent, struct edict_s *goal); // a hop toward the next route cell; 0 when it has none
+void SV_Terrain_CrawlerDump (struct edict_s *ent, char *buf, int size); // what the crawler code holds for it
 
 #endif

@@ -1548,6 +1548,8 @@ static void CrawlerRegister (edict_t *ed, float scale, float health, float speed
 	c->scale = scale;
 	c->speed = speed > 0 ? speed : 1.0f;
 	c->want_health = health;
+	c->best_dist = 1e9f; // its first look at an enemy starts the headway clock; until then it has not stalled
+	c->stall_since = qcvm ? qcvm->time : 0.0;
 	c->feet = 24.0f * scale;
 	c->half_width = 30.0f * scale;
 	c->height = 72.0f * scale;
@@ -3240,6 +3242,100 @@ void SV_Terrain_KarstFiend (edict_t *ent)
 {
 	if (sv_karst_version >= TERRAIN_KARST_FULL_VERSION && !CrawlerFind (ent))
 		CrawlerRegister (ent, 1.0f, CLAMP (1.0f, karst_fiend_health.value, 300.0f), CLAMP (0.1f, karst_fiend_speed.value, 2.0f));
+}
+
+int SV_Terrain_WalkProbe (edict_t *ent, edict_t *goal, terrain_walkprobe_t *out)
+{
+	memset (out, 0, sizeof (*out));
+	out->cell = out->field = -1;
+	if (!terrain_active || ((int)ent->v.flags & (FL_FLY | FL_SWIM)) || !WalkNavUpdate ())
+		return 0;
+	out->cls = WalkClass (ent);
+	out->cell = WalkStandCell (ent, out->cls, 2);
+	out->stuck_for = SV_Terrain_StuckFor (ent);
+	const int num = NUM_FOR_EDICT (ent);
+	out->stock = walk_progress && num < walk_progress_cap && qcvm->time < walk_progress[num].stock_until;
+	if (out->cell < 0 || !goal || goal->free)
+		return 1;
+	const uint16_t *field = WalkField (goal, out->cls, out->cell);
+	if (!field)
+		return 1;
+	out->field = field[out->cell];
+	if (out->field != TERRAIN_NAV_FAR)
+	{
+		const int next = Terrain_NavNext (&walk_nav, out->cls, field, out->cell);
+		out->step = next < 0 ? 0 : Terrain_NavIsDrop (&walk_nav, out->cell, next) ? 2 : Terrain_NavIsClimb (&walk_nav, out->cell, next) ? 3 : 1;
+	}
+	return 1;
+}
+
+int SV_Terrain_WalkNudge (edict_t *ent, edict_t *goal)
+{
+	terrain_walkprobe_t pr;
+	if (!SV_Terrain_WalkProbe (ent, goal, &pr) || pr.cell < 0 || pr.field < 0 || pr.field == TERRAIN_NAV_FAR)
+		return 0;
+	const uint16_t *field = WalkField (goal, pr.cls, pr.cell);
+	const int		next = field ? Terrain_NavNext (&walk_nav, pr.cls, field, pr.cell) : -1;
+	if (next < 0)
+		return 0;
+	WalkUnstick (ent);
+	vec3_t p;
+	Terrain_NavCellCenter (&walk_nav, next, p);
+	const float yaw = atan2f (p[1] - ent->v.origin[1], p[0] - ent->v.origin[0]) * 180.0f / M_PI;
+	if (pr.step == 3)
+		WalkLeap (ent, next, yaw);
+	else
+	{
+		const float rad = yaw * M_PI / 180.0f;
+		ent->v.velocity[0] = cosf (rad) * 160.0f;
+		ent->v.velocity[1] = sinf (rad) * 160.0f;
+		ent->v.velocity[2] = 230.0f; // a hop over whatever it is wedged on
+		ent->v.flags = (int)ent->v.flags & ~FL_ONGROUND;
+		ent->v.groundentity = 0;
+	}
+	ent->v.ideal_yaw = anglemod (yaw);
+	SV_Terrain_StuckClear (ent);
+	return 1;
+}
+
+void SV_Terrain_CrawlerDump (edict_t *ent, char *buf, int size)
+{
+	terrain_crawler_t *c = sv_terrain_num_crawlers ? CrawlerFind (ent) : NULL;
+	if (!c)
+	{
+		q_snprintf (buf, size, "not a registered crawler (%d registered of %d)", sv_terrain_num_crawlers, MAX_CRAWLERS);
+		return;
+	}
+	int air = -1, dist = -1;
+	if (terrain_active && nav_air)
+	{
+		float low[3];
+		VectorMA (ent->v.origin, -c->feet + 24.0f, c->normal, low);
+		const int i = NavIndex (terrain_active, low);
+		if (i >= 0)
+		{
+			air = nav_air[i];
+			dist = nav_dist[i] == NAV_FAR ? 65535 : nav_dist[i];
+		}
+	}
+	int	  cells = -1, flow_ok = -1;
+	float flow[3] = {0, 0, 0}, enemy_dist = -1.0f;
+	if (terrain_active && nav_air)
+	{
+		float low[3];
+		VectorMA (ent->v.origin, -c->feet + 24.0f, c->normal, low);
+		flow_ok = NavDirection (terrain_active, low, c->normal, flow, &cells);
+	}
+	edict_t *enemy = PROG_TO_EDICT (ent->v.enemy);
+	if (enemy != qcvm->edicts)
+	{
+		float d[3];
+		VectorSubtract (enemy->v.origin, ent->v.origin, d);
+		enemy_dist = sqrtf (DotProduct (d, d));
+	}
+	q_snprintf (buf, size, "attached %d sized %d stall %.1f nav_until %.1f dbg %d best %d cell_air %d cell_dist %d dir_ok %d cells %d enemy_dist %.0f sense %.0f health %.0f/%.0f",
+		c->attached, c->sized, qcvm->time - c->stall_since, c->nav_until > 0 ? c->nav_until - qcvm->time : 0.0, c->dbg, c->nav_best, air, dist, flow_ok, cells, enemy_dist,
+		terrain_crawler_sense.value, ent->v.health, c->want_health);
 }
 
 void SV_Terrain_CrawlerForget (edict_t *ent)

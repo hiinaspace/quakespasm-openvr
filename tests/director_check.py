@@ -108,6 +108,11 @@ def main():
     for r in reclaims:
         why[r["why"]] = why.get(r["why"], 0) + 1
     print(f"{args.label}: reclaims {why}, roster monsters among them {sum(r['roster'] for r in reclaims)}")
+    stops = foot.get("stops", {})
+    for k, v in sorted(stops.items()):
+        if v:
+            print(f"{args.label}:   stop classes, {k}: {v}")
+    print(f"{args.label}: stuck but fighting (shooter with sight): {foot.get('stuck_fighting', 0)}; nudged {foot.get('nudged', 0)} times")
     sv = by("stuck_visible")
     print(f"{args.label}: monsters seen stuck beyond the reclaim time plus margin: {len(sv)}")
     if sv:

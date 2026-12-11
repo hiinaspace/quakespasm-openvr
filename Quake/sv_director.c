@@ -24,6 +24,7 @@ static cvar_t director_tokens = {"terrain_director_tokens", "0", CVAR_NONE};		  
 static cvar_t director_rate = {"terrain_director_rate", "3", CVAR_NONE};			   // spawns a second at most
 static cvar_t director_quiet = {"terrain_director_quiet", "20", CVAR_NONE};		   // seconds at the start of a mission with no spawns
 static qboolean walk_isolated; // the party's walking region is smaller than the spawn ring (a start platform reached by jetpack)
+static cvar_t director_trace = {"terrain_director_trace", "0", CVAR_NONE};			   // 1: a position line a second per director monster in the telemetry
 static cvar_t director_near = {"terrain_director_near", "450", CVAR_NONE};		   // straight-line distance no spawn is closer than to a player
 
 enum
@@ -88,7 +89,10 @@ typedef struct
 	vec3_t	 anchor, spawn_pos;
 	double	 still_since, far_since, stuck_logged_at;
 	char	 reason[12];
-	qboolean stuck_visible_logged;
+	qboolean stuck_visible_logged, stop_logged;
+	double	 trace_at, nudge_at, stuck_first;
+	int		 nudges;
+	char	 stop[24];
 } mon_t;
 
 typedef struct
@@ -173,6 +177,12 @@ static struct
 	} dmg_cls[24];
 	int		ndmg_cls;
 	int		token_holders;
+	qboolean walk;
+	int		walk_cell; // the cell the walk is on (kept, not re-read from the position, which flips between layers)
+	float	walk_speed;
+	int		walk_n;
+	int		stuck_fighting, nudged;
+	int		stop_count[NUM_TYPES][12];
 } dir;
 
 static mon_t *mons;
@@ -987,6 +997,13 @@ static void Reclaim (mon_t *m, const char *why)
 		VectorSubtract (ed->v.origin, m->spawn_pos, d);
 		J_Num ("moved", m->managed ? VectorLength (d) : -1.0, 0);
 	}
+	J_Str ("stop", m->stop);
+	if (m->managed && dtypes[m->type].habitat == HAB_CRAWL)
+	{
+		char dump[200];
+		SV_Terrain_CrawlerDump (ed, dump, sizeof (dump));
+		J_Str ("crawler", dump);
+	}
 	J_Int ("woken", m->woken);
 	J_Int ("onground", ((int)ed->v.flags & FL_ONGROUND) != 0);
 	J_Int ("exposed", 0);
@@ -1010,6 +1027,52 @@ static qboolean RangedClass (const char *cls)
 {
 	return !strcmp (cls, "monster_army") || !strcmp (cls, "monster_enforcer") || !strcmp (cls, "monster_wizard") || !strcmp (cls, "monster_ogre") ||
 		   !strcmp (cls, "monster_hell_knight") || !strcmp (cls, "monster_shambler") || !strcmp (cls, "monster_shalrath");
+}
+
+static const char *const stop_names[12] = {"", "lost_enemy", "off_grid", "no_field", "no_route", "at_goal_cell", "blocked_by_monster", "ledge_drop", "ledge_climb", "wedged", "route_idle",
+	"crawler"};
+
+// Why a monster that has stopped is not getting to the players: the stop classes of docs/director.md.
+static int ClassifyStop (mon_t *m, edict_t *ed, char *detail, int dsize)
+{
+	detail[0] = 0;
+	edict_t *enemy = PROG_TO_EDICT (ed->v.enemy);
+	if (enemy == qcvm->edicts || enemy->free || !((int)enemy->v.flags & FL_CLIENT))
+		return 1;
+	if (m->managed && dtypes[m->type].habitat == HAB_CRAWL)
+	{
+		SV_Terrain_CrawlerDump (ed, detail, dsize);
+		return 11;
+	}
+	terrain_walkprobe_t pr;
+	if (!SV_Terrain_WalkProbe (ed, enemy, &pr))
+		return 10;
+	q_snprintf (detail, dsize, "cell %d field %d step %d stock %d", pr.cell, pr.field, pr.step, pr.stock);
+	if (pr.cell < 0)
+		return 2;
+	if (pr.field < 0)
+		return 3;
+	if (pr.field == 0xffff)
+		return 4;
+	if (pr.field <= 3)
+		return 5;
+	for (int e = svs.maxclients + 1; e < qcvm->num_edicts; ++e)
+	{
+		edict_t *o = EDICT_NUM (e);
+		if (o == ed || o->free || o->v.health <= 0 || !((int)o->v.flags & FL_MONSTER))
+			continue;
+		vec3_t d;
+		VectorSubtract (o->v.origin, ed->v.origin, d);
+		if (VectorLength (d) < 56.0f)
+			return 6;
+	}
+	if (pr.step == 2)
+		return 7;
+	if (pr.step == 3)
+		return 8;
+	if (pr.stuck_for > 0.0)
+		return 9;
+	return 10;
 }
 
 static void ScanMonsters (terrain_nav_t *nav)
@@ -1086,7 +1149,9 @@ static void ScanMonsters (terrain_nav_t *nav)
 		}
 		const float npd = NearestPlayer (ed->v.origin);
 		const qboolean awake = ed->v.enemy != 0;
-		if (m->managed && !m->arrived && npd < DIR_ARRIVE)
+		// a flyer arrives at its firing distance: it hovers off and shoots rather than closing in
+		const float arrive_at = m->managed && dtypes[m->type].habitat == HAB_FLY ? 800.0f : DIR_ARRIVE;
+		if (m->managed && !m->arrived && npd < arrive_at)
 		{
 			m->arrived = true;
 			dir.arrive_sum[m->type] += qcvm->time - m->born;
@@ -1105,6 +1170,27 @@ static void ScanMonsters (terrain_nav_t *nav)
 			cell = StandCell (nav, 0, ed->v.origin, ed->v.mins, 2);
 			if (cell >= 0 && dir.near_f[0].dist[cell] != TERRAIN_NAV_FAR)
 				path = (float)dir.near_f[0].dist[cell] * DIR_PATH_UNIT;
+		}
+		if (director_trace.value && m->managed && qcvm->time >= m->trace_at + 1.0)
+		{
+			m->trace_at = qcvm->time;
+			terrain_walkprobe_t pr = {-1, -1, 0, 0, 0.0, 0};
+			if (dtypes[m->type].habitat == HAB_WALK || dtypes[m->type].habitat == HAB_WIDE)
+				SV_Terrain_WalkProbe (ed, PROG_TO_EDICT (ed->v.enemy), &pr);
+			J_Begin ("trace");
+			J_Int ("id", m->id);
+			J_Str ("kind", dtypes[m->type].name);
+			J_Add (",\"pos\":[%.0f,%.0f,%.0f]", ed->v.origin[0], ed->v.origin[1], ed->v.origin[2]);
+			J_Int ("npd", (long)npd);
+			J_Int ("path", (long)path);
+			J_Int ("cell", pr.cell);
+			J_Int ("field", pr.field);
+			J_Int ("step", pr.step);
+			J_Int ("stock", pr.stock);
+			J_Num ("stuck", pr.stuck_for, 1);
+			J_Int ("onground", ((int)ed->v.flags & FL_ONGROUND) != 0);
+			J_Int ("enemy", ed->v.enemy != 0);
+			J_End ();
 		}
 		if (awake && (path >= 0.0f ? path : npd * 1.4f) <= DIR_THREAT_RING)
 			threat += m->managed ? m->cost : 20.0f;
@@ -1129,10 +1215,11 @@ static void ScanMonsters (terrain_nav_t *nav)
 		{
 			VectorCopy (ed->v.origin, m->anchor);
 			m->still_since = qcvm->time;
+			m->stuck_first = 0.0;
 		}
 		double stuck = qcvm->time - m->still_since;
-		if (npd < 160.0f)
-			stuck = 0.0; // standing at somebody to hit them is not stuck
+		if (npd < 160.0f || (m->managed && dtypes[m->type].habitat == HAB_FLY && npd < 800.0f))
+			stuck = 0.0; // standing at somebody to hit them is not stuck, nor is a flyer hovering at its firing distance
 		stuck = q_max (stuck, SV_Terrain_StuckFor (ed));
 		stuck = q_max (stuck, SV_Terrain_CrawlerStall (ed) > 12.0 ? SV_Terrain_CrawlerStall (ed) : 0.0);
 		const qboolean far = npd > ring || (cell >= 0 && dir.near_f[0].dist[cell] == TERRAIN_NAV_FAR && npd > ring * 0.7f);
@@ -1151,15 +1238,62 @@ static void ScanMonsters (terrain_nav_t *nav)
 			continue;
 		if (!m->managed && qcvm->time < m->awake_since + reclaim_s)
 			continue;
-		if (Exposed (ed->v.origin, ed->v.mins, ed->v.maxs))
+		char detail[160];
+		if (want_stuck && !m->stuck_first)
+			m->stuck_first = qcvm->time;
+		if (want_stuck && !m->stop_logged)
 		{
-			if (want_stuck && !m->stuck_visible_logged && stuck >= reclaim_s + 4.0)
+			const int sc = ClassifyStop (m, ed, detail, sizeof (detail));
+			q_strlcpy (m->stop, stop_names[sc], sizeof (m->stop));
+			m->stop_logged = true;
+			if (m->managed)
+				++dir.stop_count[m->type][sc];
+		}
+		const qboolean seen = Exposed (ed->v.origin, ed->v.mins, ed->v.maxs);
+		if (want_stuck && m->managed && (dtypes[m->type].habitat == HAB_WALK || dtypes[m->type].habitat == HAB_WIDE) && qcvm->time >= m->nudge_at + 2.5 &&
+			m->nudges < (seen ? 8 : 2) && !(seen && RangedClass (PR_GetString (ed->v.classname)) && npd < 1500.0f))
+		{
+			// a hop toward the next route cell before anything is given up on
+			m->nudge_at = qcvm->time;
+			if (SV_Terrain_WalkNudge (ed, PROG_TO_EDICT (ed->v.enemy)))
+			{
+				++m->nudges;
+				++dir.nudged;
+				m->still_since = qcvm->time - reclaim_s + 1.5; // judged again soon
+				VectorCopy (ed->v.origin, m->anchor);
+				continue;
+			}
+		}
+		if (seen)
+		{
+			if (!want_stuck)
+				continue;
+			// seen and stuck: never taken away. A shooter that can see them is fighting, which is not the failure;
+			// the rest are given a hop toward the next route cell every few seconds.
+			if (RangedClass (PR_GetString (ed->v.classname)) && npd < 1500.0f)
+			{
+				if (!m->stuck_visible_logged)
+				{
+					m->stuck_visible_logged = true;
+					++dir.stuck_fighting;
+					J_Begin ("stuck_fighting");
+					J_Int ("id", m->managed ? m->id : 0);
+					J_Str ("class", MonsterClass (ed));
+					J_Num ("stuck", stuck, 1);
+					J_End ();
+				}
+				continue;
+			}
+			if (!m->stuck_visible_logged && (qcvm->time - m->stuck_first) >= reclaim_s + 8.0 && m->nudges >= 2)
 			{
 				m->stuck_visible_logged = true;
 				++dir.stuck_visible;
 				J_Begin ("stuck_visible");
 				J_Int ("id", m->managed ? m->id : 0);
 				J_Str ("class", MonsterClass (ed));
+				J_Str ("kind", m->managed ? dtypes[m->type].name : "roster");
+				J_Str ("stop", m->stop);
+				J_Int ("nudges", m->nudges);
 				J_Num ("stuck", stuck, 1);
 				J_End ();
 			}
@@ -1304,12 +1438,28 @@ static void Finish (const char *reason)
 	J_Int ("player_deaths", dir.player_deaths);
 	J_Num ("damage", dir.dmg_total, 0);
 	J_Int ("stuck_visible", dir.stuck_visible);
+	J_Int ("stuck_fighting", dir.stuck_fighting);
+	J_Int ("nudged", dir.nudged);
 	J_Add (",\"phase_secs\":{\"build\":%.1f,\"peak\":%.1f,\"relax\":%.1f}", dir.phase_secs[0], dir.phase_secs[1], dir.phase_secs[2]);
 	J_Add (",\"reclaim\":{\"stuck\":%d,\"far\":%d,\"other\":%d}", dir.reclaim_reason[0], dir.reclaim_reason[1], dir.reclaim_reason[2]);
 	J_Add (",\"types\":{");
 	for (int i = 0; i < NUM_TYPES; ++i)
 		J_Add ("%s\"%s\":{\"spawned\":%d,\"arrived\":%d,\"died\":%d,\"reclaimed\":%d}", i ? "," : "", dtypes[i].name, dir.spawned[i], dir.arrived[i], dir.died[i],
 			dir.reclaimed[i]);
+	J_Add ("}");
+	J_Add (",\"stops\":{");
+	for (int i = 0; i < NUM_TYPES; ++i)
+	{
+		J_Add ("%s\"%s\":{", i ? "," : "", dtypes[i].name);
+		int first = 1;
+		for (int k = 1; k < 12; ++k)
+			if (dir.stop_count[i][k])
+			{
+				J_Add ("%s\"%s\":%d", first ? "" : ",", stop_names[k], dir.stop_count[i][k]);
+				first = 0;
+			}
+		J_Add ("}");
+	}
 	J_Add ("}");
 	J_Add (",\"damage_by\":{");
 	for (int i = 0; i < dir.ndmg_cls; ++i)
@@ -1486,6 +1636,98 @@ static void Tick (void)
 		ProcessBursts (nav);
 }
 
+/*
+Test only (director_walk): the first player is carried along the objective's distance field at a walking
+pace, a cell centre at a time, so the monsters chasing it are not left behind by a jump. It is not physics.
+Stops, and says so, within a few cells of the objective.
+*/
+static edict_t *FirstPlayer (void);
+
+static void WalkStep (void)
+{
+	if (!dir.walk)
+		return;
+	edict_t *pl = FirstPlayer ();
+	terrain_nav_t *nav = SV_Terrain_DirectorNav (NULL);
+	static double said;
+	const qboolean say_now = qcvm->time > said + 3.0;
+	if (say_now)
+		said = qcvm->time;
+	if (!pl || !nav || !dir.obj || dir.obj_count != nav->count)
+	{
+		if (say_now)
+			Con_Printf ("director_walk: waiting (player %d nav %d obj %d)\n", pl != NULL, nav != NULL, dir.obj != NULL);
+		return;
+	}
+	if (dir.walk_cell < 0 || dir.walk_cell >= nav->count)
+		dir.walk_cell = StandCell (nav, 0, pl->v.origin, pl->v.mins, 4);
+	int cell = dir.walk_cell;
+	if (say_now)
+		Con_Printf ("director_walk: at %.0f %.0f %.0f cell %d objective cost %d\n", pl->v.origin[0], pl->v.origin[1], pl->v.origin[2], cell, cell >= 0 ? (int)dir.obj[cell] : -1);
+	if (cell < 0)
+		return;
+	if (dir.obj[cell] != TERRAIN_NAV_FAR && dir.obj[cell] <= 4)
+	{
+		dir.walk = false;
+		Con_Printf ("director_walk: at objective %d (cost %d)\n", ++dir.walk_n, dir.obj[cell]);
+		return;
+	}
+	const int next = Terrain_NavNext (nav, 0, dir.obj, cell);
+	if (next < 0)
+	{
+		dir.walk = false;
+		Con_Printf ("director_walk: no route (cell %d)\n", cell);
+		return;
+	}
+	float c[3];
+	Terrain_NavCellCenter (nav, next, c);
+	if (say_now)
+	{
+		float here[3];
+		Terrain_NavCellCenter (nav, cell, here);
+		Con_Printf ("director_walk: cell %d at %.0f %.0f %.0f next %d at %.0f %.0f %.0f drop %d climb %d obj %d -> %d\n", cell, here[0], here[1], here[2], next, c[0], c[1], c[2],
+			Terrain_NavIsDrop (nav, cell, next), Terrain_NavIsClimb (nav, cell, next), dir.obj[cell], dir.obj[next]);
+	}
+	float to[3] = {c[0] - pl->v.origin[0], c[1] - pl->v.origin[1], 0};
+	const float len = sqrtf (to[0] * to[0] + to[1] * to[1]);
+	const float step = dir.walk_speed * (float)host_frametime;
+	float		xy[2] = {c[0], c[1]};
+	if (len > step && len > 0.01f)
+	{
+		xy[0] = pl->v.origin[0] + to[0] / len * step;
+		xy[1] = pl->v.origin[1] + to[1] / len * step;
+	}
+	// the cell's own floor, not a trace: the grid's idea of the floor is what the monsters walk by
+	const float tz = c[2] - TERRAIN_NAV_CELL * 0.5f - pl->v.mins[2] + 1.0f;
+	float		dz = tz - pl->v.origin[2];
+	dz = CLAMP (-step * 1.5f, dz, step * 1.5f);
+	float to_pos[3] = {xy[0], xy[1], pl->v.origin[2] + dz};
+	VectorCopy (to_pos, pl->v.origin);
+	if (len <= step && fabsf (tz - to_pos[2]) < 2.0f)
+		dir.walk_cell = next;
+	pl->v.velocity[0] = pl->v.velocity[1] = pl->v.velocity[2] = 0;
+	pl->v.flags = (int)pl->v.flags | FL_ONGROUND;
+	SV_LinkEdict (pl, false);
+}
+
+static void Director_Walk_f (void)
+{
+	if (!sv.active || !dir.armed)
+	{
+		Con_Printf ("director_walk [speed|stop]: needs a Karst mission\n");
+		return;
+	}
+	if (Cmd_Argc () > 1 && !strcmp (Cmd_Argv (1), "stop"))
+		dir.walk = false;
+	else
+	{
+		dir.walk = true;
+		dir.walk_cell = -1;
+		dir.walk_speed = Cmd_Argc () > 1 ? q_max (40.0f, (float)atof (Cmd_Argv (1))) : 240.0f;
+	}
+	Con_Printf ("director_walk: %s\n", dir.walk ? "walking along the objective field" : "stopped");
+}
+
 void SV_Director_Frame (void)
 {
 	if (!dir.armed || dir.ended || !terrain_director.value || !sv.active || sv.state != ss_active || sv_flight_phase)
@@ -1496,6 +1738,7 @@ void SV_Director_Frame (void)
 			Finish ("complete");
 		return;
 	}
+	WalkStep ();
 	if (qcvm->time < dir.next_tick)
 		return;
 	dir.next_tick = qcvm->time + DIR_TICK;
@@ -1660,6 +1903,26 @@ static void Director_Status_f (void)
 		dir.floods, dir.obj_ms);
 	if (dir.token_holders || director_tokens.value > 0)
 		Con_Printf ("director: attack tokens %g, held now %d\n", director_tokens.value, dir.token_holders);
+	Con_Printf ("director: stuck seen fighting %d, seen idle %d, nudged %d times\n", dir.stuck_fighting, dir.stuck_visible, dir.nudged);
+	if (Cmd_Argc () > 1 && !strcmp (Cmd_Argv (1), "verbose"))
+	{
+		PR_SwitchQCVM (&sv.qcvm);
+		for (int e = svs.maxclients + 1; e < qcvm->num_edicts && e < mons_cap; ++e)
+		{
+			mon_t *m = &mons[e];
+			if (!m->managed || m->ent != EDICT_NUM (e) || m->ent->free || m->ent->v.health <= 0)
+				continue;
+			edict_t *ed = m->ent;
+			vec3_t	 d;
+			VectorSubtract (ed->v.origin, m->spawn_pos, d);
+			char detail[200];
+			const int sc = ClassifyStop (m, ed, detail, sizeof (detail));
+			Con_Printf ("director: #%d %s age %.0f moved %.0f npd %.0f at %.0f %.0f %.0f ground %d enemy %d arrived %d class %s [%s]\n", m->id, dtypes[m->type].name,
+				qcvm->time - m->born, VectorLength (d), NearestPlayer (ed->v.origin), ed->v.origin[0], ed->v.origin[1], ed->v.origin[2], ((int)ed->v.flags & FL_ONGROUND) != 0,
+				ed->v.enemy != 0, m->arrived, stop_names[sc], detail);
+		}
+		PR_SwitchQCVM (NULL);
+	}
 }
 
 static void Director_Swarm_f (void)
@@ -1737,6 +2000,7 @@ static void Director_Goto_f (void)
 		if (ok)
 		{
 			VectorCopy (spot, pl->v.origin);
+			dir.walk_cell = -1;
 			pl->v.velocity[0] = pl->v.velocity[1] = pl->v.velocity[2] = 0;
 			SV_LinkEdict (pl, false);
 			Con_Printf ("director_goto: %s at %.0f %.0f %.0f\n", where, spot[0], spot[1], spot[2]);
@@ -1896,6 +2160,8 @@ void SV_Director_Init (void)
 	Cvar_RegisterVariable (&director_rate);
 	Cvar_RegisterVariable (&director_quiet);
 	Cvar_RegisterVariable (&director_near);
+	Cvar_RegisterVariable (&director_trace);
+	Cmd_AddCommand ("director_walk", Director_Walk_f);
 	Cmd_AddCommand ("director_status", Director_Status_f);
 	Cmd_AddCommand ("director_swarm", Director_Swarm_f);
 	Cmd_AddCommand ("director_test", Director_Test_f);

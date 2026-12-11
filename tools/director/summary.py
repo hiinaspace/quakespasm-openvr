@@ -67,6 +67,12 @@ def summarise(path):
         why[r["why"]] = why.get(r["why"], 0) + 1
     print("reclaims: " + (", ".join(f"{w} {n}" for w, n in sorted(why.items())) or "none") +
           f"; stuck in sight past the margin: {len(by('stuck_visible'))}")
+    stops = (foot or {}).get("stops", {})
+    for k, v in sorted(stops.items()):
+        if v:
+            print(f"  stops, {k}: " + ", ".join(f"{c} {n}" for c, n in sorted(v.items())))
+    if foot:
+        print(f"stuck but fighting {foot.get('stuck_fighting', 0)}, stuck idle in view {foot.get('stuck_visible', 0)}, nudged {foot.get('nudged', 0)} times")
     if deaths:
         alive = sorted(d["alive"] for d in deaths)
         print(f"deaths {len(deaths)}, median seconds alive {statistics.median(alive):.1f}")

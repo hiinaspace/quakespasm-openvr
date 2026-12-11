@@ -66,12 +66,23 @@ J
 	wait_for "$srv" "entered the game" 120 || fail "seed $seed: the client did not join"
 	wait_for "$srv" "director: mission started" 30 || fail "seed $seed: the mission never started"
 	say "director_test 1"
-	until_game 70 3 || fail "seed $seed: the game clock did not reach 70 s"
-	say "director_goto target0"; until_game 82 2
-	say "director_kill target0"; until_game 112 3
-	say "director_goto target1"; until_game 127 2
-	say "director_kill target1"; until_game 200 4
-	say "director_goto beacon"
+	# walks the player along the objective field (director_walk), fighting what arrives on the way and at each objective
+	walk_to() { local want="$1" n=0 before noroute; noroute="$(grep -a -c 'director_walk: no route' "$srv")"; before="$(grep -a -c 'director_walk: at objective' "$srv")"
+		say "director_walk ${WALK_SPEED:-240}"
+		while [ $n -lt 400 ]; do
+			[ "$(grep -a -c 'director_walk: at objective' "$srv")" -gt "$before" ] && return 0
+			[ "$(grep -a -c 'director_walk: no route' "$srv")" -gt "$noroute" ] && { echo "seed $seed: no route to objective $want, jumping"; return 1; }
+			say "director_kill 3"; sleep 1; n=$((n + 1)); done; return 1; }
+	until_game 25 3 || fail "seed $seed: the game clock did not reach 25 s"
+	walk_to 0 || say "director_goto target0" # no walking route (the grid has no jetpack): jump the last way
+	now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 25}')" 3
+	say "director_kill target0"; now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 8}')" 3
+	walk_to 1 || say "director_goto target1" # no walking route (the grid has no jetpack): jump the last way
+	now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 25}')" 3
+	say "director_kill target1"; now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 8}')" 3
+	until_game "${HOLD_UNTIL:-235}" 3
+	walk_to 2 || echo "seed $seed: the walk to the beacon gave up"
+	grep -a -q "Karst Survey complete" "$srv" || say "director_goto beacon"
 	wait_for "$srv" "Karst Survey complete" 60 || fail "seed $seed: the mission did not complete"
 	wait_for "$srv" "director: mission ended" 30 || fail "seed $seed: no footer"
 	local file; file="$(grep -a 'director: mission started' "$srv" | sed -E 's/.*telemetry in //')"
