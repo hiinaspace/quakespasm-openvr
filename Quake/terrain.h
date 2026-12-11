@@ -292,6 +292,7 @@ void			  CL_Terrain_Probe (void); // cl_terrain_probe: a status line a second, f
 void			  CL_Workshop_Init (void);
 void			  CL_Workshop_Clear (void);
 int				  CL_Workshop_Active (void); // the server runs the workshop tools here (vr_weapon_menu.c lists them)
+qboolean		  CL_Workshop_OffhandFiring (void); // the VR off hand's trigger is throwing its grapple (then it is not a jump)
 void			  CL_Workshop_AddEntities (void); // cl_workshop.c: light strings, VR wrist flares and holster
 struct client_s;
 void SV_Terrain_SendToClient (struct client_s *client);

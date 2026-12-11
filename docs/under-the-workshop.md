@@ -191,6 +191,12 @@ and weapon.
   sits in a holster on the right hip, drawn by gripping there with the weapon hand and put back
   by letting go. The holster is drawn at `vr_workshop_holster_scale` with the middle of the model
   at the grab point, and a light tick on the weapon hand says it is inside the zone.
+  The off hand has a holster too, on its own hip: grip there and the grapple is in that hand while
+  the weapon hand keeps its weapon. It aims along the off hand; the off hand's trigger throws it
+  and reels (and is not a jump meanwhile); letting go of the grip, or the next grip in the zone in
+  toggle mode, puts it away. The client sends `workshop_offhand 0|1` and `workshop_offhook 0|1
+  <hand origin> <hand direction>`, so a remote client on a dedicated server works the same way.
+  `tests/workshop_offhand.gdb` and `tests/coop_offhand_loopback.sh` drive that path without a headset.
 
 Assets: `Misc/workshop_assets/` holds the concept sheets, the Blender sources and
 `mdltool.py`, which builds the Quake models into `Misc/vq_pak/progs/workshop/` (the engine's
@@ -397,6 +403,8 @@ With `developer 1` the seal props print where they stand.
 | `vr_workshop_holster_scale`, `vr_workshop_holster_radius` | 0.5, 0.22 | client side: size of the holstered grapple; metres from the holster centre within which the weapon hand's grip draws it |
 | `vr_workshop_holster_down`, `_right`, `_forward` | 0.62, 0.2, 0.05 | client side: where the holster sits, metres under the eyes, to the weapon-hand side (the left hip when left-handed) and ahead of the body |
 | `vr_workshop_holster_mode`, `vr_workshop_holster_debug` | 0, 0 | client side: 0 hold the grip to keep the grapple out, 1 toggle (grip in the zone draws, the next grip in the zone puts it back); debug 1 prints grip, distance and zone once a second |
+| `vr_workshop_offhand_grapple`, `vr_workshop_offhand_marker` | 1, 1 | client side: a second holster on the off-hand hip (same radius, scale, position, mode and debug cvars); a cuff drawn on the empty off wrist |
+| `workshop_offhand_allowed` | 1 | server side: lets VR off hands hold the grapple while the weapon stays out |
 | `r_terrain_ambient`, `r_terrain_lamp`, `r_terrain_dlights`, `r_terrain_biome` | | look |
 
 Debug commands: `terrain_probe`, `terrain_ents`, `terrain_wake`, `terrain_dig`, `terrain_fill`,

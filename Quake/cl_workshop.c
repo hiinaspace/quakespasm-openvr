@@ -33,11 +33,15 @@ static cvar_t vr_workshop_holster_right = {"vr_workshop_holster_right", "0.2", C
 static cvar_t vr_workshop_holster_forward = {"vr_workshop_holster_forward", "0.05", CVAR_ARCHIVE}; // metres ahead of the body
 static cvar_t vr_workshop_holster_mode = {"vr_workshop_holster_mode", "0", CVAR_ARCHIVE};		  // 0 hold to keep it out, 1 toggle
 static cvar_t vr_workshop_holster_debug = {"vr_workshop_holster_debug", "0", CVAR_NONE};		  // print grip and distance once a second
+static cvar_t vr_workshop_offhand_grapple = {"vr_workshop_offhand_grapple", "1", CVAR_ARCHIVE}; // a second holster: the off hand can carry the grapple
+static cvar_t vr_workshop_offhand_marker = {"vr_workshop_offhand_marker", "1", CVAR_ARCHIVE};	 // a cuff on the off wrist so the hand can be seen
 static cvar_t cl_workshop_lights = {"cl_workshop_lights", "1", CVAR_ARCHIVE};			  // draw the grapple line as lights
 
 static int		cl_workshop_flares = -1; // flares the server says the wrist carries; -1: no workshop here
-static qboolean holding_flare, holding_grapple, offhand_grip_was, mainhand_grip_was, holster_in_zone_was;
-static double	holster_debug_time;
+static qboolean holding_flare, offhand_grip_was;
+// the two holsters: [0] the weapon hand's (its grapple is the player's tool), [1] the off hand's (the weapon stays out)
+static qboolean holster_holding[2], holster_grip_was[2], holster_zone_was[2], offhand_trigger_was;
+static double	holster_debug_time[2];
 static struct
 {
 	vec3_t pos;
@@ -103,7 +107,8 @@ int CL_Workshop_Active (void)
 void CL_Workshop_Clear (void)
 {
 	cl_workshop_flares = -1;
-	holding_flare = holding_grapple = offhand_grip_was = mainhand_grip_was = false;
+	holding_flare = offhand_grip_was = false;
+	holster_holding[0] = holster_holding[1] = holster_grip_was[0] = holster_grip_was[1] = offhand_trigger_was = false;
 	hand_track_head = 0;
 	memset (hand_track, 0, sizeof (hand_track));
 }
@@ -303,13 +308,52 @@ static void HandVelocity (vec3_t vel)
 	VectorScale (vel, (float)(1.0 / dt), vel);
 }
 
+// One hip holster. slot 0: the weapon hand's, the grapple becomes the player's tool (hold the grip, or toggle).
+// slot 1: the off hand's, the grapple rides along with the player's own weapon; its trigger throws it.
+static void Holster (int slot, int hand, const vrxr_frame_t *frame, const vec3_t hand_pos, qboolean other_has)
+{
+	const float m = V_VRUnitsPerMetre ();
+	vec3_t		hip, hip_angles, gap;
+	HolsterPose (hip, hip_angles, hand ? 1 : -1); // physical hand 1 is the right
+	const qboolean grip = HandGrip (frame, hand);
+	const qboolean toggle = vr_workshop_holster_mode.value != 0.0f;
+	VectorSubtract (hand_pos, hip, gap);
+	const float	   dist = VectorLength (gap);
+	const qboolean in_zone = dist < vr_workshop_holster_radius.value * m;
+	const qboolean holding = holster_holding[slot];
+	if (in_zone && !holster_zone_was[slot] && !holding && !other_has)
+		VRXR_Haptic (hand, 0.02f, 0.25f); // a light tick: the hand is on the holster
+	holster_zone_was[slot] = in_zone;
+	if (vr_workshop_holster_debug.value && realtime - holster_debug_time[slot] >= 1.0)
+	{
+		holster_debug_time[slot] = realtime;
+		Con_Printf ("holster %s: hand %d grip %.2f dist %.3f m radius %.3f m %s%s\n", slot ? "off" : "main", hand, frame->hands[hand].grip, dist / m,
+					vr_workshop_holster_radius.value, in_zone ? "IN ZONE" : "outside", holding ? " (drawn)" : "");
+	}
+	const qboolean press = grip && !holster_grip_was[slot];
+	if (press && !holding && !other_has && in_zone)
+	{
+		holster_holding[slot] = true;
+		VRXR_Haptic (hand, 0.08f, 0.9f);
+		Cbuf_AddText (slot ? "cmd workshop_offhand 1\n" : "cmd workshop_tool grapple\n");
+	}
+	else if (holding && (toggle ? (press && in_zone) : !grip))
+	{
+		holster_holding[slot] = false;
+		Cbuf_AddText (slot ? "cmd workshop_offhook 0; cmd workshop_offhand 0\n" : "cmd workshop_tool off\n");
+	}
+	holster_grip_was[slot] = grip;
+	if (!holster_holding[slot] && !other_has)
+		AddModelAtScaled (GRAPPLE_MODEL, hip, hip_angles, 0, CLAMP (0.05f, vr_workshop_holster_scale.value, 4.0f), true);
+}
+
 static void VRHolsters (void)
 {
 	const vrxr_frame_t *frame = GL_OpenXRFrame ();
 	if (!vr_workshop_holsters.value || cl_workshop_flares < 0 || !frame || V_TrackedAimMode () != VR_AIMMODE_CONTROLLER || cls.signon != SIGNONS ||
 		cl.intermission || cls.demoplayback || cl.stats[STAT_HEALTH] <= 0)
 	{
-		holding_flare = holding_grapple = false; // dead or out of VR: the server puts tools away itself
+		holding_flare = holster_holding[0] = holster_holding[1] = offhand_trigger_was = false; // dead or out of VR: the server puts tools away itself
 		return;
 	}
 	const int	main = VR_InputDominantPhysicalHand (), off = !main;
@@ -351,39 +395,50 @@ static void VRHolsters (void)
 	if (holding_flare)
 		AddModelAt (FLARE_MODEL, off_pos, off_angles, 0);
 
-	// the grapple: drawn from the hip holster by the weapon hand's grip. Mode 0: put back by letting
-	// go. Mode 1: put back by the next grip press in the zone.
-	vec3_t hip, hip_angles;
-	HolsterPose (hip, hip_angles, main ? 1 : -1); // physical hand 1 is the right
-	const qboolean main_grip = HandGrip (frame, main);
-	const qboolean toggle = vr_workshop_holster_mode.value != 0.0f;
-	VectorSubtract (main_pos, hip, gap);
-	const float	   dist = VectorLength (gap);
-	const qboolean in_zone = dist < vr_workshop_holster_radius.value * m;
-	if (in_zone && !holster_in_zone_was && !holding_grapple)
-		VRXR_Haptic (main, 0.02f, 0.25f); // a light tick: the hand is on the holster
-	holster_in_zone_was = in_zone;
-	if (vr_workshop_holster_debug.value && realtime - holster_debug_time >= 1.0)
+	// the grapple, from a hip holster on each side
+	const qboolean off_enabled = vr_workshop_offhand_grapple.value != 0.0f;
+	if (!off_enabled && holster_holding[1])
 	{
-		holster_debug_time = realtime;
-		Con_Printf ("holster: hand %d grip %.2f dist %.3f m radius %.3f m %s%s\n", main, frame->hands[main].grip, dist / m, vr_workshop_holster_radius.value,
-					in_zone ? "IN ZONE" : "outside", holding_grapple ? " (drawn)" : "");
+		holster_holding[1] = false;
+		Cbuf_AddText ("cmd workshop_offhook 0; cmd workshop_offhand 0\n");
 	}
-	const qboolean press = main_grip && !mainhand_grip_was;
-	if (press && !holding_grapple && in_zone)
+	const qboolean other_has = holster_holding[0] || holster_holding[1];
+	Holster (0, main, frame, main_pos, other_has);
+	if (off_enabled)
+		Holster (1, off, frame, off_pos, other_has);
+	// the off hand's grapple: aimed along the hand, fired and reeled with its trigger
+	if (holster_holding[1])
 	{
-		holding_grapple = true;
-		VRXR_Haptic (main, 0.08f, 0.9f);
-		Cbuf_AddText ("cmd workshop_tool grapple\n");
+		const qboolean trig = frame->hands[off].active && frame->hands[off].trigger > 0.6f;
+		if (trig && !offhand_trigger_was)
+		{
+			vec3_t fwd, r, u;
+			AngleVectors (off_angles, fwd, r, u);
+			Cbuf_AddText (va ("cmd workshop_offhook 1 %.1f %.1f %.1f %.3f %.3f %.3f\n", off_pos[0], off_pos[1], off_pos[2], fwd[0], fwd[1], fwd[2]));
+			VRXR_Haptic (off, 0.03f, 0.5f);
+		}
+		else if (!trig && offhand_trigger_was)
+			Cbuf_AddText ("cmd workshop_offhook 0\n");
+		offhand_trigger_was = trig;
+		AddModelAtScaled (GRAPPLE_MODEL, off_pos, off_angles, 0, CLAMP (0.05f, vr_workshop_holster_scale.value, 4.0f), false);
 	}
-	else if (holding_grapple && (toggle ? (press && in_zone) : !main_grip))
+	else
 	{
-		holding_grapple = false;
-		Cbuf_AddText ("cmd workshop_tool off\n");
+		offhand_trigger_was = false;
+		// an empty off hand wears a cuff, so the hand that grabs can be seen
+		if (vr_workshop_offhand_marker.value != 0.0f)
+		{
+			vec3_t cuff, cuff_angles, cuff_right;
+			if (WristPose (off, cuff, cuff_angles, cuff_right))
+				AddModelAt (WRIST_MODEL, cuff, cuff_angles, 0);
+		}
 	}
-	mainhand_grip_was = main_grip;
-	if (!holding_grapple)
-		AddModelAtScaled (GRAPPLE_MODEL, hip, hip_angles, 0, CLAMP (0.05f, vr_workshop_holster_scale.value, 4.0f), true);
+}
+
+// Whether the off hand's trigger is firing its grapple now (then it is not also a jump): cl_input.c
+qboolean CL_Workshop_OffhandFiring (void)
+{
+	return holster_holding[1] && offhand_trigger_was;
 }
 
 // Once a frame, with the other temporary entities (cl_tent.c).
@@ -397,6 +452,8 @@ void CL_Workshop_Init (void)
 {
 	Cvar_RegisterVariable (&vr_workshop_holsters);
 	Cvar_RegisterVariable (&vr_workshop_throw_scale);
+	Cvar_RegisterVariable (&vr_workshop_offhand_grapple);
+	Cvar_RegisterVariable (&vr_workshop_offhand_marker);
 	Cvar_RegisterVariable (&vr_workshop_holster_scale);
 	Cvar_RegisterVariable (&vr_workshop_holster_radius);
 	Cvar_RegisterVariable (&vr_workshop_holster_down);

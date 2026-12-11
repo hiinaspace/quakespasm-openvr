@@ -102,6 +102,7 @@ static cvar_t workshop_lava_drain = {"workshop_lava_drain", "12", CVAR_NONE};	  
 static cvar_t workshop_lava_refill = {"workshop_lava_refill", "5", CVAR_NONE};	   // tank percent restored per second once the nozzle is shut; 0 never
 static cvar_t workshop_lava_delay = {"workshop_lava_delay", "1.0", CVAR_NONE};	   // seconds the nozzle stays shut before the tank starts to refill
 static cvar_t workshop_lava_restart = {"workshop_lava_restart", "20", CVAR_NONE};  // tank percent needed to spray again after running dry
+static cvar_t workshop_offhand = {"workshop_offhand_allowed", "1", CVAR_NONE}; // 1 lets a VR off hand hold the grapple while the weapon stays out
 static cvar_t workshop_flares = {"workshop_flares", "4", CVAR_NONE};			// flares a VR wrist carries
 static cvar_t workshop_flare_regen = {"workshop_flare_regen", "15", CVAR_NONE}; // seconds per flare restored
 
@@ -135,6 +136,7 @@ typedef struct
 	double	 lava_until;	 // the nozzle counts as open until then (a command can lag a frame)
 	qboolean lava_dry;		 // ran empty: no spray until the tank is back to workshop_lava_restart
 	qboolean lava_snd;		 // the spray's sound is playing
+	qboolean oh_held;		 // a VR off hand holds the grapple; the player's weapon (p->tool) is untouched
 } ws_player_t;
 
 typedef struct
@@ -487,10 +489,8 @@ static void Grapple_Release (ws_player_t *p)
 	VectorCopy (vec3_origin, p->anchor_vel);
 }
 
-static void Grapple_Throw (edict_t *player, int num, ws_player_t *p)
+static void Grapple_Throw (edict_t *player, int num, ws_player_t *p, const vec3_t from, const vec3_t forward)
 {
-	vec3_t forward, right, up;
-	AngleVectors (player->v.v_angle, forward, right, up);
 	edict_t *hook = ED_Alloc ();
 	hook->v.classname = PR_SetEngineString ("workshop_hook");
 	hook->v.movetype = MOVETYPE_NONE; // moved in SV_Workshop_Frame
@@ -501,7 +501,7 @@ static void Grapple_Throw (edict_t *player, int num, ws_player_t *p)
 	WS_SetModel (hook, WS_HookModel ());
 	for (int a = 0; a < 3; ++a)
 	{
-		hook->v.origin[a] = player->v.origin[a] + player->v.view_ofs[a] + forward[a] * 16.0f;
+		hook->v.origin[a] = from[a] + forward[a] * 16.0f;
 		hook->v.velocity[a] = forward[a] * workshop_grapple_speed.value;
 	}
 	VectorAngles (forward, NULL, hook->v.angles);
@@ -625,6 +625,8 @@ static void WS_SetTool (edict_t *player, ws_player_t *p, int tool)
 {
 	if (p->tool == tool)
 		return;
+	if (tool == TOOL_GRAPPLE && p->oh_held)
+		return; // one grapple: the off hand has it
 	if (tool == TOOL_LAVAGUN && !SV_Workshop_LavaAllowed ())
 	{
 		if (host_client && host_client->edict == player)
@@ -714,7 +716,14 @@ void SV_Workshop_PlayerFrame (edict_t *ent, int num)
 	}
 
 	if (ent->free || ent->v.health <= 0)
+	{
 		WS_SetTool (ent, p, TOOL_NONE);
+		if (p->oh_held)
+		{
+			p->oh_held = false;
+			Grapple_Release (p);
+		}
+	}
 	else if (p->hook_state == 2)
 		Grapple_Pull (ent, p);
 }
@@ -800,6 +809,8 @@ void SV_Workshop_PreThink (edict_t *ent)
 		WS_Wheel (ent, p, impulse == IMPULSE_NEXT ? 1 : -1);
 	else if (impulse && p->tool)
 		WS_SetTool (ent, p, TOOL_NONE); // any of the progs' own impulses: they act on it themselves
+	if (p->oh_held && p->tool == TOOL_NONE && p->hook_state == 2)
+		Grapple_Pull (ent, p); // the off hand's line reels in; the weapon is the progs' own
 	if (p->tool == TOOL_NONE)
 		return;
 
@@ -825,7 +836,12 @@ void SV_Workshop_PreThink (edict_t *ent)
 	else if (p->tool == TOOL_GRAPPLE)
 	{
 		if (attack && !p->hook_state)
-			Grapple_Throw (ent, num, p);
+		{
+			vec3_t forward, right, up, eye;
+			AngleVectors (ent->v.v_angle, forward, right, up);
+			VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
+			Grapple_Throw (ent, num, p, eye, forward);
+		}
 		else if (!attack && p->hook_state)
 			Grapple_Release (p);
 		if (p->hook_state == 2)
@@ -1026,6 +1042,83 @@ static void SV_Workshop_Tool_f (void)
 }
 
 /*
+workshop_offhand <0|1>
+A VR off hand takes the grapple out of its holster (1) or puts it back (0). The player's own weapon
+stays out and fires as usual; the hook is thrown by workshop_offhook.
+*/
+static void SV_Workshop_Offhand_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+	if (!WS_Active () || !workshop_offhand.value || !host_client || !host_client->edict || Cmd_Argc () != 2)
+		return;
+	const int num = NUM_FOR_EDICT (host_client->edict);
+	if (num < 1 || num > MAX_SCOREBOARD || host_client->edict->v.health <= 0)
+		return;
+	ws_player_t *p = &ws_players[num];
+	if (atoi (Cmd_Argv (1)))
+	{
+		if (p->tool == TOOL_GRAPPLE || p->oh_held)
+			return; // the weapon hand has it already
+		p->oh_held = true;
+		SV_StartSound (host_client->edict, NULL, CHAN_ITEM, "weapons/lock4.wav", 160, ATTN_NORM);
+	}
+	else if (p->oh_held)
+	{
+		p->oh_held = false;
+		Grapple_Release (p);
+	}
+}
+
+/*
+workshop_offhook <0|1> [<origin x y z> <direction x y z>]
+The off hand's trigger: 1 throws the hook along the hand's aim (the client sends its pose; the server
+keeps it near the player's eye), 0 lets the line go.
+*/
+static void SV_Workshop_Offhook_f (void)
+{
+	if (cmd_source == src_command)
+	{
+		Cmd_ForwardToServer ();
+		return;
+	}
+	if (!WS_Active () || !host_client || !host_client->edict || Cmd_Argc () < 2)
+		return;
+	edict_t	  *player = host_client->edict;
+	const int  num = NUM_FOR_EDICT (player);
+	if (num < 1 || num > MAX_SCOREBOARD || player->v.health <= 0)
+		return;
+	ws_player_t *p = &ws_players[num];
+	if (!p->oh_held)
+		return;
+	if (!atoi (Cmd_Argv (1)))
+	{
+		Grapple_Release (p);
+		return;
+	}
+	if (Cmd_Argc () != 8 || p->hook_state)
+		return;
+	vec3_t origin, dir, eye, gap;
+	for (int a = 0; a < 3; ++a)
+	{
+		origin[a] = (float)atof (Cmd_Argv (2 + a));
+		dir[a] = (float)atof (Cmd_Argv (5 + a));
+		if (!isfinite (origin[a]) || !isfinite (dir[a]))
+			return;
+	}
+	if (VectorNormalize (dir) < 0.5f)
+		return;
+	VectorAdd (player->v.origin, player->v.view_ofs, eye);
+	VectorSubtract (origin, eye, gap);
+	if (DotProduct (gap, gap) > 96.0f * 96.0f)
+		VectorCopy (eye, origin); // a hand cannot be that far away
+	Grapple_Throw (player, num, p, origin, dir);
+}
+
+/*
 workshop_info
 Per player on this server: the tool out (or "none"), the progs' current weapon, the platform gun's
 clip and reserve, and the wrist's flares. The tests read it.
@@ -1048,6 +1141,7 @@ static void SV_Workshop_Info_f (void)
 		Con_Printf (
 			"workshop_info: player %d tool %s weapon %d clip %d reserve %d flares %d lava %.1f%s shells %d\n", num, at >= 0 ? ws_tools[at].name : "none",
 			(int)client->edict->v.weapon, p->clip, p->reserve, p->flares, p->lava_tank, p->lava_dry ? " dry" : "", (int)client->edict->v.ammo_shells);
+		Con_Printf ("workshop_info: player %d offhand %d hook %d\n", num, p->oh_held, p->hook_state);
 	}
 	PR_SwitchQCVM (NULL);
 }
@@ -1139,9 +1233,12 @@ void SV_Workshop_Init (void)
 	Cvar_RegisterVariable (&workshop_lava_refill);
 	Cvar_RegisterVariable (&workshop_lava_delay);
 	Cvar_RegisterVariable (&workshop_lava_restart);
+	Cvar_RegisterVariable (&workshop_offhand);
 	Cvar_RegisterVariable (&workshop_flares);
 	Cvar_RegisterVariable (&workshop_flare_regen);
 	Cmd_AddCommand_ClientCommand ("workshop_tool", SV_Workshop_Tool_f);
+	Cmd_AddCommand_ClientCommand ("workshop_offhand", SV_Workshop_Offhand_f);
+	Cmd_AddCommand_ClientCommand ("workshop_offhook", SV_Workshop_Offhook_f);
 	Cmd_AddCommand_ClientCommand ("workshop_throwflare", SV_Workshop_ThrowFlare_f);
 	Cmd_AddCommand_ClientCommand ("workshop_flare", SV_Workshop_Flare_f);
 	Cmd_AddCommand ("workshop_info", SV_Workshop_Info_f);

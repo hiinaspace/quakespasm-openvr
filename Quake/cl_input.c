@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // rights reserved.
 
 #include "quakedef.h"
+#include "terrain.h"
 #include "vr_input.h"
 #include "vrik_codec.h"
 #include "vr_weapon_menu.h"
@@ -702,7 +703,7 @@ static void CL_FinishMoveInternal (usercmd_t *cmd, qboolean isfinal)
 	if (isfinal)
 		in_attack.state &= ~2;
 
-	if (in_jump.state & 3)
+	if ((in_jump.state & 3) && !CL_Workshop_OffhandFiring ()) // the off hand's trigger fires its grapple instead
 		bits |= 2;
 	if (isfinal)
 		in_jump.state &= ~2;
