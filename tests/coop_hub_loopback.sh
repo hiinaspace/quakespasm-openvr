@@ -129,6 +129,18 @@ wait_for "$srv" "entered the game" 120 3 || fail "e: the third client did not jo
 settle "e" "A B C" ""; [ "$SH" = "$H2" ] || fail "e: the hash moved from $H2 to $SH"
 echo "ok e: late client C has hash $SH after $(cl C ops) ops (A $(cl A ops), B $(cl B ops))"
 
+# e2: the director spawns monsters in the hub-launched cave while the clients are in it, and the hashes still match
+n=0; DS=0
+while [ $n -lt 40 ]; do
+	say "director_status"; sleep 3
+	DS="$(last "$srv" 'director: live' | sed -E 's/.*spawned//' | awk '{s=0; for (i=2;i<=NF;i+=2) s+=$i; print s}')"
+	[ "${DS:-0}" -gt 0 ] && break
+	n=$((n + 1))
+done
+[ "${DS:-0}" -gt 0 ] || fail "e2: the director spawned nothing in the cave ($(last "$srv" 'director:'))"
+settle "e2" "A B C" ""; [ "$SH" = "$H2" ] || fail "e2: the hash moved from $H2 to $SH once the director spawned"
+echo "ok e2: the director spawned $DS monsters in the cave with three clients, hashes still $SH ($(last "$srv" 'director: live'))"
+
 # f: finish
 say "karst_finish"
 wait_for "$srv" "hub: back to workhub" 90 || fail "f: no return to the hub after karst_finish ($(last "$srv" 'hub:'))"

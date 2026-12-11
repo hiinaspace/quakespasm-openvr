@@ -23,6 +23,7 @@ static cvar_t director_budget = {"terrain_director_budget", "1", CVAR_NONE};		  
 static cvar_t director_tokens = {"terrain_director_tokens", "0", CVAR_NONE};		   // ranged monsters allowed to fire at once; 0 is off
 static cvar_t director_rate = {"terrain_director_rate", "3", CVAR_NONE};			   // spawns a second at most
 static cvar_t director_quiet = {"terrain_director_quiet", "20", CVAR_NONE};		   // seconds at the start of a mission with no spawns
+static qboolean walk_isolated; // the party's walking region is smaller than the spawn ring (a start platform reached by jetpack)
 static cvar_t director_near = {"terrain_director_near", "450", CVAR_NONE};		   // straight-line distance no spawn is closer than to a player
 
 enum
@@ -345,6 +346,12 @@ static void FieldsRefresh (terrain_nav_t *nav, unsigned version, qboolean force)
 		}
 		Terrain_NavFloodNear (nav, cls, seeds, n, &dir.near_f[cls], max_cost);
 	}
+	{
+		int top = 0;
+		for (int i = 0; i < dir.near_f[0].num_touched; ++i)
+			top = q_max (top, (int)dir.near_f[0].dist[dir.near_f[0].touched[i]]);
+		walk_isolated = top < (int)(director_min.value / DIR_PATH_UNIT);
+	}
 	const double ms = (Sys_DoubleTime () - began) * 1000.0;
 	dir.flood_ms += ms;
 	dir.flood_max = q_max (dir.flood_max, ms);
@@ -533,42 +540,89 @@ static int TypeClass (const dtype_t *ty)
 	return ty->maxs[0] - ty->mins[0] > 40.0f || ty->maxs[2] - ty->mins[2] > 72.0f;
 }
 
+static int anchor_why[10]; // why candidate cells were refused: field, ring, stand, side, near, start, spot, exposed, attempts, calls
+
 static qboolean FindAnchor (terrain_nav_t *nav, const dtype_t *ty, int side, float out[3], float *path_units, int *side_out)
 {
 	const int			cls = TypeClass (ty);
 	terrain_navfield_t *f = &dir.near_f[cls];
-	if (!f->num_touched || !f->dist)
+	++anchor_why[9];
+	if (walk_isolated && ty->habitat == HAB_FLY && dir.nplayers > 0)
+	{
+		// The party stands where nothing walks to: flyers come through the air at the ring's straight distance.
+		for (int attempt = 0; attempt < 40; ++attempt)
+		{
+			const dplayer_t *pl = &dir.pl[Rnd () % (uint32_t)dir.nplayers];
+			if (!pl->alive)
+				continue;
+			const float a = Frand () * 2.0f * (float)M_PI, r = director_min.value + Frand () * q_max (0.0f, q_min (director_max.value, 1500.0f) - director_min.value);
+			float		centre[3] = {pl->ent->v.origin[0] + cosf (a) * r, pl->ent->v.origin[1] + sinf (a) * r, pl->ent->v.origin[2] + (Frand () - 0.3f) * 300.0f}, spot[3];
+			if (!SpotAt (ty, centre, spot) || NearestPlayer (spot) < director_near.value || Exposed (spot, ty->mins, ty->maxs))
+				continue;
+			VectorCopy (spot, out);
+			*path_units = r;
+			*side_out = -1;
+			return true;
+		}
 		return false;
+	}
+	if (!f->num_touched || !f->dist)
+	{
+		++anchor_why[0];
+		return false;
+	}
 	const int	pobj = PartyObjective ();
 	const float lo = director_min.value / DIR_PATH_UNIT, hi = director_max.value / DIR_PATH_UNIT;
 	for (int attempt = 0; attempt < 70; ++attempt)
 	{
 		const int cell = f->touched[Rnd () % (uint32_t)f->num_touched];
 		const float cost = (float)f->dist[cell];
+		++anchor_why[8];
 		if (cost < lo || cost > hi || cost >= TERRAIN_NAV_FAR)
+		{
+			++anchor_why[1];
 			continue;
+		}
 		if (!(nav->flags[cell] & (TERRAIN_NAV_STAND << cls)))
+		{
+			++anchor_why[2];
 			continue;
+		}
 		int cell_side = -1; // 0 ahead, 1 behind, -1 neither (or unknown)
 		if (dir.obj && pobj >= 0 && dir.obj[cell] != TERRAIN_NAV_FAR)
 			cell_side = dir.obj[cell] + 8 < pobj ? 0 : dir.obj[cell] > pobj + 8 ? 1 : -1;
 		if (side >= 0 && cell_side != side)
+		{
+			++anchor_why[3];
 			continue;
+		}
 		float centre[3], spot[3];
 		Terrain_NavCellCenter (nav, cell, centre);
 		if (NearestPlayer (centre) < director_near.value)
+		{
+			++anchor_why[4];
 			continue;
+		}
 		if (dir.have_start)
 		{
 			vec3_t d;
 			VectorSubtract (centre, dir.start, d);
 			if (VectorLength (d) < 600.0f)
+			{
+				++anchor_why[5];
 				continue;
+			}
 		}
 		if (!SpotAt (ty, centre, spot))
+		{
+			++anchor_why[6];
 			continue;
+		}
 		if (NearestPlayer (spot) < director_near.value || Exposed (spot, ty->mins, ty->maxs))
+		{
+			++anchor_why[7];
 			continue;
+		}
 		VectorCopy (spot, out);
 		*path_units = cost * DIR_PATH_UNIT;
 		*side_out = cell_side;
@@ -796,7 +850,7 @@ static int ChooseType (float room, qboolean event)
 	int	  w[NUM_TYPES];
 	for (int i = 0; i < NUM_TYPES; ++i)
 	{
-		w[i] = TypeAllowed (i, event) && dtypes[i].cost * dtypes[i].gmin <= room ? dtypes[i].weight : 0;
+		w[i] = TypeAllowed (i, event) && dtypes[i].cost * dtypes[i].gmin <= room && (!walk_isolated || dtypes[i].habitat == HAB_FLY) ? dtypes[i].weight : 0;
 		if (event && dtypes[i].tier >= 1)
 			w[i] = w[i] * 2; // a swarm or a wave is not only rats
 		total += w[i];
@@ -1588,7 +1642,18 @@ static void Director_Status_f (void)
 	Con_Printf ("director: live %d of %d, spawned", dir.live, (int)director_max_live.value);
 	for (int i = 0; i < NUM_TYPES; ++i)
 		Con_Printf (" %s %d", dtypes[i].name, dir.spawned[i]);
-	Con_Printf ("\ndirector: swarms %d, waves %d, reclaims %d/%d/%d (stuck/far/other), bursts %d, return leg %d\n", dir.swarms, dir.waves, dir.reclaim_reason[0],
+	{
+		int top = 0;
+		for (int c = 0; c < 2; ++c)
+		{
+			top = 0;
+			for (int i = 0; i < dir.near_f[c].num_touched; ++i)
+				top = q_max (top, (int)dir.near_f[c].dist[dir.near_f[c].touched[i]]);
+			Con_Printf ("\ndirector: class %d field touches %d cells, farthest %d cost units (%d path units)", c, dir.near_f[c].num_touched, top, top * DIR_PATH_UNIT);
+		}
+	}
+	Con_Printf ("\ndirector: anchor search: %d calls, %d cells; refused: no field %d, ring %d, stand %d, side %d, near %d, start %d, spot %d, exposed %d\n", anchor_why[9], anchor_why[8], anchor_why[0], anchor_why[1], anchor_why[2], anchor_why[3], anchor_why[4], anchor_why[5], anchor_why[6], anchor_why[7]);
+	Con_Printf ("director: swarms %d, waves %d, reclaims %d/%d/%d (stuck/far/other), bursts %d, return leg %d\n", dir.swarms, dir.waves, dir.reclaim_reason[0],
 		dir.reclaim_reason[1], dir.reclaim_reason[2], dir.nbursts, dir.return_leg);
 	Con_Printf ("director: frame cost mean %.4f ms, worst %.3f ms over %ld ticks; field flood mean %.3f ms worst %.3f ms (%d); objective flood %.3f ms\n",
 		dir.frames ? dir.frame_sum * 1000.0 / (double)dir.frames : 0.0, dir.frame_max * 1000.0, dir.frames, dir.floods ? dir.flood_ms / dir.floods : 0.0, dir.flood_max,

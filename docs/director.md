@@ -50,6 +50,15 @@ No spawns in the first `terrain_director_quiet` seconds (20).
 Tier 0 is available at once, tier 1 after 75 s of mission and tier 2 after 150 s (halved for swarms and waves).
 The shotgun grunt (`monster_army`) is not in the table; see the roster section.
 
+## Players on a platform nothing walks to
+
+The generated start platform is often reached only by jetpack, so the walking region around the players is
+smaller than the spawn ring and no walking spawn spot exists. The director detects that (the near field's
+farthest cell is under `terrain_director_min`) and, until the players are somewhere with a walking region, spawns
+only flyers (saucers), through the air at a straight ring distance. Without this, a party that stays at the
+start was never attacked (found by the hub loopback test). `director_status` prints how many candidate cells were
+refused for each reason, and the farthest cell of each field.
+
 ## Monster handling
 
 Spawned monsters are awake with a player as enemy (the progs' `FoundTarget`). Host monsters are preloaded at
