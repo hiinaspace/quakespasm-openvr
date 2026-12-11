@@ -30,6 +30,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "steam.h"
 #include "tasks.h"
 #include "vr_input.h"
+#include "vr_weapon_calibration.h"
+#include "vr_weapon_menu.h"
 #include <setjmp.h>
 #ifdef _DEBUG
 #include "gl_heap.h"
@@ -966,6 +968,8 @@ qboolean Host_FilterTime (float time)
 	host_frametime = host_rawframetime = delta_since_last_frame;
 	host_clamped_frametime = 0;
 	oldrealtime = realtime;
+	/* Single player slows while the desktop weapon wheel is open. */
+	host_frametime *= VR_WeaponMenu_TimeScale ();
 
 	if (cls.demoplayback && cls.demospeed != 1.f && cls.demospeed > 0.f)
 		host_frametime *= cls.demospeed;
@@ -999,15 +1003,23 @@ void Host_GetConsoleCommands (void)
 {
 	const char *cmd;
 
-	if (!isDedicated)
-		return; // no stdin necessary in graphical mode
+	/* Graphical clients ignore stdin unless asked (-consoleinput): automated
+	 * tests drive a client through its console like a dedicated server. */
+	static int console_input = -1;
+	if (console_input < 0)
+		console_input = COM_CheckParm ("-consoleinput") ? 1 : 0;
+	if (!isDedicated && !console_input)
+		return;
 
 	while (1)
 	{
 		cmd = Sys_ConsoleInput ();
 		if (!cmd)
 			break;
+		// Sys_ConsoleInput strips the line ending; without it, two lines read in
+		// the same frame would run as one command ("mapname" + "quit").
 		Cbuf_AddText (cmd);
+		Cbuf_AddText ("\n");
 	}
 }
 
@@ -1165,9 +1177,16 @@ static qmodel_t *CL_ModelForIndex (int index)
 	return cl.model_precache[index];
 }
 
+/* Arcane Dimensions' CSQC (also shipped unchanged by AD-based mods such as
+ * jams) draws split status bars whose spacing assumes a 960+ unit canvas. */
+qboolean cl_csqc_ad_split_hud;
+qboolean cl_csqc_hrot_split_hud;
+
 static void CL_LoadCSProgs (void)
 {
 	PR_ClearProgs (&cl.qcvm);
+	cl_csqc_ad_split_hud = false;
+	cl_csqc_hrot_split_hud = false;
 	if (pr_checkextension.value && !cl_nocsqc.value)
 	{ // only try to use csqc if qc extensions are enabled.
 		char		 versionedname[MAX_QPATH];
@@ -1188,6 +1207,10 @@ static void CL_LoadCSProgs (void)
 			qcvm->max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
 			qcvm->edicts = (edict_t *)Mem_Alloc (qcvm->max_edicts * qcvm->edict_size);
 			qcvm->num_edicts = qcvm->reserved_edicts = 1;
+			cl_csqc_ad_split_hud = ED_FindFunction ("Hud_DrawSBar4a") && ED_FindFunction ("Hud_DrawSBar4b");
+			cl_csqc_hrot_split_hud = ED_FindFunction ("Hud_DrawModernLeft") &&
+				ED_FindFunction ("Hud_DrawModernCenter") && ED_FindFunction ("Hud_DrawModernRight") &&
+				VR_ProgsIdentityCurrent ()->family == VR_PROGS_FAMILY_HROT;
 #if defined(DEBUG) || defined(_DEBUG)
 			// set debug fiels for all max_edicts
 			for (int i = 0; i < qcvm->max_edicts; i++)
@@ -1402,6 +1425,7 @@ static void _Host_Frame (double time)
 			}
 
 			accumtime -= host_frametime;
+			host_frametime *= VR_WeaponMenu_TimeScale ();
 			if (host_timescale.value > 0)
 				host_frametime *= host_timescale.value;
 			else if (host_framerate.value)
@@ -1528,6 +1552,53 @@ static void Tests_Init ()
 #endif
 }
 
+qboolean Host_IsSteamFrame (void)
+{
+#if defined(__linux__) && defined(__aarch64__)
+	static int frame = -1;
+	if (frame < 0)
+	{
+		FILE *f = fopen ("/etc/os-release", "r");
+		char line[256];
+		frame = 0;
+		if (f)
+		{
+			while (fgets (line, sizeof (line), f))
+				if (!strncmp (line, "ID=steamos", 10) || !strncmp (line, "ID=\"steamos\"", 12))
+					frame = 1;
+			fclose (f);
+		}
+	}
+	return frame == 1;
+#else
+	return false;
+#endif
+}
+
+/* Mobile-class GPU in a headset: maximum frame rate over effects. These become
+ * the defaults (so "reset to defaults" keeps them); saved configs still win. */
+static void Host_ApplyPlatformDefaults (void)
+{
+	static const char *const frame_defaults[][2] = {
+		{"r_dynamic", "0"},	   {"r_rtshadows", "0"}, {"r_ssao", "0"},
+		{"vid_fsaa", "0"},	   {"r_particles", "1"}, {"r_waterwarp", "0"},
+	};
+	if (!Host_IsSteamFrame ())
+		return;
+	for (size_t i = 0; i < countof (frame_defaults); ++i)
+	{
+		cvar_t *var = Cvar_FindVar (frame_defaults[i][0]);
+		if (!var)
+			continue;
+		Cvar_SetQuick (var, frame_defaults[i][1]);
+		/* Make it the default too, so "reset to defaults" keeps it. */
+		if (var->default_string)
+			Mem_Free ((void *)var->default_string);
+		var->default_string = q_strdup (frame_defaults[i][1]);
+	}
+	Con_Printf ("Steam Frame detected: performance defaults applied.\n");
+}
+
 /*
 ====================
 Host_Init
@@ -1612,6 +1683,9 @@ void Host_Init (void)
 	// the folder from the selection dialog is only remembered now,
 	// with the game data proven to actually work
 	COM_WriteSelectedBaseDir ();
+
+	if (cls.state != ca_dedicated)
+		Host_ApplyPlatformDefaults ();
 
 	if (cls.state != ca_dedicated)
 	{

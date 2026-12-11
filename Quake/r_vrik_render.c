@@ -1,9 +1,11 @@
 /* Frame-owned Vulkan palette uploads for the inherited Ranger VRIK solve. */
 #include "quakedef.h"
+#include "q_ctype.h"
 #include "r_avatar.h"
 #include "custom_avatar.h"
 #include "r_vrik.h"
 #include "r_vrik_render.h"
+#include "r_player_rig.h"
 #include "vr_input.h"
 #include "mem.h"
 
@@ -20,6 +22,8 @@ extern VkAccelerationStructureKHR bmodel_tlas;
 #define R_VRIK_RENDER_FRAME_CPU_BUDGET (8u * 1024u * 1024u)
 
 cvar_t r_avatar_humanoid = {"r_avatar_humanoid", "0", CVAR_ARCHIVE};
+/* Developer test aid: show code-built body rigs on untracked players. */
+cvar_t r_player_rig_untracked = {"r_player_rig_untracked", "0", CVAR_NONE};
 
 typedef struct r_vrik_candidate_s
 {
@@ -81,6 +85,8 @@ typedef struct r_vrik_staged_avatar_s
 	qboolean humanoid;
 	qboolean humanoid_ik;
 	qboolean implicit_qbj3;
+	/* Tracked player shown with the code-built rig of its own MDL. */
+	qboolean implicit_generated;
 	qboolean valid;
 } r_vrik_staged_avatar_t;
 
@@ -93,6 +99,7 @@ typedef struct r_vrik_frame_entry_s
 	qboolean qbj3_death;
 	qboolean custom_key_empty;
 	qboolean selection_valid;
+	const char *selection_failure; /* for vrik_status */
 	r_vrik_staged_avatar_t selection;
 	r_vrik_candidate_t candidate;
 	float palette[R_VRIK_RENDER_MAX_JOINTS][12];
@@ -258,13 +265,33 @@ static qboolean R_VRIKRenderQBJ3Death (const entity_t *entity)
 		entity->frame >= 41 && entity->frame <= 102;
 }
 
+/* Stock ordinal of a generated-rig model frame; identity for other models. */
+static int R_VRIKRenderSourceFrame (const entity_t *entity, int frame)
+{
+	return R_PlayerRigCanonicalFrame (entity->model, frame);
+}
+
+/* A generated rig shows the living player; deaths keep the mod's own frames. */
+static qboolean R_VRIKRenderGeneratedLive (const entity_t *entity)
+{
+	int frame;
+	if (!entity || !entity->model || R_PlayerRigLookup (entity->model) < 0)
+		return false;
+	frame = R_VRIKRenderSourceFrame (entity, entity->frame);
+	return !(frame >= 41 && frame <= 102);
+}
+
 qboolean R_VRIKRenderOriginalModelEligible (const entity_t *entity)
 {
 	if (!entity || !entity->model || entity->model->needload ||
 		entity->model->type != mod_alias)
 		return false;
 	if (R_VRIKRenderQBJ3Game ())
-		return R_VRIKRenderQBJ3PlayerFrame (entity);
+		return R_VRIKRenderQBJ3PlayerFrame (entity) ||
+			(R_PlayerRigLookup (entity->model) >= 0 &&
+			 q_strcasecmp (entity->model->name, "progs/player_qbj.mdl"));
+	if (R_PlayerRigLookup (entity->model) >= 0)
+		return true;
 	return !strcmp (entity->model->name, "progs/player.mdl");
 }
 
@@ -589,6 +616,30 @@ static int R_VRIKRenderQBJ3CorpseOwner (const entity_t *entity)
 	return -1;
 }
 
+/* Any game: a queued body showing a player's model in that player's colours
+ * (the bodies QuakeC leaves behind on respawn) belongs to that player, so it
+ * keeps the player's avatar. QBJ3 keeps its own stricter rule. */
+static int R_VRIKRenderCorpseOwner (const entity_t *entity)
+{
+	uintptr_t address;
+	if (R_VRIKRenderQBJ3Game ())
+		return R_VRIKRenderQBJ3CorpseOwner (entity);
+	if (!cl.entities || !cl.scores || !entity || !entity->model ||
+		entity->model->type != mod_alias || cl.maxclients < 1 ||
+		cl.maxclients >= cl.num_entities || cl.num_entities <= cl.maxclients + 1 ||
+		entity->colormap == vid.colormap)
+		return -1;
+	address = (uintptr_t)entity;
+	if (address < (uintptr_t)&cl.entities[cl.maxclients + 1] ||
+		address >= (uintptr_t)&cl.entities[cl.num_entities])
+		return -1;
+	for (int slot = 0; slot < cl.maxclients && slot < MAX_SCOREBOARD; ++slot)
+		if (cl.scores[slot].name[0] && cl.entities[slot + 1].model == entity->model &&
+			entity->colormap == cl.scores[slot].translations)
+			return slot;
+	return -1;
+}
+
 static qboolean R_VRIKRenderExplicitAvatarForSlot (int owner_slot, int *id_out)
 {
 	int id;
@@ -622,6 +673,8 @@ static const custom_avatar_t *R_VRIKRenderQBJ3EquipmentDescriptor (int id)
 		custom : NULL;
 }
 
+static qboolean R_VRIKRenderNativeWithoutProps (const r_vrik_staged_avatar_t *selection);
+
 static void R_VRIKRenderStageEquipment (r_vrik_staged_avatar_t *selection)
 {
 	static const char *const roots[R_VRIK_RENDER_MAX_ATTACHMENTS] = {
@@ -632,7 +685,8 @@ static void R_VRIKRenderStageEquipment (r_vrik_staged_avatar_t *selection)
 	const custom_avatar_t *custom;
 	qmodel_t *model;
 	if (!selection || !selection->target_rig.profile ||
-		selection->target_rig.profile->equipment_policy != R_AVATAR_EQUIPMENT_ATTACH_HAND ||
+		(selection->target_rig.profile->equipment_policy != R_AVATAR_EQUIPMENT_ATTACH_HAND &&
+		 !R_VRIKRenderNativeWithoutProps (selection)) ||
 		!R_VRIKRenderQBJ3Game ())
 		return;
 	equipment.id = CustomAvatar_IdForKey ("qbj3");
@@ -670,6 +724,60 @@ static void R_VRIKRenderStageEquipment (r_vrik_staged_avatar_t *selection)
 	selection->equipment = equipment;
 }
 
+static qboolean R_VRIKRenderRigUntracked (void)
+{
+	return developer.value && r_player_rig_untracked.value;
+}
+
+/* Builds (once) and returns the code-defined rig for a live player's model. */
+/* Why R_VRIKRenderGeneratedAvatar declined, for vrik_status. */
+static const char *vrik_generated_failure = "";
+
+static int R_VRIKRenderGeneratedAvatar (const entity_t *entity)
+{
+	md5_skeleton_view_t ranger;
+	qmodel_t *source;
+	int id;
+	vrik_generated_failure = "";
+	if (!entity || !entity->model || entity->model->needload || entity->model->type != mod_alias)
+	{
+		vrik_generated_failure = "not a loaded alias model";
+		return -1;
+	}
+	/* A model with an MD5 companion (the rerelease Ranger) already animates. */
+	if (entity->model->extradata[PV_MD5])
+	{
+		vrik_generated_failure = "model has its own skeleton";
+		return -1;
+	}
+	id = R_PlayerRigLookup (entity->model);
+	if (id < 0 && !R_PlayerRigSeen (entity->model))
+	{
+		source = R_VRIKRenderBuiltinModel (PLAYER_AVATAR_RANGER);
+		if (!source || !Mod_GetMD5Skeleton (source, &ranger) || !(ranger.from_rerelease || ranger.classic_donor))
+		{
+			vrik_generated_failure = !source ? "Ranger body not loaded" : "Ranger skeleton not from the rerelease";
+			return -1;
+		}
+		/* Building reads the model file and publishes state that the raster
+		 * and BLAS eligibility checks read; join the render task first. It
+		 * runs once per model: the result, built or not, is remembered. */
+		GL_SynchronizeEndRenderingTask ();
+		id = R_PlayerRigEnsure (entity->model, &ranger);
+	}
+	if (id < 0)
+		vrik_generated_failure = R_PlayerRigSeen (entity->model) ? "rig build failed or no rig for this mesh" : "no rig";
+	else if (id < PLAYER_AVATAR_COUNT || id >= R_VRIK_RENDER_MAX_AVATARS)
+		vrik_generated_failure = "rig id out of range";
+	else if (!CustomAvatar_Get (id) || CustomAvatar_HasFailed (id))
+		vrik_generated_failure = "rig avatar missing or failed";
+	else if (!R_VRIKRenderGeneratedLive (entity))
+		vrik_generated_failure = "death or pain frame";
+	else
+		return id;
+	return -1;
+}
+
 static qboolean R_VRIKRenderStageSelection (r_vrik_frame_entry_t *entry, int id)
 {
 	r_vrik_staged_avatar_t selection = {0};
@@ -679,51 +787,61 @@ static qboolean R_VRIKRenderStageSelection (r_vrik_frame_entry_t *entry, int id)
 	const custom_avatar_t *custom = NULL;
 	vrik_pose_t pose;
 	int selected_id = id;
-	qboolean qbj3_game, implicit_qbj3 = false;
+	qboolean qbj3_game, implicit_qbj3 = false, implicit_generated = false;
+	int generated = -1;
 
 	if (!entry)
-		return false;
+		{ if (entry) entry->selection_failure = "no entry"; return false; }
 	entity = entry->entity;
 	if (!entity)
-		return false;
+		{ if (entry) entry->selection_failure = "no entity"; return false; }
 	qbj3_game = R_VRIKRenderQBJ3Game ();
-	if (!R_VRIKRenderOriginalModelEligible (entity))
-		return false;
-	if (qbj3_game && id == PLAYER_AVATAR_RANGER)
+	if (id == PLAYER_AVATAR_RANGER)
 	{
-		/* The receiver leaves unresolved custom descriptors at Ranger. Keep
-		 * QBJ3's native art for those descriptors instead of inferring a pack. */
-		if (!R_VRIKRenderQBJ3LivePlayer (entity) ||
-			cl.avatar_custom_keys[entry->owner_slot][0] || !VR_InputVRIKAllowed () ||
-			!R_VRIKSampleEntityPose (entity, &pose))
-			return false;
-		selected_id = CustomAvatar_IdForKey ("qbj3");
-		if (selected_id < PLAYER_AVATAR_COUNT || selected_id >= R_VRIK_RENDER_MAX_AVATARS)
-			return false;
-		custom = CustomAvatar_Get (selected_id);
-		if (!custom || CustomAvatar_HasFailed (selected_id) ||
-			custom->profile.equipment_policy != R_AVATAR_EQUIPMENT_RANGER)
-			return false;
-		implicit_qbj3 = true;
+		/* The receiver leaves unresolved custom descriptors (a peer's avatar
+		 * package this client lacks) at Ranger. Use the generated rig for the
+		 * mod's own player model too, as id1 falls back to the Ranger body,
+		 * so the peer still has a tracked body instead of a plain model. */
+		if (entry->corpse || !VR_InputVRIKAllowed () ||
+			(!R_VRIKSampleEntityPose (entity, &pose) && !R_VRIKRenderRigUntracked ()))
+			{ if (entry) entry->selection_failure = "corpse, VRIK disabled or no tracked pose"; return false; }
+		/* An installed QBJ3 package keeps precedence over the built rig. */
+		if (qbj3_game && R_VRIKRenderOriginalModelEligible (entity) &&
+			R_VRIKRenderQBJ3LivePlayer (entity) &&
+			(selected_id = CustomAvatar_IdForKey ("qbj3")) >= PLAYER_AVATAR_COUNT &&
+			selected_id < R_VRIK_RENDER_MAX_AVATARS && (custom = CustomAvatar_Get (selected_id)) &&
+			!CustomAvatar_HasFailed (selected_id) &&
+			custom->profile.equipment_policy == R_AVATAR_EQUIPMENT_RANGER)
+			implicit_qbj3 = true;
+		else if ((generated = R_VRIKRenderGeneratedAvatar (entity)) >= 0)
+		{
+			selected_id = generated;
+			implicit_generated = true;
+		}
+		else
+			{ if (entry) entry->selection_failure = vrik_generated_failure[0] ? vrik_generated_failure : "no generated rig for this model"; return false; }
+		if (!R_VRIKRenderOriginalModelEligible (entity))
+			{ if (entry) entry->selection_failure = "model not eligible (after rig)"; return false; }
 	}
-	else if (id == PLAYER_AVATAR_RANGER)
-		return false;
+	else if (!R_VRIKRenderOriginalModelEligible (entity))
+		{ if (entry) entry->selection_failure = "model not eligible"; return false; }
 	if (selected_id < 0 || selected_id >= R_VRIK_RENDER_MAX_AVATARS)
-		return false;
+		{ if (entry) entry->selection_failure = "avatar id out of range"; return false; }
 	profile = R_VRIKRenderProfileForId (selected_id);
 	if (!profile)
-		return false;
+		{ if (entry) entry->selection_failure = "no avatar profile"; return false; }
 
 	source = R_VRIKRenderBuiltinModel (PLAYER_AVATAR_RANGER);
 	target = source ? (selected_id < PLAYER_AVATAR_COUNT ? R_VRIKRenderBuiltinModel (selected_id) :
 		R_VRIKRenderCustomModel (selected_id)) : NULL;
 	selection.id = selected_id;
 	selection.implicit_qbj3 = implicit_qbj3;
+	selection.implicit_generated = implicit_generated;
 	if (!source || !target || !Mod_GetMD5Skeleton (source, &selection.source_skeleton) ||
-		!selection.source_skeleton.from_rerelease ||
+		!(selection.source_skeleton.from_rerelease || selection.source_skeleton.classic_donor) ||
 		!Mod_GetMD5Skeleton (target, &selection.target_skeleton) ||
 		!R_VRIKRenderResolveRigs (&selection, source, target, profile))
-		return false;
+		{ if (entry) entry->selection_failure = "Ranger skeleton or target rig unavailable"; return false; }
 	selection.base_profile = profile;
 	if (r_avatar_humanoid.value != 0.0f && CustomAvatar_Get (selected_id))
 		R_VRIKRenderStageHumanoidPresentation (&selection);
@@ -732,17 +850,17 @@ static qboolean R_VRIKRenderStageSelection (r_vrik_frame_entry_t *entry, int id)
 		!R_VRIKRenderStageFloor (&selection, source, target))
 	{
 		if (!selection.humanoid)
-			return false;
+			{ if (entry) entry->selection_failure = "presentation or floor staging failed"; return false; }
 		/* Missing optional reference influences leave the original custom
 		 * package available through its generic retargeting policy. */
 		selection.humanoid = false;
 		selection.humanoid_ik = false;
 		if (!R_VRIKRenderStageGenericPresentation (&selection) ||
 			!R_VRIKRenderStageFloor (&selection, source, target))
-			return false;
+			{ if (entry) entry->selection_failure = "presentation or floor staging failed (generic)"; return false; }
 	}
 	if (!isfinite (selection.target_to_canonical[11]))
-		return false;
+		{ if (entry) entry->selection_failure = "non-finite canonical transform"; return false; }
 	selection.source_geometry = (const aliashdr_t *)source->extradata[PV_MD5];
 	selection.target_geometry = (const aliashdr_t *)target->extradata[PV_MD5];
 	if (!selection.source_geometry || !selection.target_geometry ||
@@ -751,13 +869,13 @@ static qboolean R_VRIKRenderStageSelection (r_vrik_frame_entry_t *entry, int id)
 		selection.target_geometry->numjoints != (int)selection.target_skeleton.joint_count ||
 		(selection.source_geometry->poseverttype != PV_MD5 && selection.source_geometry->poseverttype != PV_MD5_8) ||
 		(selection.target_geometry->poseverttype != PV_MD5 && selection.target_geometry->poseverttype != PV_MD5_8))
-		return false;
+		{ if (entry) entry->selection_failure = "MD5 geometry mismatch"; return false; }
 	int surface_count = 0;
 	for (const aliashdr_t *surface = selection.target_geometry; surface; surface = surface->nextsurface)
 		if (++surface_count > MAX_SURFACES ||
 			(surface->poseverttype != PV_MD5 && surface->poseverttype != PV_MD5_8) ||
 			surface->numjoints != (int)selection.target_skeleton.joint_count)
-			return false;
+			{ if (entry) entry->selection_failure = "target surfaces not MD5"; return false; }
 	selection.entity = entity;
 	selection.original_model = entity->model;
 	selection.source_model = source;
@@ -775,25 +893,48 @@ static qboolean R_VRIKRenderStageSelection (r_vrik_frame_entry_t *entry, int id)
 	return true;
 }
 
+/* vrik_status per-player counters since the last vrik_status: frames staged,
+ * frames with a tracked pose, frames drawn with VRIK (and holding a weapon),
+ * corpse frames drawn as that player's avatar; plus the last body,
+ * failure reason and tracked head/hand positions. */
+typedef struct
+{
+	unsigned staged, tracked, drawn, armed, corpses;
+	const char *body, *failure;
+	qboolean have_pose;
+	vrik_pose_t pose;
+} r_vrik_slot_stats_t;
+static r_vrik_slot_stats_t vrik_slot_stats[MAX_SCOREBOARD];
+
+/* vrik_status counters: staging passes, early exits (and why), last count. */
+static unsigned vrik_stage_calls, vrik_stage_early;
+static const char *vrik_stage_early_reason = "none";
+static size_t vrik_stage_last_count;
+
 void R_VRIKRenderStageAvatars (void)
 {
 	size_t player_count, corpse_count = 0, required, count = 0;
 	int maxclients;
 
+	++vrik_stage_calls;
 	R_VRIKRenderInvalidatePublication ();
 	if (strcmp (admission_gamedir, com_gamedir))
 		R_VRIKRenderResetModelCaches ();
 	if (!cl.entities || !cl.worldmodel || con_forcedup || cl.num_entities <= 1)
+	{
+		++vrik_stage_early;
+		vrik_stage_early_reason = !cl.entities ? "no entities" : !cl.worldmodel ? "no world" :
+			con_forcedup ? "console forced up" : "no entities yet";
 		return;
+	}
 	maxclients = q_min (MAX_SCOREBOARD,
 		q_min (q_max (0, cl.maxclients), cl.num_entities - 1));
 	player_count = (size_t)maxclients;
-	if (R_VRIKRenderQBJ3Game () && cl.maxclients > 0 &&
-		cl.maxclients < cl.num_entities)
+	if (cl.maxclients > 0 && cl.maxclients < cl.num_entities)
 	{
 		for (int entitynum = cl.maxclients + 1; entitynum < cl.num_entities; ++entitynum)
 		{
-			const int owner_slot = R_VRIKRenderQBJ3CorpseOwner (&cl.entities[entitynum]);
+			const int owner_slot = R_VRIKRenderCorpseOwner (&cl.entities[entitynum]);
 			int id;
 			if (owner_slot >= 0 && R_VRIKRenderExplicitAvatarForSlot (owner_slot, &id))
 				++corpse_count;
@@ -820,14 +961,30 @@ void R_VRIKRenderStageAvatars (void)
 		entry->qbj3_death = R_VRIKRenderQBJ3Game () &&
 			R_VRIKRenderQBJ3Death (entry->entity);
 		R_VRIKRenderStageSelection (entry, entry->selected_id);
+		{
+			r_vrik_slot_stats_t *stats = &vrik_slot_stats[entry->owner_slot];
+			vrik_pose_t pose;
+			++stats->staged;
+			if (R_VRIKSampleEntityPose (entry->entity, &pose))
+			{
+				++stats->tracked;
+				stats->pose = pose;
+				stats->have_pose = true;
+			}
+			stats->failure = entry->selection_valid ? NULL : entry->selection_failure;
+			stats->body = entry->selection_valid ?
+				(entry->selection.implicit_generated ? "generated rig" :
+				 entry->selection.implicit_qbj3 ? "qbj3 body" :
+				 entry->selection.humanoid ? "humanoid avatar" : "avatar") :
+				(entry->entity->model && entry->entity->model->extradata[PV_MD5] ? "model's own skeleton" : "original model");
+		}
 	}
-	if (R_VRIKRenderQBJ3Game () && cl.maxclients > 0 &&
-		cl.maxclients < cl.num_entities)
+	if (cl.maxclients > 0 && cl.maxclients < cl.num_entities)
 	{
 		for (int entitynum = cl.maxclients + 1;
 			entitynum < cl.num_entities && count < frame_entries.capacity; ++entitynum)
 		{
-			const int owner_slot = R_VRIKRenderQBJ3CorpseOwner (&cl.entities[entitynum]);
+			const int owner_slot = R_VRIKRenderCorpseOwner (&cl.entities[entitynum]);
 			int id;
 			if (owner_slot < 0 || !R_VRIKRenderExplicitAvatarForSlot (owner_slot, &id))
 				continue;
@@ -837,11 +994,12 @@ void R_VRIKRenderStageAvatars (void)
 			entry->owner_slot = owner_slot;
 			entry->selected_id = id;
 			entry->corpse = true;
-			entry->qbj3_death = true;
+			entry->qbj3_death = R_VRIKRenderQBJ3Game ();
 			R_VRIKRenderStageSelection (entry, id);
 		}
 	}
 	frame_entries.count = count;
+	vrik_stage_last_count = count;
 }
 
 static void R_VRIKRenderReleaseDescriptorSet (uint32_t frame_slot)
@@ -1262,6 +1420,33 @@ static qboolean R_VRIKRenderAttachRangerProp (
 	return true;
 }
 
+/* A custom package (not a generated rig) declared "equipment native" but with
+ * no weapon of its own: no joint is named for a held prop. Converted avatars
+ * (VRM and similar) carry many extra joints (fingers, hair, accessories), so
+ * the joint count alone does not tell. Such a package gets the player's hand
+ * weapon like any other avatar. */
+static qboolean R_VRIKRenderNativeWithoutProps (const r_vrik_staged_avatar_t *selection)
+{
+	static const char *const prop_words[] = {"gun", "weapon", "axe", "sword", "rifle", "pistol", "blade"};
+	const custom_avatar_t *custom;
+	if (!selection || selection->implicit_generated || selection->implicit_qbj3)
+		return false;
+	custom = CustomAvatar_Get (selection->id);
+	if (!custom || custom->key[0] == '@' || !selection->target_skeleton.joints)
+		return false;
+	for (size_t joint = 0; joint < selection->target_skeleton.joint_count; ++joint)
+	{
+		char name[MD5_SKELETON_NAME_LENGTH];
+		q_strlcpy (name, selection->target_skeleton.joints[joint].name, sizeof (name));
+		for (char *c = name; *c; ++c)
+			*c = q_tolower (*c);
+		for (size_t word = 0; word < countof (prop_words); ++word)
+			if (strstr (name, prop_words[word]))
+				return false;
+	}
+	return true;
+}
+
 static qboolean R_VRIKRenderAttachEquipment (
 	const r_vrik_staged_avatar_t *selection,
 	const r_avatar_rig_t *source_rig, const r_avatar_rig_t *target_rig,
@@ -1270,18 +1455,19 @@ static qboolean R_VRIKRenderAttachEquipment (
 	r_vrik_candidate_t *candidate)
 {
 	R_VRIKRenderClearAttachments (candidate);
-	/* Native custom packages keep their skinned props. The default Ranger
-	 * policy attaches this prop; package authors must omit embedded gear,
-	 * since the custom manifest has no native-equipment joint names to filter. */
-	if (target_rig->profile->equipment_policy != R_AVATAR_EQUIPMENT_ATTACH_HAND)
+	/* "equipment native" packages carry their own skinned weapon props, and
+	 * generated rigs keep the weapon modelled into the player mesh: attach
+	 * nothing. A downloaded package marked native whose skeleton has nothing
+	 * but the body joints has no weapon to show, so it gets the hand weapon
+	 * like any other avatar. */
+	if (target_rig->profile->equipment_policy != R_AVATAR_EQUIPMENT_ATTACH_HAND &&
+		!R_VRIKRenderNativeWithoutProps (selection))
 		return true;
-	if (R_VRIKRenderQBJ3Game ())
-	{
-		/* Pair construction publishes only after both optional props succeed. */
+	if (R_VRIKRenderQBJ3Game () &&
 		R_VRIKRenderAttachQBJ3Pair (selection, target_rig, pose,
-			tracked, target_palette, candidate);
+			tracked, target_palette, candidate))
 		return true;
-	}
+	/* Without the QBJ3 pair (or outside QBJ3): the default hand weapon. */
 	return R_VRIKRenderAttachRangerProp (selection, source_rig, target_rig,
 		pose, tracked, muzzle_valid, source_palette, target_palette, candidate);
 }
@@ -1505,6 +1691,7 @@ static qboolean R_VRIKRenderAlternateCandidate (const entity_t *entity,
 	float source_palette[R_VRIK_RENDER_MAX_JOINTS][12];
 	r_vrik_palette_result_t result;
 	qboolean tracked, qbj3_death;
+	int source_frame;
 
 	memset (&candidate->muzzle, 0, sizeof (candidate->muzzle));
 	candidate->tracked_root_yaw = 0.0f;
@@ -1528,7 +1715,7 @@ static qboolean R_VRIKRenderAlternateCandidate (const entity_t *entity,
 		selection->target_model->extradata[PV_MD5] != (const byte *)selection->target_geometry ||
 		selection->source_model->md5_skeleton != selection->source_skeleton_data ||
 		selection->target_model->md5_skeleton != selection->target_skeleton_data ||
-		!source_skeleton->from_rerelease ||
+		!(source_skeleton->from_rerelease || source_skeleton->classic_donor) ||
 		source_skeleton->joint_count != (size_t)selection->source_geometry->numjoints ||
 		target_skeleton->joint_count != (size_t)selection->target_geometry->numjoints ||
 		target_skeleton->joint_count > R_VRIK_RENDER_MAX_JOINTS ||
@@ -1541,17 +1728,27 @@ static qboolean R_VRIKRenderAlternateCandidate (const entity_t *entity,
 		return false;
 	qbj3_death = R_VRIKRenderQBJ3Game () && R_VRIKRenderQBJ3Death (entity);
 
-	canonical_entity = *entity;
-	canonical_entity.model = selection->source_model;
-	canonical_entity.frame = R_VRIKRenderCanonicalFrame (entity, selection->source_geometry);
-	if (entity->frame < 0 || entity->frame >= selection->source_geometry->numframes ||
-		canonical_entity.lerp.prev_frame < 0 || canonical_entity.lerp.prev_frame >= selection->source_geometry->numframes)
+	if (selection->implicit_generated && !R_VRIKRenderGeneratedLive (entity))
+		return false;
 	{
-		canonical_entity.lerp.prev_frame = canonical_entity.frame;
-		canonical_entity.lerp.frame_change_time = 0;
+		/* Generated rigs of reordered stock layouts read the stock ordinal. */
+		const int frame = R_VRIKRenderSourceFrame (entity, entity->frame);
+		const int prev_frame = R_VRIKRenderSourceFrame (entity, entity->lerp.prev_frame);
+		canonical_entity = *entity;
+		canonical_entity.model = selection->source_model;
+		canonical_entity.frame = frame;
+		canonical_entity.lerp.prev_frame = prev_frame;
+		source_frame = frame;
+		canonical_entity.frame = R_VRIKRenderCanonicalFrame (&canonical_entity, selection->source_geometry);
+		if (frame < 0 || frame >= selection->source_geometry->numframes ||
+			prev_frame < 0 || prev_frame >= selection->source_geometry->numframes)
+		{
+			canonical_entity.lerp.prev_frame = canonical_entity.frame;
+			canonical_entity.lerp.frame_change_time = 0;
+		}
 	}
 	R_SetupAliasFrame (&canonical_entity, (aliashdr_t *)selection->source_geometry, &candidate->lerpdata);
-	if ((entity->frame < 0 || entity->frame >= selection->source_geometry->numframes) &&
+	if ((source_frame < 0 || source_frame >= selection->source_geometry->numframes) &&
 		selection->source_geometry->numframes > 16 && isfinite (cl.time) && cl.time >= 0.0)
 	{
 		/* An out-of-range mod frame uses the stock Ranger run/stand cycle.
@@ -1581,7 +1778,8 @@ static qboolean R_VRIKRenderAlternateCandidate (const entity_t *entity,
 	ranger.joint_count = 0;
 	tracked = !qbj3_death && VR_InputVRIKAllowed () &&
 		R_VRIKSampleEntityPose (entity, &pose);
-	if (selection->implicit_qbj3 && !tracked)
+	if ((selection->implicit_qbj3 ||
+		 (selection->implicit_generated && !R_VRIKRenderRigUntracked ())) && !tracked)
 		return false;
 	if (tracked)
 	{
@@ -1670,10 +1868,13 @@ static qboolean R_VRIKRenderAlternateCandidate (const entity_t *entity,
 				MD5_VRIK_UPPERARM_L, endpoint, pole);
 		}
 	}
+	/* A weapon that cannot be attached (no Ranger props with the classic
+	 * skeleton, prop geometry not built yet) leaves the body empty-handed
+	 * instead of dropping the whole tracked body. */
 	if (!R_VRIKRenderAttachEquipment(selection, source_rig, target_rig,
 		&pose, tracked, tracked && ranger.muzzle_valid, (const float (*)[12])source_palette,
 		(const float (*)[12])palette, candidate) && !qbj3_death)
-		return false;
+		R_VRIKRenderClearAttachments (candidate);
 	if (qbj3_death)
 	{
 		candidate->tracked_root_yaw = 0.0f;
@@ -1740,13 +1941,13 @@ static qboolean R_VRIKRenderEntryCurrent (r_vrik_frame_entry_t *entry)
 	if (entry->corpse)
 	{
 		uintptr_t address;
-		if (!qbj3_game || cl.maxclients < 1 || cl.maxclients >= cl.num_entities ||
+		if (cl.maxclients < 1 || cl.maxclients >= cl.num_entities ||
 			cl.num_entities <= cl.maxclients + 1)
 			return false;
 		address = (uintptr_t)entity;
 		if (address < (uintptr_t)&cl.entities[cl.maxclients + 1] ||
 			address >= (uintptr_t)&cl.entities[cl.num_entities] ||
-			R_VRIKRenderQBJ3CorpseOwner (entity) != slot ||
+			R_VRIKRenderCorpseOwner (entity) != slot ||
 			!R_VRIKRenderExplicitAvatarForSlot (slot, &current_id) ||
 			current_id != entry->selected_id)
 			return false;
@@ -1770,10 +1971,16 @@ static qboolean R_VRIKRenderEntryCurrent (r_vrik_frame_entry_t *entry)
 	{
 		if (entry->selection.entity != entity)
 			return false;
-		if (entry->selection.implicit_qbj3)
+		if (entry->selection.implicit_generated)
+		{
+			if (entry->corpse || current_id != PLAYER_AVATAR_RANGER ||
+				R_PlayerRigLookup (entity->model) != entry->selection.id ||
+				!R_VRIKRenderGeneratedLive (entity))
+				return false;
+		}
+		else if (entry->selection.implicit_qbj3)
 		{
 			if (entry->corpse || !qbj3_game || current_id != PLAYER_AVATAR_RANGER ||
-				cl.avatar_custom_keys[slot][0] ||
 				CustomAvatar_IdForKey ("qbj3") != entry->selection.id ||
 				!R_VRIKRenderQBJ3LivePlayer (entity))
 				return false;
@@ -1817,7 +2024,9 @@ void R_VRIKRenderPrepareFrame (uint32_t frame_slot)
 		const qboolean alternate = entry->selection_valid &&
 			R_VRIKRenderAlternateCandidate (entry->entity, &entry->selection,
 				&candidate, entry->palette);
-		if (!alternate && (entry->corpse || entry->qbj3_death))
+		/* QBJ3 death bodies only use the alternate path; other corpses play
+		 * the donor's death animation on the owner's avatar (untracked). */
+		if (!alternate && entry->qbj3_death)
 			continue;
 		if (!alternate && !R_VRIKRenderCandidate (entry->entity, &candidate,
 			entry->palette))
@@ -1899,6 +2108,14 @@ void R_VRIKRenderPrepareFrame (uint32_t frame_slot)
 		r_vrik_candidate_t *candidate = &entry->candidate;
 		float (*palette)[12] = (float (*)[12])(storage + joint_cursor * sizeof (float[12]));
 		memcpy (palette, entry->palette, candidate->joint_count * sizeof (float[12]));
+		if (!entry->corpse && entry->owner_slot >= 0 && entry->owner_slot < MAX_SCOREBOARD)
+		{
+			++vrik_slot_stats[entry->owner_slot].drawn;
+			if (candidate->attachment_count > 0)
+				++vrik_slot_stats[entry->owner_slot].armed;
+		}
+		else if (entry->corpse && entry->owner_slot >= 0 && entry->owner_slot < MAX_SCOREBOARD)
+			++vrik_slot_stats[entry->owner_slot].corpses;
 		r_vrik_prepared_palette_t *record = &entry->prepared[frame_slot];
 		memset (record, 0, sizeof (*record));
 		record->entity = candidate->entity;
@@ -1948,6 +2165,62 @@ void R_VRIKRenderPrepareFrame (uint32_t frame_slot)
 	descriptor_write.pBufferInfo = &buffer_info;
 	vkUpdateDescriptorSets (vulkan_globals.device, 1, &descriptor_write, 0, NULL);
 	active_frame_valid = true;
+}
+
+/* vrik_status: how each other player's body is shown, for headset debugging
+ * and automated tests. "drawn VRIK" means the last rendered frame posed the
+ * body from that player's tracked head/hands; "default" means the plain model
+ * animation. */
+void R_VRIKStatus_f (void)
+{
+	static const char *const names[VRIK_TRACKER_COUNT] = {"head", "left", "right"};
+	const int maxclients = q_min (MAX_SCOREBOARD, q_min (cl.maxclients, cl.num_entities - 1));
+	int shown = 0;
+
+	if (cls.state != ca_connected || !cl.entities || !cl.scores)
+	{
+		Con_Printf ("vrik_status: not in a game\n");
+		return;
+	}
+	Con_Printf ("vrik_status: local sender %s; protocol %d; staged %d (last pass %d; %u passes, %u early: %s), prepared %d\n",
+		VR_InputVRIKSenderStatus (), cl.vrik_protocol_offered ? cl.vrik_protocol_version : 0,
+		(int)frame_entries.count, (int)vrik_stage_last_count, vrik_stage_calls, vrik_stage_early,
+		vrik_stage_early_reason,
+		active_frame_slot < DOUBLE_BUFFERED ? (int)frame_entries.prepared_count[active_frame_slot] : -1);
+	{
+		/* Only what staging already loaded; this command never loads models. */
+		const qmodel_t *donor = builtin_attempted[PLAYER_AVATAR_RANGER] ? builtin_models[PLAYER_AVATAR_RANGER] : NULL;
+		md5_skeleton_view_t skeleton;
+		Con_Printf ("vrik_status: donor %s\n", !builtin_attempted[PLAYER_AVATAR_RANGER] ? "not loaded yet" :
+			!donor || !Mod_GetMD5Skeleton (donor, &skeleton) ? "unavailable" :
+			skeleton.from_rerelease ? "rerelease Ranger" : skeleton.classic_donor ? "classic player model" : "other");
+	}
+	for (int slot = 0; slot < maxclients; ++slot)
+	{
+		r_vrik_slot_stats_t *stats = &vrik_slot_stats[slot];
+		const entity_t *entity = &cl.entities[slot + 1];
+
+		if (slot + 1 == cl.viewentity || !cl.scores[slot].name[0])
+		{
+			memset (stats, 0, sizeof (*stats));
+			continue;
+		}
+		Con_Printf ("vrik_status: %d \"%s\" model %s; frames %u, tracked %u, drawn VRIK %u, with weapon %u, corpses %u; body %s",
+			slot + 1, cl.scores[slot].name, entity->model ? entity->model->name : "none",
+			stats->staged, stats->tracked, stats->drawn, stats->armed, stats->corpses, stats->body ? stats->body : "none");
+		if (stats->failure)
+			Con_Printf (" (%s)", stats->failure);
+		if (stats->have_pose)
+			for (int t = 0; t < VRIK_TRACKER_COUNT; ++t)
+				if (stats->pose.flags & (VRIK_FLAG_HEAD_TRACKED << t))
+					Con_Printf ("; %s (%.1f %.1f %.1f)", names[t], stats->pose.position[t][0],
+						stats->pose.position[t][1], stats->pose.position[t][2]);
+		Con_Printf ("\n");
+		memset (stats, 0, sizeof (*stats));
+		++shown;
+	}
+	if (!shown)
+		Con_Printf ("vrik_status: no other players\n");
 }
 
 const r_vrik_prepared_palette_t *R_VRIKRenderLookup (const entity_t *entity)

@@ -515,10 +515,16 @@ static qboolean SV_CoopRespawnInvokeQC (edict_t *ent,
 	coop_respawn_postthink_state_t *state, dfunction_t *func, int argc,
 	const float *parms, edict_t *qc_self, edict_t *qc_other, int *raw_return);
 
+/* Respawn countdown state (see SV_RespawnNoticeFrame), reset with the slot. */
+static double respawn_notice_dead_since[MAX_SCOREBOARD];
+static int respawn_notice_shown[MAX_SCOREBOARD];
+
 void SV_CoopRespawnInventoryResetClientSlot (int slot)
 {
 	if (slot < 0 || slot >= MAX_SCOREBOARD)
 		return;
+	respawn_notice_dead_since[slot] = 0.0;
+	respawn_notice_shown[slot] = 0;
 	memset (&coop_respawn_last_inventory[slot], 0,
 		sizeof (coop_respawn_last_inventory[slot]));
 	coop_respawn_last_inventory_valid[slot] = false;
@@ -686,6 +692,68 @@ static qboolean SV_CoopRespawnModOwnsLifecycle (edict_t *ent)
 		 !SV_CoopRespawnVoidLayerMatches (ent, "_prev")))
 		return false;
 	return (customflags & QBJ3_CFL_PLUNGE) != 0;
+}
+
+/* Universal respawn countdown. Every mod's death code uses the standard
+ * health/deadflag fields, so the server can tell any dead multiplayer client
+ * how long the engine's co-op respawn hold still runs, then that respawning
+ * is up to them. Sent as centerprints, which every client (and CSQC) shows. */
+
+static void SV_RespawnNoticeSend (client_t *client, const char *text)
+{
+	MSG_WriteChar (&client->message, svc_centerprint);
+	MSG_WriteString (&client->message, text);
+}
+
+static void SV_RespawnNoticeFrame (client_t *client, edict_t *ent, int num)
+{
+	const int index = num - 1;
+	qboolean dead;
+	double now, elapsed, remaining = 0.0;
+	int shown;
+
+	if (index < 0 || index >= MAX_SCOREBOARD)
+		return;
+	dead = svs.maxclients > 1 && sv_respawn_countdown.value != 0.0f && client->spawned &&
+		qcvm && isfinite (qcvm->time) && !ent->free &&
+		(ent->v.health <= 0 || ent->v.deadflag >= DEAD_DYING);
+	if (!dead)
+	{
+		if (respawn_notice_shown[index] != 0 && client->active)
+			SV_RespawnNoticeSend (client, "");
+		respawn_notice_dead_since[index] = 0.0;
+		respawn_notice_shown[index] = 0;
+		return;
+	}
+	now = qcvm->time;
+	if (!(respawn_notice_dead_since[index] > 0.0) || respawn_notice_dead_since[index] > now)
+		respawn_notice_dead_since[index] = now;
+	elapsed = now - respawn_notice_dead_since[index];
+
+	/* The engine's co-op hold suppresses respawn input for this long. */
+	if (SV_CoopRespawnDelayApplies () && !SV_CoopRespawnModOwnsLifecycle (ent))
+	{
+		double since = coop_respawn_dead_since[index];
+		if (!(since > 0.0) || !isfinite (since) || since > now)
+			since = respawn_notice_dead_since[index];
+		remaining = sv_coop_respawn_delay.value - (now - since);
+	}
+	if (remaining > 0.0)
+	{
+		shown = (int)ceil (remaining);
+		if (shown != respawn_notice_shown[index])
+			SV_RespawnNoticeSend (client, va ("Respawn in %d", shown));
+		respawn_notice_shown[index] = shown;
+		return;
+	}
+	/* Mods respawn on a button once their death animation has finished
+	 * (deadflag DEAD_DEAD or later). Repeat while the message would fade. */
+	if (ent->v.deadflag < DEAD_DEAD && elapsed < 3.0)
+		return;
+	shown = -1 - (int)(elapsed / 2.0);
+	if (shown != respawn_notice_shown[index])
+		SV_RespawnNoticeSend (client, "Press jump or fire to respawn");
+	respawn_notice_shown[index] = shown;
 }
 
 static edict_t *SV_CoopRespawnQBJ3TeleportGoal (edict_t *ent)
@@ -1225,6 +1293,39 @@ void SV_CoopRespawnRefreshClientInventory (edict_t *ent)
 	num = NUM_FOR_EDICT (ent);
 	if (num < 1 || num > svs.maxclients)
 		return;
+	SV_CoopRespawnRememberAliveInventory (ent, num);
+}
+
+/* The console "kill" runs QuakeC ClientKill outside the frame bracket that
+ * restores inventory after a death, and co-op mods respawn the player from the
+ * level-start parms right there.  Give suicide the same inventory rules as any
+ * other co-op death so it does not silently discard the level's weapons. */
+void SV_CoopRespawnRunClientKill (edict_t *ent)
+{
+	coop_respawn_inventory_t inventory;
+	qboolean keep;
+	int num;
+
+	if (!ent || ent->free)
+		return;
+	num = NUM_FOR_EDICT (ent);
+	keep = coop.value && !deathmatch.value && num >= 1 && num <= svs.maxclients &&
+		SV_CoopFeatureEnabled (&sv_coop_respawn_keep_weapons_ammo, true) &&
+		SV_CoopRespawnIsAliveClient (ent);
+	if (keep)
+		SV_CoopRespawnSaveInventory (ent, &inventory);
+	pr_global_struct->time = qcvm->time;
+	pr_global_struct->self = EDICT_TO_PROG (ent);
+	PR_ExecuteProgram (pr_global_struct->ClientKill);
+	/* A mod that leaves the player dead respawns through the normal path. */
+	if (!coop.value || deathmatch.value || ent->free || num < 1 ||
+		num > svs.maxclients || svs.clients[num - 1].edict != ent ||
+		!svs.clients[num - 1].active || !SV_CoopRespawnIsAliveClient (ent))
+		return;
+	if (keep)
+		SV_CoopRespawnRestoreInventory (ent, &inventory);
+	/* As after any co-op respawn, independent of weapon/ammo retention. */
+	SV_CoopSharedApplyTeamWeapons (ent);
 	SV_CoopRespawnRememberAliveInventory (ent, num);
 }
 
@@ -1963,6 +2064,20 @@ static void SV_Impact (edict_t *e1, edict_t *e2)
 
 	pr_global_struct->self = old_self;
 	pr_global_struct->other = old_other;
+}
+
+/* Predictive player movement clips the player's velocity against what it hit
+ * before impacts run. Run the touch with the velocity the player had at the
+ * moment of contact, as SV_FlyMove does (pushable crates copy it), then keep
+ * the clipped result unless the touch changed the velocity itself. */
+static void SV_ImpactWithTouchVelocity (edict_t *player, edict_t *other, const vec3_t touch_velocity)
+{
+	vec3_t final_velocity;
+	VectorCopy (player->v.velocity, final_velocity);
+	VectorCopy (touch_velocity, player->v.velocity);
+	SV_Impact (player, other);
+	if (!player->free && VectorCompare (player->v.velocity, touch_velocity))
+		VectorCopy (final_velocity, player->v.velocity);
 }
 
 /* CSQC #347 captures and retains its positive PMove contacts before trigger
@@ -3943,7 +4058,8 @@ typedef enum
 	SV_VR_AXE_TRACE_SCOPE_NONE,
 	SV_VR_AXE_TRACE_SCOPE_STOCK,
 	SV_VR_AXE_TRACE_SCOPE_DWELL,
-	SV_VR_AXE_TRACE_SCOPE_BONK_WHIFF
+	SV_VR_AXE_TRACE_SCOPE_BONK_WHIFF,
+	SV_VR_AXE_TRACE_SCOPE_HROT_HIT
 } sv_vr_axe_trace_scope_mode_t;
 
 /* One native axe call may borrow one already validated physical trace. The
@@ -4244,7 +4360,7 @@ void SV_BonkHammerCacheProgram (void)
 	ddef_t *skin = ED_FindGlobal ("hammer_skin"), *parm = ED_FindGlobal ("parm11");
 
 	qcvm->bonk_hammer_program = qcvm == &sv.qcvm && qcvm->progs && qcvm->globals &&
-		!q_strcasecmp (COM_SkipPath (com_gamedir), "bonkjam") &&
+		COM_CurrentModIs ("bonkjam") &&
 		qcvm->progssize == 684974 &&
 		!memcmp (qcvm->progssha256, expected_sha256, sizeof (expected_sha256)) &&
 		qcvm->progs->numstatements == 49492 &&
@@ -4382,6 +4498,77 @@ static qboolean SV_VRQBJ3MeleeSelected (edict_t *ent, qboolean *berserk)
 		"progs/v_wrench.mdl");
 }
 
+enum
+{
+	HROT_HAS_HASTE = 137,
+	HROT_QUAD_SOUND = 412,
+	HROT_HASTE_SOUND = 413,
+	HROT_GOLD_SICKLE_SOUND = 414,
+	HROT_SICKLE_WHIFF = 434,
+	HROT_SICKLE_ANIMATION = 526,
+	HROT_SICKLE_HIT = 530,
+	HROT_ATTACK_FINISHED = 126,
+	HROT_SHOW_HOSTILE = 150,
+	HROT_CUSTOMFLAGS = 211,
+	HROT_INTERMISSION = 226,
+	HROT_PLUNGE_OR_LIMBO = 64 | 2048
+};
+
+/* Reuse the released HROT Jam leaf ABI only for the exact audited image. */
+void SV_HrotSickleCacheProgram (void)
+{
+	static const byte digest[32] = {
+		0x8c, 0x90, 0x4b, 0x31, 0x8b, 0xa6, 0x06, 0xef,
+		0xc7, 0xfd, 0x8d, 0xe3, 0x6c, 0x57, 0x21, 0x43,
+		0x4f, 0x7f, 0xdc, 0x07, 0x73, 0x27, 0xa4, 0xc5,
+		0x3c, 0x4e, 0xc3, 0xb9, 0xf8, 0x2c, 0x42, 0xb4
+	};
+	static const byte scalar[] = {1}, hit_args[] = {1, 3, 3};
+	const ddef_t *intermission = ED_FindGlobal ("intermission");
+
+	qcvm->hrot_sickle_program = qcvm == &sv.qcvm && qcvm->progs && qcvm->globals &&
+		qcvm->progssize == 719474 &&
+		!memcmp (qcvm->progssha256, digest, sizeof (digest)) &&
+		qcvm->progs->numstatements == 54822 &&
+		qcvm->progs->numfunctions == 3018 && qcvm->progs->numglobals == 8046 &&
+		SV_DwellFunctionPin (HROT_HAS_HASTE, "has_haste", 1063, 5513, 1, 1, scalar) &&
+		SV_DwellFunctionPin (HROT_QUAD_SOUND, "SuperDamageSound", 10700, 0, 0, 0, NULL) &&
+		SV_DwellFunctionPin (HROT_HASTE_SOUND, "HasteSound", 10723, 0, 0, 0, NULL) &&
+		SV_DwellFunctionPin (HROT_GOLD_SICKLE_SOUND, "GoldSickleSound", 10746, 0, 0, 0, NULL) &&
+		SV_DwellFunctionPin (HROT_SICKLE_WHIFF, "W_AxeWhiffSound", 11437, 0, 0, 0, NULL) &&
+		SV_DwellFunctionPin (HROT_SICKLE_ANIMATION, "weaponanim_sickle_loop", 15071, 0, 0, 0, NULL) &&
+		SV_DwellFunctionPin (HROT_SICKLE_HIT, "hit_HROT_sickle", 15334, 6663, 11, 3, hit_args) &&
+		ED_FindFieldOffset ("attack_finished") == HROT_ATTACK_FINISHED &&
+		ED_FindFieldOffset ("show_hostile") == HROT_SHOW_HOSTILE &&
+		ED_FindFieldOffset ("customflags") == HROT_CUSTOMFLAGS &&
+		intermission && intermission->ofs == HROT_INTERMISSION &&
+		(intermission->type & ~DEF_SAVEGLOBAL) == ev_float;
+}
+
+qboolean SV_HrotSickleProgramLoaded (void)
+{
+	return qcvm == &sv.qcvm && qcvm->hrot_sickle_program;
+}
+
+qboolean SV_HrotSickleWeaponSelected (edict_t *ent)
+{
+	const eval_t *customflags;
+	const char *model;
+	if (!ent || ent->free || !isfinite (ent->v.health) || ent->v.health <= 0 ||
+		ent->v.deadflag || ent->v.weapon != IT_AXE ||
+		!SV_HrotSickleProgramLoaded () || G_FLOAT (HROT_INTERMISSION) != 0 ||
+		VectorCompare (ent->v.view_ofs, vec3_origin))
+		return false;
+	customflags = GetEdictFieldValue (ent, HROT_CUSTOMFLAGS);
+	if (!customflags || !isfinite (customflags->_float) ||
+		customflags->_float < 0 || (double)customflags->_float > INT_MAX ||
+		((int)customflags->_float & HROT_PLUNGE_OR_LIMBO))
+		return false;
+	model = PR_GetString (ent->v.weaponmodel);
+	return !strcmp (model, "progs/v_sickle.mdl") ||
+		!strcmp (model, "progs/v_goldsickle.mdl");
+}
+
 /* Internal stroke identity; never serialized or inferred from a model alone. */
 enum
 {
@@ -4389,7 +4576,8 @@ enum
 	SV_VR_DIRECT_MELEE_QBJ3_WRENCH,
 	SV_VR_DIRECT_MELEE_QBJ3_BERSERK,
 	SV_VR_DIRECT_MELEE_ENYO_SWORD,
-	SV_VR_DIRECT_MELEE_BONK_HAMMER
+	SV_VR_DIRECT_MELEE_BONK_HAMMER,
+	SV_VR_DIRECT_MELEE_HROT_SICKLE
 };
 
 static qboolean SV_VRDirectMeleeSelected (edict_t *ent, int *subtype)
@@ -4407,6 +4595,8 @@ static qboolean SV_VRDirectMeleeSelected (edict_t *ent, int *subtype)
 		*subtype = SV_VR_DIRECT_MELEE_ENYO_SWORD;
 	else if (SV_BonkHammerWeaponSelected (ent))
 		*subtype = SV_VR_DIRECT_MELEE_BONK_HAMMER;
+	else if (SV_HrotSickleWeaponSelected (ent))
+		*subtype = SV_VR_DIRECT_MELEE_HROT_SICKLE;
 	return *subtype != SV_VR_DIRECT_MELEE_NONE;
 }
 
@@ -5660,11 +5850,36 @@ qboolean SV_VRDwellBerserkTrace (edict_t *ignore, int nomonsters,
 /* Called while the returning function's locals and QC trace globals are still
  * live. Restore only the accepted spatial fraction after traceline2's retry
  * filtering, and retire the scope when its W_FireAxe root returns. */
+void SV_HrotSickleForgetTarget (edict_t *ent)
+{
+	if (qcvm == &sv.qcvm && sv_vr_axe_trace_scope.mode == SV_VR_AXE_TRACE_SCOPE_HROT_HIT &&
+		sv_vr_axe_trace_scope.trace.ent == ent)
+		sv_vr_axe_trace_scope.trace.ent = NULL;
+}
+
 void SV_VRAxeTraceLeaveFunction (void)
 {
 	prstack_t *caller;
 	const trace_t *contact;
 	int axis;
+
+	if (sv_vr_axe_trace_scope.active &&
+		sv_vr_axe_trace_scope.mode == SV_VR_AXE_TRACE_SCOPE_HROT_HIT)
+	{
+		if (!SV_HrotSickleProgramLoaded () || !pr_global_struct ||
+			qcvm->xfunction == sv_vr_axe_trace_scope.function)
+			SV_VRStockAxeClearTraceScope ();
+		else if (qcvm->depth > 0 &&
+			qcvm->stack[qcvm->depth - 1].f == sv_vr_axe_trace_scope.function)
+		{
+			/* Damage callbacks may trace or remove the struck edict.
+			 * The sickle uses trace_ent again for its own knockback. */
+			edict_t *target = sv_vr_axe_trace_scope.trace.ent;
+			pr_global_struct->trace_ent = target && !target->free ?
+				EDICT_TO_PROG (target) : EDICT_TO_PROG (qcvm->edicts);
+		}
+		return;
+	}
 
 	if (sv_vr_axe_trace_scope.active &&
 		sv_vr_axe_trace_scope.mode == SV_VR_AXE_TRACE_SCOPE_BONK_WHIFF)
@@ -6478,6 +6693,8 @@ static void SV_CoopRespawnEndPostThink (edict_t *ent, int num,
 					return;
 				}
 			}
+			/* Weapons the team picked up while this player was dead. */
+			SV_CoopSharedApplyTeamWeapons (ent);
 			const qboolean relocated = isfinite (sv_coop_respawn_near_player.value) &&
 				SV_CoopFeatureEnabled (&sv_coop_respawn_near_player, true) &&
 				SV_CoopRespawnFindSpot (ent, state->death_origin, &anchor, spot,
@@ -6653,6 +6870,19 @@ static qboolean SV_VRDwellBerserkPairSelected (client_t *client, edict_t *ent,
 	return true;
 }
 
+static qboolean SV_VRDirectMeleePolicyEnabled (int subtype)
+{
+	switch (subtype)
+	{
+	case SV_VR_DIRECT_MELEE_BONK_HAMMER: return SV_VRBonkMeleeEnabled ();
+	case SV_VR_DIRECT_MELEE_ENYO_SWORD: return SV_VREnyoMeleeEnabled ();
+	case SV_VR_DIRECT_MELEE_HROT_SICKLE: return SV_VRHrotMeleeEnabled ();
+	case SV_VR_DIRECT_MELEE_QBJ3_WRENCH:
+	case SV_VR_DIRECT_MELEE_QBJ3_BERSERK: return SV_VRQBJ3MeleeEnabled ();
+	default: return false;
+	}
+}
+
 static qboolean SV_VRDirectMeleeContactSelected (client_t *client, edict_t *ent,
 	const usercmd_t *cmd, int *subtype)
 {
@@ -6666,9 +6896,7 @@ static qboolean SV_VRDirectMeleeContactSelected (client_t *client, edict_t *ent,
 	if (!cmd ||
 		!SV_VRContactOwnerLive (client, ent) ||
 		!SV_VRDirectMeleeSelected (ent, &selected_subtype) ||
-		!(selected_subtype == SV_VR_DIRECT_MELEE_BONK_HAMMER ?
-			SV_VRBonkMeleeEnabled () : selected_subtype == SV_VR_DIRECT_MELEE_ENYO_SWORD ?
-			SV_VREnyoMeleeEnabled () : SV_VRQBJ3MeleeEnabled ()) ||
+		!SV_VRDirectMeleePolicyEnabled (selected_subtype) ||
 		!(flags & VR_WEAPON_CONTACT_IMMERSIVE_MELEE) ||
 		!SV_VRContactWeaponIdentity (ent, &cmd->vr_contact))
 		return false;
@@ -6686,7 +6914,11 @@ static qboolean SV_VRDirectMeleeContactSelected (client_t *client, edict_t *ent,
 				cmd->vr_contact.head_angles[axis] >= 180.0f)
 				return false;
 	}
-	else if (flags & VR_WEAPON_CONTACT_HEAD_PRESENT)
+	else if ((flags & VR_WEAPON_CONTACT_HEAD_PRESENT) ||
+		(selected_subtype == SV_VR_DIRECT_MELEE_HROT_SICKLE &&
+		 (client->weapon_contact_last_profile != VR_WEAPON_CONTACT_PROFILE_HROT ||
+		  client->weapon_contact_last_mode < 0 ||
+		  !(client->weapon_contact_last_mode & VR_WEAPON_CONTACT_CAP_MELEE))))
 		return false;
 	if (selected_subtype == SV_VR_DIRECT_MELEE_QBJ3_BERSERK)
 	{
@@ -7682,6 +7914,11 @@ static qboolean SV_VRDirectMeleeIdle (edict_t *ent, int subtype)
 	const int think = ent->v.think;
 	if (subtype == SV_VR_DIRECT_MELEE_BONK_HAMMER)
 		return SV_BonkHammerIdle (ent);
+	if (subtype == SV_VR_DIRECT_MELEE_HROT_SICKLE)
+		return isfinite (ent->v.nextthink) &&
+			(!think || ent->v.nextthink <= 0 ||
+			 think == 639 || think == 640 || think == 641 ||
+			 think == 642 || think == 644 || think == 645);
 	if (subtype != SV_VR_DIRECT_MELEE_ENYO_SWORD)
 		return SV_VRQBJ3MeleeIdle (ent);
 	if (!isfinite (ent->v.nextthink))
@@ -7766,7 +8003,7 @@ static qboolean SV_VRDirectMeleeOutcome
 	vec3_t accepted_angles, saved_angles = {0}, body_origin, org, dir;
 	float qctime, new_cooldown, new_hostile, tier = 0;
 	int axis, saved_argc = 0, cursor_sequence, subtype = SV_VR_DIRECT_MELEE_NONE;
-	qboolean berserk, enyo, bonk, cursor_valid, context_saved = false;
+	qboolean berserk, enyo, bonk, hrot, cursor_valid, context_saved = false;
 	qboolean friendly_fire_scope = false, outcome_ok = false;
 
 	if (!cmd || !stroke_subtype ||
@@ -7784,6 +8021,7 @@ static qboolean SV_VRDirectMeleeOutcome
 	berserk = subtype == SV_VR_DIRECT_MELEE_QBJ3_BERSERK;
 	enyo = subtype == SV_VR_DIRECT_MELEE_ENYO_SWORD;
 	bonk = subtype == SV_VR_DIRECT_MELEE_BONK_HAMMER;
+	hrot = subtype == SV_VR_DIRECT_MELEE_HROT_SICKLE;
 	if (bonk)
 	{
 		tier = client->private_vr_direct_melee_tier[anatomical_hand];
@@ -7874,7 +8112,34 @@ static qboolean SV_VRDirectMeleeOutcome
 	pr_global_struct->other = EDICT_TO_PROG (qcvm->edicts);
 	pr_global_struct->time = qcvm->time;
 	qcvm->argc = 0;
-	if (first_outcome && !bonk)
+	if (first_outcome && hrot)
+	{
+		G_INT (OFS_PARM0) = EDICT_TO_PROG (ent);
+		qcvm->argc = 1;
+		PR_ExecuteProgram (HROT_HAS_HASTE);
+		if (!SV_VRDirectMeleeOutcomeContextValid (client, ent, saved_vm,
+			saved_progs, saved_edicts, saved_global_struct,
+			saved_vm_globals, body_origin, cursor_valid, cursor_sequence,
+			subtype, first_outcome))
+			goto cleanup;
+		const float recovery = qctime + (G_FLOAT (OFS_RETURN) ? .1f : .2f);
+		static const int prelude[] = {
+			HROT_HASTE_SOUND, HROT_GOLD_SICKLE_SOUND, HROT_QUAD_SOUND, HROT_SICKLE_WHIFF
+		};
+		for (size_t i = 0; i < countof (prelude); ++i)
+		{
+			pr_global_struct->self = EDICT_TO_PROG (ent);
+			qcvm->argc = 0;
+			PR_ExecuteProgram (prelude[i]);
+			if (!SV_VRDirectMeleeOutcomeContextValid (client, ent, saved_vm,
+				saved_progs, saved_edicts, saved_global_struct,
+				saved_vm_globals, body_origin, cursor_valid, cursor_sequence,
+				subtype, first_outcome))
+				goto cleanup;
+		}
+		cooldown->_float = recovery;
+	}
+	else if (first_outcome && !bonk)
 	{
 		cooldown->_float = new_cooldown;
 		if (enyo)
@@ -8006,7 +8271,7 @@ static qboolean SV_VRDirectMeleeOutcome
 	pr_global_struct->time = qcvm->time;
 	VectorMA (accepted_contact.endpos, -4.0f,
 		pr_global_struct->v_forward, org);
-	if (!enyo && !accepted_contact.ent->v.takedamage &&
+	if (!enyo && !hrot && !accepted_contact.ent->v.takedamage &&
 		accepted_contact.ent->v.solid == SOLID_BSP &&
 		DotProduct (accepted_contact.plane.normal,
 			accepted_contact.plane.normal) > .5f &&
@@ -8026,13 +8291,24 @@ static qboolean SV_VRDirectMeleeOutcome
 	VectorCopy (accepted_contact.endpos, pr_global_struct->trace_endpos);
 	VectorCopy (accepted_contact.plane.normal,
 		pr_global_struct->trace_plane_normal);
-	hostile->_float = new_hostile;
+	if (!hrot || first_outcome)
+		hostile->_float = new_hostile;
 	G_INT (OFS_PARM0) = EDICT_TO_PROG (accepted_contact.ent);
 	VectorCopy (org, G_VECTOR (OFS_PARM1));
 	VectorCopy (dir, G_VECTOR (OFS_PARM2));
 	qcvm->argc = 3;
 	friendly_fire_scope = SV_CoopFriendlyFireBegin (ent);
-	PR_ExecuteProgram (enyo ? 347 : berserk ? 572 : 485);
+	if (hrot)
+	{
+		SV_VRStockAxeClearTraceScope ();
+		sv_vr_axe_trace_scope.mode = SV_VR_AXE_TRACE_SCOPE_HROT_HIT;
+		sv_vr_axe_trace_scope.function = &qcvm->functions[HROT_SICKLE_HIT];
+		sv_vr_axe_trace_scope.trace = accepted_contact;
+		sv_vr_axe_trace_scope.active = true;
+	}
+	PR_ExecuteProgram (hrot ? HROT_SICKLE_HIT : enyo ? 347 : berserk ? 572 : 485);
+	if (hrot)
+		SV_VRStockAxeClearTraceScope ();
 	if (friendly_fire_scope)
 	{
 		SV_CoopFriendlyFireEnd ();
@@ -8163,7 +8439,8 @@ static qboolean SV_VRContactProcessDirectMelee (client_t *client, edict_t *ent,
 	}
 	if (client->private_vr_melee_consumed[hand] ||
 		client->private_vr_melee_arc[hand] <
-			(subtype == SV_VR_DIRECT_MELEE_BONK_HAMMER ? .06f : .03f) ||
+			(subtype == SV_VR_DIRECT_MELEE_BONK_HAMMER ||
+			 subtype == SV_VR_DIRECT_MELEE_HROT_SICKLE ? .06f : .03f) ||
 		(subtype == SV_VR_DIRECT_MELEE_BONK_HAMMER &&
 		 client->private_vr_melee_peak_speed[hand] < .55f) ||
 		!SV_VRContactEyeGripClear (ent, current, hand))
@@ -8820,10 +9097,7 @@ static qboolean SV_VRContactProcessCommand (client_t *client, edict_t *ent,
 							SV_DwellBerserkAkimboProgramLoaded () :
 							selected_axe ?
 							SV_VRStockAxeContactProfile () != VR_WEAPON_CONTACT_PROFILE_NONE :
-							(direct_subtype == SV_VR_DIRECT_MELEE_ENYO_SWORD ?
-								SV_EnyoMeleeProgramLoaded () :
-								direct_subtype == SV_VR_DIRECT_MELEE_BONK_HAMMER ?
-								SV_BonkHammerProgramLoaded () : SV_QBJ3MeleeProgramLoaded ())) ||
+							SV_VRDirectMeleePolicyEnabled (direct_subtype)) ||
 						!client->private_vr_contact_cursor_valid)
 						return false;
 					if (client->private_vr_contact_last_sequence !=
@@ -10055,6 +10329,7 @@ const char *SV_RunStandardPlayerPhysics (edict_t *ent)
 	int saved_self = pr_global_struct->self, saved_other = pr_global_struct->other;
 	const char *failure = NULL;
 	edict_t *contacts[MAX_PHYSENTS];
+	vec3_t contact_velocity[MAX_PHYSENTS];
 	int contact_count = 0;
 	memset (&pmove, 0, sizeof (pmove));
 	movevars = vars;
@@ -10111,6 +10386,7 @@ const char *SV_RunStandardPlayerPhysics (edict_t *ent)
 		edict_t *other = EDICT_NUM (number);
 		if (other != ent && !other->free)
 		{
+			VectorCopy (pmove.touchvel[i], contact_velocity[contact_count]);
 			contacts[contact_count++] = other;
 			ED_Retain (other);
 		}
@@ -10157,7 +10433,7 @@ const char *SV_RunStandardPlayerPhysics (edict_t *ent)
 		{
 			if (ent->free || !VectorCompare (ent->v.origin, moved_origin)) break;
 			if (!contacts[i]->free)
-				SV_Impact (ent, contacts[i]);
+				SV_ImpactWithTouchVelocity (ent, contacts[i], contact_velocity[i]);
 		}
 	}
 done:
@@ -11139,6 +11415,8 @@ static qboolean SV_Physics_ClientPrivateWalkTrial (edict_t *ent, client_t *clien
 	/* Link for QC contact queries, dispatch solid impacts, then let the normal
 	 * trigger owner run once. SV_Impact callback velocity edits remain final. */
 	SV_LinkEdict (ent, false);
+	vec3_t touch_velocity[MAX_PHYSENTS];
+	memcpy (touch_velocity, pmove.touchvel, sizeof (touch_velocity));
 	for (i = 0; i < pmove.numtouch && !ent->free &&
 		(!respawn_policy_started ||
 		 SV_CoopRespawnPolicyOwnerLive (respawn_policy, client, ent)); i++)
@@ -11152,7 +11430,7 @@ static qboolean SV_Physics_ClientPrivateWalkTrial (edict_t *ent, client_t *clien
 		}
 		other = EDICT_NUM (number);
 		if (!other->free && other != ent)
-			SV_Impact (ent, other);
+			SV_ImpactWithTouchVelocity (ent, other, touch_velocity[i]);
 	}
 	if (ent->free || !client->active || client->edict != ent ||
 		(respawn_policy_started &&
@@ -12387,6 +12665,9 @@ static void SV_Physics_Client (edict_t *ent, int num)
 	if (!client->active)
 		return; // unconnected slot
 	SV_Terrain_PlayerFrame (ent, num);
+	/* The respawn notice runs before the finished-survey early return so a dead
+	 * player's countdown is cleared/updated on the completing frame too. */
+	SV_RespawnNoticeFrame (client, ent, num);
 	if (SV_Terrain_KarstComplete ())
 		return;
 	client->private_pmove_pusher_interaction = false;
@@ -12926,6 +13207,15 @@ void SV_Physics (void)
 			ent->v.movetype == MOVETYPE_TOSS || ent->v.movetype == MOVETYPE_GIB || ent->v.movetype == MOVETYPE_BOUNCE || ent->v.movetype == MOVETYPE_FLY ||
 			ent->v.movetype == MOVETYPE_FLYMISSILE)
 			SV_Physics_Toss (ent, false);
+		else if (ent->v.movetype == MOVETYPE_WALK)
+		{
+			/* A body copied from a player who used noclip while dead (or any QC
+			 * that copies a client's movetype) keeps MOVETYPE_WALK, which only
+			 * clients can run. Let it fall like a tossed body instead of ending
+			 * the game for every player. */
+			ent->v.movetype = MOVETYPE_TOSS;
+			SV_Physics_Toss (ent, false);
+		}
 		else
 			Host_EndGame ("SV_Physics: bad movetype %i", (int)ent->v.movetype);
 

@@ -162,6 +162,7 @@ cvar_t r_nolerp_list = {
 	CVAR_NONE};
 
 extern cvar_t r_vfog;
+extern cvar_t r_particles;
 // johnfitz
 
 cvar_t gl_zfix = {"gl_zfix", "1", CVAR_ARCHIVE}; // QuakeSpasm z-fighting fix
@@ -2400,8 +2401,7 @@ R_ShowTris -- johnfitz
  */
 void R_ShowTris (cb_context_t *cbx)
 {
-	extern cvar_t r_particles;
-	int			  i;
+	int i;
 
 	if (r_showtris.value < 1 || r_showtris.value > 2 || cl.maxclients > 1 || !vulkan_globals.non_solid_fill)
 		return;
@@ -2771,18 +2771,19 @@ static void R_DrawCoopWheelSelectedSilhouette (cb_context_t *cbx);
 
 static void R_DrawParticlesTask (void *unused)
 {
-	cb_context_t *cbx = vulkan_globals.secondary_cb_contexts[SCBX_PARTICLES];
+	const qboolean square = (int)r_particles.value == 2;
+	cb_context_t  *cbx = vulkan_globals.secondary_cb_contexts[square ? SCBX_OPAQUE_PARTICLES : SCBX_PARTICLES];
 	R_SetupContext (cbx);
 	Fog_EnableGFog (cbx); // johnfitz
-	R_DrawParticles (cbx);
+	R_DrawParticles (cbx, square);
 
-	if (R_UseMBOIT ())
+	if (!square && R_UseMBOIT ())
 	{
 		// MBOIT needs all transparent geometry a second time in the composite pass
 		cb_context_t *composite_cbx = vulkan_globals.secondary_cb_contexts[SCBX_MBOIT_COMPOSITE_PARTICLES];
 		R_SetupContext (composite_cbx);
 		Fog_EnableGFog (composite_cbx);
-		R_DrawParticles (composite_cbx);
+		R_DrawParticles (composite_cbx, false);
 	}
 	cb_context_t *fte_blend_cbx = vulkan_globals.secondary_cb_contexts[SCBX_FTE_PARTICLES_BLEND];
 	R_SceneViewport (fte_blend_cbx, 0.0f);
@@ -2848,42 +2849,32 @@ static void R_DrawCoopWheelSelectedSilhouette (cb_context_t *cbx)
 	R_EndDebugUtilsLabel (cbx);
 }
 
+/* VR shows co-op allies through walls as whole-body silhouettes, as 1.0 did
+ * (its VR eye buffers had no stencil, so its two-pass outline drew the full
+ * body). The filled pass blends front and back faces, so alpha is below 1.0's
+ * single-sided 0.7. */
 static void R_DrawCoopPlayerOutlines (cb_context_t *cbx)
 {
 	if (!vulkan_globals.stereo_active || !Sbar_IsShowingScores () ||
 		cl.gametype != GAME_COOP || !cl.scores || !r_drawentities.value)
 		return;
-	int eligible = 0;
-	for (int entity_index = 1; entity_index <= cl.maxclients &&
-		entity_index <= MAX_SCOREBOARD && entity_index < cl.num_entities; ++entity_index)
-		eligible += R_CoopOverlayPlayerValid (entity_index);
-	if (!eligible)
-		return;
-
-	/* Clear only stencil. Multiview broadcasts the one-layer clear rect to
-	 * both eyes. Unique references preserve each overlapping player's ring. */
-	const VkClearAttachment clear = {
-		.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT,
-		.clearValue.depthStencil = {.depth = 0.0f, .stencil = 0},
-	};
-	const VkClearRect rect = {
-		.rect = {{0, 0}, {vid.render_width, vid.render_height}},
-		.baseArrayLayer = 0,
-		.layerCount = 1,
-	};
-	vkCmdClearAttachments (cbx->cb, 1, &clear, 1, &rect);
-	R_BeginDebugUtilsLabel (cbx, "co-op player outlines");
+	qboolean began = false;
 	for (int entity_index = 1; entity_index <= cl.maxclients &&
 		entity_index <= MAX_SCOREBOARD && entity_index < cl.num_entities; ++entity_index)
 	{
 		if (!R_CoopOverlayPlayerValid (entity_index))
 			continue;
+		if (!began)
+		{
+			R_BeginDebugUtilsLabel (cbx, "co-op player silhouettes");
+			began = true;
+		}
 		vec3_t color;
-		R_CoopPlayerShirtColor (entity_index - 1, 1.0f, 0.0f, color);
-		vkCmdSetStencilReference (cbx->cb, VK_STENCIL_FACE_FRONT_AND_BACK, (uint32_t)entity_index);
-		R_DrawAliasCoopOverlay (cbx, &cl.entities[entity_index], color, 0.7f, 1.05f, true);
+		R_CoopPlayerShirtColor (entity_index - 1, 1.5f, 0.45f, color);
+		R_DrawAliasCoopOverlay (cbx, &cl.entities[entity_index], color, 0.45f, 1.04f, false);
 	}
-	R_EndDebugUtilsLabel (cbx);
+	if (began)
+		R_EndDebugUtilsLabel (cbx);
 }
 
 static void R_EmitFBTOrientationAxes (cb_context_t *cbx, const vec3_t origin,

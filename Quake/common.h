@@ -221,7 +221,7 @@ int				   MSG_ReadLong (void);
 unsigned long long MSG_ReadUInt64 (void);
 long long		   MSG_ReadInt64 (void);
 float			   MSG_ReadFloat (void);
-float			   MSG_ReadDouble (void);
+double			   MSG_ReadDouble (void);
 const char		  *MSG_ReadString (void);
 const char		  *MSG_ReadStringBuffer (char *buffer, size_t buffer_size);
 
@@ -357,7 +357,9 @@ qboolean COM_IsSafeGameDirName (const char *game);
 qboolean COM_IsSafeServerAddress (const char *server);
 qboolean COM_GameDirExists (const char *dir);
 /* True when pak0.pak exists for a game directory in any mounted content root. */
-qboolean COM_GameDirHasPak0 (const char *dir);
+const char *COM_ModCanonicalName (const char *name);
+qboolean COM_CurrentModIs (const char *name);
+qboolean COM_IsPlayableGameDir (const char *directory);
 qboolean COM_ValidateAddonPackFile (const char *path, int expected_size);
 qboolean COM_ValidateAddonPackSequence (const char *dir);
 qboolean	COM_GetLegacySaveDir (char *dst, size_t dstsize);

@@ -22,6 +22,7 @@ int CL_Workshop_Active (void) { return 0; }
 static qmodel_t fixture_world, fixture_held;
 static qpic_t fixture_icon;
 static double fixture_time;
+double realtime;
 static vrxr_frame_t fixture_frame;
 static const char *fixture_base;
 
@@ -200,7 +201,7 @@ static void FixtureIdentities (void)
 		{"rm1.2", VR_PROGS_FAMILY_UNKNOWN, 0}, {"id1", VR_PROGS_FAMILY_UNKNOWN, 1},
 		{"hipnotic", VR_PROGS_FAMILY_UNKNOWN, 1}, {"rogue", VR_PROGS_FAMILY_UNKNOWN, 1},
 		{"mg3", VR_PROGS_FAMILY_UNKNOWN, 1}, {"dwellv2p2", VR_PROGS_FAMILY_UNKNOWN, 0},
-		{"snack3", VR_PROGS_FAMILY_UNKNOWN, 0}, {"alk", VR_PROGS_FAMILY_UNKNOWN, 0},
+		{"snack3", VR_PROGS_FAMILY_UNKNOWN, 0}, {"alk", VR_PROGS_FAMILY_ALKALINE, 0},
 		{"enyo", VR_PROGS_FAMILY_UNKNOWN, 0}, {"qbj3", VR_PROGS_FAMILY_UNKNOWN, 0},
 	};
 	for (size_t i = 0; i < countof (expected); ++i)
@@ -399,6 +400,33 @@ static void FixtureSmallFamilies (void)
 }
 
 /* M5/M6/M9/L11: directory profiles and wwheel slots. */
+static void FixtureHrot (void)
+{
+	static const int selectors[] = {
+		IT_AXE, IT_SHOTGUN, IT_SUPER_SHOTGUN, IT_NAILGUN,
+		IT_SUPER_NAILGUN, IT_GRENADE_LAUNCHER, IT_ROCKET_LAUNCHER, IT_LIGHTNING
+	};
+	vr_weapon_menu_visible_t visible[VR_WEAPON_MENU_MAX_ENTRIES];
+
+	FixtureMount ("hrot_jam", "hrot-renamed");
+	FixtureReload ();
+	assert (VR_ProgsIdentityCurrent ()->family == VR_PROGS_FAMILY_HROT);
+	assert (VR_WeaponMenu_CurrentCatalog ()->authoritative_schema);
+	FixtureStats (IT_AXE | 127, 0, 0);
+	FixtureActivate (0, "");
+	assert (FixtureVisible (visible) == (int)countof (selectors));
+	FixtureAssertProfileModels (true);
+	for (size_t i = 0; i < countof (selectors); ++i)
+	{
+		const int impulse = (int)i + 1;
+		const vr_weapon_menu_entry_t *row = FixtureRow (selectors[i], impulse);
+		FixtureAssertFile (row->model_path);
+		assert (FixtureRelease (row) == impulse);
+	}
+	FixtureActivate (IT_AXE, "progs/v_goldsickle.mdl");
+	assert (VR_WeaponMenu_EntryActive (FixtureRow (IT_AXE, 1), cl.stats, MAX_CL_STATS));
+}
+
 static void FixtureDirectoryProfiles (void)
 {
 	vr_weapon_menu_visible_t visible[VR_WEAPON_MENU_MAX_ENTRIES];
@@ -473,6 +501,63 @@ static void FixtureDirectoryProfiles (void)
 	FixtureStats (IT_SHOTGUN | IT_SUPER_SHOTGUN, 0, 0);
 	assert (VR_WeaponMenu_CheckDuplicateImpulses () == 1);
 	puts ("MOD_FAMILY_DIRECTORY_PASS dwell 22/32, snack 23/33, hipnotic 225-227, rogue 65-68 labels/pools, mg3 single axe/hammer row");
+}
+
+static qboolean FixtureCatalogueGame (const char *game)
+{
+	char path[MAX_OSPATH];
+	q_snprintf (path, sizeof (path), "%s/%s", fixture_base, game);
+	return Sys_FileType (path) == FS_ENT_DIRECTORY;
+}
+
+static void FixtureCatalogueVariants (void)
+{
+	if (FixtureCatalogueGame ("oum"))
+	{
+		FixtureMount ("oum", "oum");
+		FixtureReload ();
+		assert (VR_ProgsIdentityCurrent ()->family == VR_PROGS_FAMILY_OUM);
+		const vr_weapon_menu_catalog_t *catalog = VR_WeaponMenu_CurrentCatalog ();
+		assert (catalog->authoritative_schema && catalog->count == 11);
+		FixtureStats (IT_AXE, 0, 0);
+		cl.stats[STAT_VR_WEAPONS] = VR_OUM_AXE | VR_OUM_CHAINSAW | VR_OUM_SHOTGUN | VR_OUM_SUPER_SHOTGUN;
+		cl.stats[STAT_VR_WEAPON2] = VR_OUM_SHOTGUN;
+		FixtureActivate (IT_AXE, "progs/v_shot.mdl"); /* Same .weapon bit as axe and saw. */
+		const vr_weapon_menu_entry_t *shotgun = FixtureRow (VR_OUM_SHOTGUN, 2);
+		const vr_weapon_menu_entry_t *riot = FixtureRow (VR_OUM_SUPER_SHOTGUN, 2);
+		const vr_weapon_menu_entry_t *saw = FixtureRow (VR_OUM_CHAINSAW, 1);
+		assert (VR_WeaponMenu_EntryActive (shotgun, cl.stats, MAX_CL_STATS));
+		assert (!VR_WeaponMenu_EntryActive (saw, cl.stats, MAX_CL_STATS));
+		assert (FixtureRelease (shotgun) == 0 && FixtureRelease (riot) == 2);
+		assert (FixtureRelease (saw) == 1);
+		cl.stats[STAT_SHELLS] = 1;
+		assert (FixtureRelease (riot) == 0);
+		VR_WeaponMenu_ObserveActive ();
+		assert (catalog->count == 11);
+	}
+	if (FixtureCatalogueGame ("ne_ruins"))
+	{
+		FixtureMount ("ne_ruins", "ne_ruins");
+		FixtureReload ();
+		assert (VR_ProgsIdentityCurrent ()->family == VR_PROGS_FAMILY_NE_RUINS);
+		FixtureStats (IT_AXE | IT_LIGHTNING, VR_NE_RUINS_BOOK | VR_NE_RUINS_ANCIENT_LIGHTNING, 0);
+		const vr_weapon_menu_entry_t *book = FixtureRow (VR_NE_RUINS_BOOK, 250);
+		const vr_weapon_menu_entry_t *ancient = FixtureRow (VR_NE_RUINS_ANCIENT_LIGHTNING, 8);
+		assert (FixtureRelease (book) == 250 && FixtureRelease (ancient) == 0);
+		FixtureActivate (IT_LIGHTNING, "progs/v_light.mdl");
+		assert (FixtureRelease (ancient) == 8);
+	}
+	if (FixtureCatalogueGame ("mcj2"))
+	{
+		FixtureMount ("mcj2", "mcj2");
+		FixtureReload ();
+		FixtureStats (IT_AXE | 127, 0, 0);
+		const vr_weapon_menu_entry_t *pickaxe = FixtureRow (IT_AXE, 1);
+		const vr_weapon_menu_entry_t *staff = FixtureRow (IT_LIGHTNING, 8);
+		assert (!strcmp (pickaxe->label, "PICKAXE") && !strcmp (staff->label, "SOUL STAFF"));
+		assert (FixtureRelease (staff) == 8);
+	}
+	puts ("MOD_FAMILY_CATALOGUE_PASS OUM shared-slot weapons, Ruins spells and MCJ2 roster");
 }
 
 /* M10: short XR invalidity keeps the wheel and last hover; long closes it. */
@@ -551,7 +636,9 @@ int main (int argc, char **argv)
 	FixtureADFamily ();
 	FixtureDrake ();
 	FixtureSmallFamilies ();
+	FixtureHrot ();
 	FixtureDirectoryProfiles ();
+	FixtureCatalogueVariants ();
 	FixtureTrackingGrace ();
 	FixtureClearPaths ();
 	SDL_Quit ();

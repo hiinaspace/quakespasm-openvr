@@ -24,6 +24,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #ifndef __MODEL__
 #define __MODEL__
 
+#include <string.h>
+
 #include "modelgen.h"
 #include "spritegn.h"
 #include "atomics.h"
@@ -521,6 +523,9 @@ typedef struct md5_skeleton_view_s
 	size_t pose_count;
 	/* True only for the byte-verified official rerelease Ranger mesh+anim. */
 	qboolean from_rerelease;
+	/* The Ranger stand-in built from the classic player.mdl when the rerelease
+	 * is not installed: Ranger joint names and stock frames, no props. */
+	qboolean classic_donor;
 } md5_skeleton_view_t;
 
 typedef struct md5_skeleton_data_s md5_skeleton_data_t;
@@ -821,7 +826,6 @@ typedef struct qmodel_s
 	char		*entities;
 	unsigned int entities_crc; // entities lump CRC16
 
-	qboolean viswarn;	 // for Mod_DecompressVis()
 	qboolean bogus_tree; // BSP node tree doesn't visit nummodelsurfaces surfaces
 
 	int bspversion;
@@ -928,6 +932,36 @@ qboolean Mod_GetMD5StockAxeEdge (const qmodel_t *mod, const aliashdr_t *selected
 qboolean  Mod_GetAlkalineAxeEdge (qmodel_t *mod, int skinnum, stockaxe_edge_t *out);
 /* Exact Copper ready-pose MDL under v_axe.mdl or v_axe2.mdl. */
 qboolean  Mod_GetCopperAxeEdge (qmodel_t *mod, int skinnum, stockaxe_edge_t *out);
+#define HROT_SICKLE_READY_FRAME 10
+
+static inline uint32_t Mod_HrotSickleSourceCRC (const qmodel_t *mod)
+{
+	if (mod && !strcmp (mod->name, "progs/v_sickle.mdl"))
+		return 0xc34f3466u;
+	if (mod && !strcmp (mod->name, "progs/v_goldsickle.mdl"))
+		return 0x0a6132d0u;
+	return 0;
+}
+
+/* Query the cached edge for the caller's selected MDL and skin. */
+static inline qboolean Mod_GetHrotSickleEdge (const qmodel_t *mod,
+	const aliashdr_t *selected, int skinnum, stockaxe_edge_t *out)
+{
+	const uint32_t crc = Mod_HrotSickleSourceCRC (mod);
+
+	if (!out)
+		return false;
+	memset (out, 0, sizeof (*out));
+	if (!crc || mod->needload || mod->type != mod_alias || !selected ||
+		selected != (const aliashdr_t *)mod->extradata[PV_QUAKE1] ||
+		selected->poseverttype != PV_QUAKE1 ||
+		skinnum < 0 || skinnum >= selected->numskins ||
+		!mod->stockaxe_edge.valid || mod->stockaxe_edge.source_crc32 != crc)
+		return false;
+	*out = mod->stockaxe_edge;
+	return true;
+}
+
 qboolean  Mod_GetQBJ3BerserkPalmCentroid (const qmodel_t *mod, int hand,
 	int pose, vec3_t out);
 

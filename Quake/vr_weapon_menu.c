@@ -38,6 +38,7 @@ typedef struct {
 	float top;
 	float width;
 	float height;
+	int art; /* desktop wheel art (wwheel.txt icons), -1 for none */
 } vr_weapon_menu_visible_t;
 
 static const vr_weapon_menu_entry_t vr_weapon_menu_stock_entries[] = {
@@ -132,6 +133,57 @@ static const vr_weapon_menu_profile_entry_t vr_weapon_menu_ad_profile[] = {
 	VR_NATIVE_PROFILE(STAT_ITEMS, 64, 8, "LIGHTNING", "progs/g_light.mdl", "progs/v_light.mdl", STAT_CELLS, 100)
 };
 
+static const vr_weapon_menu_profile_entry_t vr_weapon_menu_hrot_profile[] = {
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_AXE, 1, "SICKLE", "progs/g_sickle.mdl", "progs/v_sickle.mdl", -1, 0),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_SHOTGUN, 2, "SOVIET SHOTGUN", "progs/g_shotgun.mdl", "progs/v_shotgun.mdl", STAT_SHELLS, 100),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_SUPER_SHOTGUN, 3, "BRNO SHOTGUN", "progs/g_ssg.mdl", "progs/v_ssg.mdl", STAT_SHELLS, 100),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_NAILGUN, 4, "SUBMACHINE GUN", "progs/g_smg.mdl", "progs/v_smg.mdl", STAT_NAILS, 300),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_SUPER_NAILGUN, 5, "HUSSITE CROSSBOW", "progs/g_crossbow.mdl", "progs/v_crossbow.mdl", STAT_NAILS, 300),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_GRENADE_LAUNCHER, 6, "LANDMINE", "progs/g_mine.mdl", "progs/v_mine.mdl", STAT_ROCKETS, 50),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_ROCKET_LAUNCHER, 7, "HAND CANNON", "progs/g_cannon.mdl", "progs/v_cannon.mdl", STAT_ROCKETS, 50),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_LIGHTNING, 8, "LIGHTNING GUN", "progs/g_tesla.mdl", "progs/v_tesla.mdl", STAT_CELLS, 200)
+};
+
+static const vr_weapon_menu_profile_entry_t vr_weapon_menu_mcj2_profile[] = {
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_AXE, 1, "PICKAXE", "progs/g_axe.mdl", "progs/v_axe2.mdl", -1, 0),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_SHOTGUN, 2, "SHOTGUN", "progs/g_shotgn.mdl", "progs/v_shot.mdl", STAT_SHELLS, 100),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_SUPER_SHOTGUN, 3, "SUPER SHOTGUN", "progs/g_shot.mdl", "progs/v_shot2.mdl", STAT_SHELLS, 100),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_NAILGUN, 4, "SPUD LAUNCHER", "progs/g_nail.mdl", "progs/v_nail.mdl", STAT_NAILS, 200),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_SUPER_NAILGUN, 5, "SUPER SPUD LAUNCHER", "progs/g_nail2.mdl", "progs/v_nail2.mdl", STAT_NAILS, 200),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_GRENADE_LAUNCHER, 6, "FIRE CRACKER", "progs/g_rock.mdl", "progs/v_rock.mdl", STAT_ROCKETS, 100),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_ROCKET_LAUNCHER, 7, "RIBCAGE", "progs/g_rock2.mdl", "progs/v_rock2.mdl", STAT_ROCKETS, 100),
+	VR_NATIVE_PROFILE(STAT_ITEMS, IT_LIGHTNING, 8, "SOUL STAFF", "progs/g_light.mdl", "progs/v_light.mdl", STAT_CELLS, 100)
+};
+
+/* OUM's published QuakeC stores ownership and selection separately from .items
+ * and .weapon. Its axe, chainsaw and single shotgun all share .weapon 4096. */
+enum
+{
+	VR_OUM_AXE = 1, VR_OUM_SHOTGUN = 2, VR_OUM_SUPER_SHOTGUN = 4,
+	VR_OUM_NAILGUN = 8, VR_OUM_SUPER_NAILGUN = 16, VR_OUM_GRENADE = 32,
+	VR_OUM_ROCKET = 64, VR_OUM_LIGHTNING = 128, VR_OUM_PLASMA = 256,
+	VR_OUM_ANTISHAMBLER = 512, VR_OUM_CHAINSAW = 1024
+};
+
+#define VR_OUM_PROFILE(bit, impulse, label, model, held, ammo, max) \
+	{bit, 0, impulse, label, model, STAT_VR_WEAPONS, bit, STAT_VR_WEAPON2, bit, ammo, max, held}
+
+static const vr_weapon_menu_profile_entry_t vr_weapon_menu_oum_profile[] = {
+	VR_OUM_PROFILE(VR_OUM_AXE, 1, "AXE", "progs/v_axe.mdl", "progs/v_axe.mdl", -1, 0),
+	VR_OUM_PROFILE(VR_OUM_CHAINSAW, 1, "CHAINSAW", "progs/g_saw.mdl", "progs/v_saw.mdl", -1, 0),
+	VR_OUM_PROFILE(VR_OUM_SHOTGUN, 2, "SHOTGUN", "progs/g_shotgn.mdl", "progs/v_shot.mdl", STAT_SHELLS, 100),
+	VR_OUM_PROFILE(VR_OUM_SUPER_SHOTGUN, 2, "RIOT CONTROLLER", "progs/g_dshot.mdl", "progs/v_dshot.mdl", STAT_SHELLS, 100),
+	VR_OUM_PROFILE(VR_OUM_ANTISHAMBLER, 3, "ANTI-SHAMBLER", "progs/g_asha.mdl", "progs/v_asha.mdl", STAT_CELLS, 100),
+	VR_OUM_PROFILE(VR_OUM_NAILGUN, 4, "NAILGUN", "progs/g_nail.mdl", "progs/v_nail.mdl", STAT_NAILS, 200),
+	VR_OUM_PROFILE(VR_OUM_SUPER_NAILGUN, 4, "SUPER NAILGUN", "progs/g_nail2.mdl", "progs/v_nail2.mdl", STAT_NAILS, 200),
+	VR_OUM_PROFILE(VR_OUM_PLASMA, 5, "PLASMA GUN", "progs/g_plasma.mdl", "progs/v_plasma.mdl", STAT_CELLS, 100),
+	VR_OUM_PROFILE(VR_OUM_GRENADE, 6, "GRENADE LAUNCHER", "progs/g_rock.mdl", "progs/v_rock.mdl", STAT_ROCKETS, 100),
+	VR_OUM_PROFILE(VR_OUM_ROCKET, 7, "ROCKET LAUNCHER", "progs/g_rock2.mdl", "progs/v_rock2.mdl", STAT_ROCKETS, 100),
+	VR_OUM_PROFILE(VR_OUM_LIGHTNING, 8, "LIGHTNING GUN", "progs/g_light.mdl", "progs/v_light.mdl", STAT_CELLS, 100)
+};
+
+#undef VR_OUM_PROFILE
+
 /* pak2 my_progs/weapons.qc: eight native selectors, twelve held identities.
  * AD upgrades replace their parent slot; they are not additional commands. */
 static const vr_weapon_menu_profile_entry_t vr_weapon_menu_peril_profile[] = {
@@ -173,6 +225,9 @@ static const vr_weapon_menu_profile_entry_t vr_weapon_menu_dwell_profile[] = {
 	{512, 0, 32, "RIFLE", "progs/g_rifle.mdl", STAT_VR_MODITEMS, 32, STAT_ACTIVEWEAPON, 512, STAT_SHELLS, 100, "progs/v_rifle.mdl"}
 };
 
+enum {VR_ALKALINE_SAW = 256, VR_ALKALINE_PLASMA = 512,
+	VR_ALKALINE_LASER = 1024, VR_ALKALINE_MINE = 8192};
+
 static const vr_weapon_menu_profile_entry_t vr_weapon_menu_alkaline_profile[] = {
 	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 4096, 1, "AXE", "progs/g_axe_alk.mdl", "progs/v_alkaxe20fps.mdl", -1, 0),
 	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 1, 2, "SHOTGUN", "progs/g_shotgn.mdl", "progs/v_shot40fps.mdl", STAT_SHELLS, 100),
@@ -182,10 +237,35 @@ static const vr_weapon_menu_profile_entry_t vr_weapon_menu_alkaline_profile[] = 
 	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 16, 6, "GRENADE", "progs/g_rock.mdl", "progs/v_rock_40fps.mdl", STAT_ROCKETS, 100),
 	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 32, 7, "ROCKET", "progs/g_rock2.mdl", "progs/v_rock2_40fps.mdl", STAT_ROCKETS, 100),
 	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 64, 228, "LIGHTNING", "progs/g_light.mdl", "progs/v_light.mdl", STAT_CELLS, 100),
-	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 256, 226, "SAW", "progs/g_saw.mdl", "progs/v_saw.mdl", -1, 0),
-	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 512, 227, "PLASMA", "progs/g_plasma.mdl", "progs/v_plasma.mdl", STAT_CELLS, 100),
-	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 1024, 225, "LASER", "progs/g_laserg.mdl", "progs/v_laserg40fps.mdl", STAT_CELLS, 100),
-	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, 8192, 229, "MINE", "progs/g_mine.mdl", "progs/v_mine_40fps.mdl", STAT_ROCKETS, 100)
+	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, VR_ALKALINE_SAW, 226, "SAW", "progs/g_saw.mdl", "progs/v_saw.mdl", -1, 0),
+	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, VR_ALKALINE_PLASMA, 227, "PLASMA", "progs/g_plasma.mdl", "progs/v_plasma.mdl", STAT_CELLS, 100),
+	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, VR_ALKALINE_LASER, 225, "LASER", "progs/g_laserg.mdl", "progs/v_laserg40fps.mdl", STAT_CELLS, 100),
+	VR_NATIVE_PROFILE(STAT_VR_WEAPONS, VR_ALKALINE_MINE, 229, "MINE", "progs/g_mine.mdl", "progs/v_mine_40fps.mdl", STAT_ROCKETS, 100)
+};
+
+/* W_ChangeSlot searches forward from the held weapon or the start of the
+ * requested slot when a different slot is held. Each group uses one pool. */
+typedef struct {
+	int impulse;
+	size_t count;
+	int selectors[3];
+} vr_weapon_menu_alkaline_cycle_t;
+
+static const vr_weapon_menu_alkaline_cycle_t vr_weapon_menu_alkaline_cycles[] = {
+	{1, 2, {IT_AXE, VR_ALKALINE_SAW}},
+	{6, 2, {IT_GRENADE_LAUNCHER, VR_ALKALINE_MINE}},
+	{8, 3, {IT_LIGHTNING, VR_ALKALINE_LASER, VR_ALKALINE_PLASMA}},
+};
+
+enum {VR_NE_RUINS_BOOK = 128, VR_NE_RUINS_LONGSWORD = 512, VR_NE_RUINS_QUADBARREL = 1024};
+
+static const vr_weapon_menu_profile_entry_t vr_weapon_menu_ne_ruins_profile[] = {
+	VR_NATIVE_PROFILE(STAT_VR_ITEMS2, VR_NE_RUINS_QUADBARREL, 3,
+		"QUAD-BARREL SHOTGUN", "progs/g_shot4.mdl", "progs/v_shot4.mdl", STAT_SHELLS, 100),
+	VR_NATIVE_PROFILE(STAT_ITEMS, VR_NE_RUINS_BOOK, 250,
+		"SPELLBOOK", "progs/book.mdl", "progs/v_book.mdl", -1, 0),
+	VR_NATIVE_PROFILE(STAT_ITEMS, VR_NE_RUINS_ANCIENT_LIGHTNING, 8,
+		"ANCIENT LIGHTNING", "progs/v_axe.mdl", "progs/v_axe.mdl", STAT_CELLS, 100)
 };
 
 static const vr_weapon_menu_profile_entry_t vr_weapon_menu_enyo_profile[] = {
@@ -374,6 +454,246 @@ static qmodel_t *vr_weapon_menu_worldmodel;
 static int vr_weapon_menu_viewentity;
 static char vr_weapon_menu_mapname[sizeof (cl.mapname)];
 
+/* ------------------------------------------------------------------------
+ * Desktop wheel. Its look and behaviour follow the 2021 rerelease's weapon
+ * wheel, and the tunables keep that wheel's cvar names and defaults: a ring
+ * at ww_screen_frac_x/y of the screen, ww_size virtual pixels tall, that
+ * fades in while its icons fly in from 2.5 to 1.35 arrow radii; the selected
+ * icon lifts off its drop shadow, unavailable ones are shaded, an arrow in
+ * the hub points at the selection, and the hub shows its ammo. In single
+ * player the game slows while it is open.
+ * ------------------------------------------------------------------------ */
+cvar_t ww_timer_speed = {"ww_timer_speed", "3.0", CVAR_ARCHIVE};
+cvar_t ww_size = {"ww_size", "640.0", CVAR_ARCHIVE};
+cvar_t ww_screen_frac_x = {"ww_screen_frac_x", "0.76", CVAR_ARCHIVE};
+cvar_t ww_screen_frac_y = {"ww_screen_frac_y", "0.5", CVAR_ARCHIVE};
+cvar_t ww_arrow_offset = {"ww_arrow_offset", "102.0", CVAR_ARCHIVE};
+cvar_t ww_ammo_size = {"ww_ammo_size", "24.0", CVAR_ARCHIVE};
+cvar_t ww_underpic_nudge_amount = {"ww_underpic_nudge_amount", "4.0", CVAR_ARCHIVE};
+cvar_t ww_popout_amount = {"ww_popout_amount", "4.0", CVAR_ARCHIVE};
+cvar_t ww_popout_speed = {"ww_popout_speed", "7.2", CVAR_ARCHIVE};
+cvar_t ww_unavailable_shade_value = {"ww_unavailable_shade_value", "80", CVAR_ARCHIVE};
+cvar_t ww_slowmo = {"ww_slowmo", "1", CVAR_ARCHIVE};
+
+/* Ring proportions in wheel units (ww_size tall): the background is drawn
+ * VR_WW_BACKGROUND wide; its ring spans VR_WW_RING_INNER..VR_WW_RING_OUTER. */
+#define VR_WW_BACKGROUND 537.6f
+#define VR_WW_RING_INNER 101.5f
+#define VR_WW_RING_OUTER 178.5f
+#define VR_WW_ICON_HALF_W 48.0f
+#define VR_WW_ICON_HALF_H 32.0f
+#define VR_WW_RING_TEX 256
+/* Weapons past the first eight go on a second, outer ring. */
+#define VR_WW_RING_CAPACITY 8
+#define VR_WW_RING2_STEP 105.0f
+#define VR_WW_RING2_OUTER 285.0f
+
+typedef struct
+{
+	int weaponnum;
+	int slot;
+	char icon[MAX_QPATH];
+	char icon_sel[MAX_QPATH];
+	qboolean icon_exists, icon_sel_exists;
+	qpic_t *pic, *pic_sel; /* resolved each frame on the main thread */
+} vr_ww_art_t;
+
+static vr_ww_art_t vr_ww_art[VR_WEAPON_MENU_MAX_ENTRIES];
+static int vr_ww_art_count;
+
+typedef struct
+{
+	double last_time;
+	float fade;
+	float arrow;
+	qboolean arrow_valid;
+	int popout_id[VR_WEAPON_MENU_MAX_ENTRIES];
+	float popout[VR_WEAPON_MENU_MAX_ENTRIES];
+} vr_ww_anim_t;
+
+static vr_ww_anim_t vr_ww_anim;
+static qboolean vr_ww_two_rings;
+/* The desktop pointer is virtual: the wheel centre plus the cursor's motion
+ * since its first report after opening, so it works where the cursor cannot
+ * be moved to the wheel (some Wayland compositors refuse warps). */
+static qboolean vr_ww_origin_valid;
+static int vr_ww_origin_x, vr_ww_origin_y, vr_ww_raw_x, vr_ww_raw_y;
+static qpic_t *vr_ww_ring[2];
+static byte vr_ww_ring_rgba[2][VR_WW_RING_TEX * VR_WW_RING_TEX * 4];
+
+typedef struct
+{
+	float cx, cy, s;
+} vr_ww_geometry_t;
+
+static float VR_WeaponMenu_WWValue (const cvar_t *var, float fallback, float lo, float hi)
+{
+	return isfinite (var->value) && var->value >= lo && var->value <= hi ? var->value : fallback;
+}
+
+/* Wheel centre and pixels per wheel unit; the ring is kept on screen. */
+static vr_ww_geometry_t VR_WeaponMenu_DesktopGeometry (void)
+{
+	vr_ww_geometry_t g;
+	const float size = VR_WeaponMenu_WWValue (&ww_size, 640.0f, 64.0f, 8192.0f);
+	const float w = (float)q_max (glwidth, 1), h = (float)q_max (glheight, 1);
+	float half;
+	g.s = q_min (w, h) / size;
+	g.cx = VR_WeaponMenu_WWValue (&ww_screen_frac_x, 0.76f, 0.0f, 1.0f) * w;
+	g.cy = VR_WeaponMenu_WWValue (&ww_screen_frac_y, 0.5f, 0.0f, 1.0f) * h;
+	half = (vr_ww_two_rings ? VR_WW_RING2_OUTER : VR_WW_RING_OUTER) * g.s;
+	if (w > 2.0f * half)
+		g.cx = CLAMP (half, g.cx, w - half);
+	if (h > 2.0f * half)
+		g.cy = CLAMP (half, g.cy, h - half);
+	return g;
+}
+
+/* Icons fly in from 2.5 to 1.35 arrow offsets as the wheel fades in. */
+static float VR_WeaponMenu_DesktopSlotRadius (float fade)
+{
+	const float arrow = VR_WeaponMenu_WWValue (&ww_arrow_offset, 102.0f, 0.0f, 4096.0f);
+	return arrow * (2.5f + (1.35f - 2.5f) * CLAMP (0.0f, fade, 1.0f));
+}
+
+/* Slot angle as the rerelease lays them out: slot 0 at the top, then
+ * counter-clockwise; the offset from the centre is (-sin a, -cos a). */
+static float VR_WeaponMenu_DesktopSlotAngle (const vr_weapon_menu_visible_t *visible,
+	const vr_ww_geometry_t *g)
+{
+	return atan2f (-(visible->center_x - g->cx), -(visible->center_y - g->cy));
+}
+
+static int VR_WeaponMenu_FindArt (const vr_weapon_menu_entry_t *entry, const qpic_t *stock_icon)
+{
+	/* Only where the stock icon fits (a stock weapon bit), or the stock axe. */
+	if (!entry || (!stock_icon && entry->selector != IT_AXE))
+		return -1;
+	for (int i = 0; i < vr_ww_art_count; ++i)
+		if (vr_ww_art[i].weaponnum == entry->selector &&
+			(vr_ww_art[i].icon_exists || vr_ww_art[i].icon_sel_exists))
+			return i;
+	return -1;
+}
+
+/* wwheel.txt icons (the rerelease ships them in its id1 pak). Inherited files
+ * count too: they only decorate stock weapon bits. */
+static void VR_WeaponMenu_LoadWheelArt (void)
+{
+	byte *data = COM_LoadFile ("wwheel.txt", NULL);
+	const char *cursor = (const char *)data;
+	char token[MAX_QPATH];
+	qboolean parse_error = false;
+	vr_ww_art_t current;
+
+	vr_ww_art_count = 0;
+	memset (vr_ww_art, 0, sizeof (vr_ww_art));
+	if (!data)
+		return;
+	memset (&current, 0, sizeof (current));
+	while (vr_ww_art_count < VR_WEAPON_MENU_MAX_ENTRIES)
+	{
+		const char *next = COM_ParseExBuffer (cursor, CPE_NOTRUNC, token, sizeof (token), &parse_error);
+		if (!next || parse_error)
+			break;
+		cursor = next;
+		if (!q_strcasecmp (token, "slot"))
+		{
+			if (!(next = COM_ParseExBuffer (cursor, CPE_NOTRUNC, token, sizeof (token), &parse_error)) ||
+				parse_error)
+				break;
+			cursor = next;
+			memset (&current, 0, sizeof (current));
+			current.slot = atoi (token);
+		}
+		else if (!strcmp (token, "}"))
+		{
+			if (current.weaponnum > 0)
+			{
+				current.icon_exists = current.icon[0] && COM_FileExists (current.icon, NULL);
+				current.icon_sel_exists = current.icon_sel[0] && COM_FileExists (current.icon_sel, NULL);
+				vr_ww_art[vr_ww_art_count++] = current;
+			}
+			memset (&current, 0, sizeof (current));
+		}
+		else if (!q_strcasecmp (token, "weaponnum") || !q_strcasecmp (token, "icon") ||
+			!q_strcasecmp (token, "icon_sel"))
+		{
+			char key[16];
+			q_strlcpy (key, token, sizeof (key));
+			if (!(next = COM_ParseExBuffer (cursor, CPE_NOTRUNC, token, sizeof (token), &parse_error)) ||
+				parse_error)
+				break;
+			cursor = next;
+			if (!q_strcasecmp (key, "weaponnum"))
+				current.weaponnum = atoi (token);
+			else if (!q_strcasecmp (key, "icon"))
+				q_strlcpy (current.icon, token, sizeof (current.icon));
+			else
+				q_strlcpy (current.icon_sel, token, sizeof (current.icon_sel));
+		}
+	}
+	Mem_Free (data);
+}
+
+/* A dark ring with a soft drop shadow and a grey hub, in the proportions of
+ * the rerelease's wheel background (which is not redistributable). */
+/* Background width in wheel units for a band ending at outer_units. */
+static float VR_WeaponMenu_RingBackground (float outer_units)
+{
+	return VR_WW_BACKGROUND * outer_units / VR_WW_RING_OUTER;
+}
+
+static void VR_WeaponMenu_BuildRing (byte *rgba, float outer_units)
+{
+	const float half = 0.5f * VR_WeaponMenu_RingBackground (outer_units);
+	const float outer = outer_units / half;
+	const float inner = VR_WW_RING_INNER / half;
+	const float px = 2.0f / VR_WW_RING_TEX;
+	for (int y = 0; y < VR_WW_RING_TEX; ++y)
+		for (int x = 0; x < VR_WW_RING_TEX; ++x)
+		{
+			byte *out = &rgba[(y * VR_WW_RING_TEX + x) * 4];
+			const float u = (x + 0.5f) * px - 1.0f, v = (y + 0.5f) * px - 1.0f;
+			const float r = sqrtf (u * u + v * v);
+			unsigned hash = (unsigned)(x / 2) * 73856093u ^ (unsigned)(y / 2) * 19349663u;
+			float noise, ring, hub, shadow, a, cr, cg, cb;
+			hash = (hash ^ (hash >> 13)) * 1274126177u;
+			noise = (float)(hash & 255) / 255.0f;
+			ring = CLAMP (0.0f, (outer - r) / px + 0.5f, 1.0f) * CLAMP (0.0f, (r - inner) / px + 0.5f, 1.0f);
+			hub = CLAMP (0.0f, (inner - r) / px + 0.5f, 1.0f);
+			shadow = r > outer ? q_max (0.0f, 1.0f - (r - outer) / 0.22f) : 0.0f;
+			shadow *= shadow;
+			/* Brown leather with green-black flecks; darker rims. */
+			{
+				const float rim = q_min (fabsf (r - outer), fabsf (r - inner));
+				const float edge = rim < 0.025f ? 0.55f + 18.0f * rim : 1.0f;
+				cr = (24.0f + 12.0f * noise) * edge;
+				cg = (17.0f + 9.0f * noise + (noise > 0.88f ? 8.0f : 0.0f)) * edge;
+				cb = (12.0f + 6.0f * noise) * edge;
+			}
+			/* Inner shadow just inside the hub's edge. */
+			{
+				const float depth = CLAMP (0.0f, (inner - r) / 0.06f, 1.0f);
+				const float g = 22.0f + 14.0f * depth;
+				cr = cr * ring + g * hub;
+				cg = cg * ring + g * hub;
+				cb = cb * ring + g * hub;
+			}
+			a = ring + hub;
+			a = a + (1.0f - a) * shadow * 0.75f;
+			if (a > 0.0f)
+			{
+				out[0] = (byte)CLAMP (0.0f, cr / q_max (a, 1e-3f), 255.0f);
+				out[1] = (byte)CLAMP (0.0f, cg / q_max (a, 1e-3f), 255.0f);
+				out[2] = (byte)CLAMP (0.0f, cb / q_max (a, 1e-3f), 255.0f);
+			}
+			else
+				out[0] = out[1] = out[2] = 0;
+			out[3] = (byte)CLAMP (0.0f, a * 255.0f, 255.0f);
+		}
+}
+
 static const vr_weapon_menu_catalog_t *VR_WeaponMenu_CurrentCatalog (void)
 {
 	return (vr_weapon_menu_has_wwheel || vr_weapon_menu_has_schema ||
@@ -543,7 +863,6 @@ static qboolean VR_WeaponMenu_AmmoStatKnown (const vr_weapon_menu_entry_t *entry
 	return rogue_row == (active >= RIT_LAVA_NAILGUN);
 }
 
-static qboolean VR_WeaponMenu_GameDirIs (const char *name);
 
 static qboolean VR_WeaponMenu_AddWWheelSlot (int weaponnum, int impulse,
 	qboolean have_entvaroffs, int entvaroffs)
@@ -576,7 +895,7 @@ static qboolean VR_WeaponMenu_AddWWheelSlot (int weaponnum, int impulse,
 		vr_weapon_menu_wwheel_labels[index];
 	entry->selector = weaponnum;
 	entry->impulse = impulse;
-	entry->owned_stat = VR_WeaponMenu_GameDirIs ("enyo") ? STAT_VR_WEAPONS : STAT_ITEMS;
+	entry->owned_stat = COM_CurrentModIs ("enyo") ? STAT_VR_WEAPONS : STAT_ITEMS;
 	entry->owned_mask = weaponnum;
 	entry->active_stat = STAT_ACTIVEWEAPON;
 	entry->active_mask = weaponnum;
@@ -754,7 +1073,7 @@ static void VR_WeaponMenu_ApplySchemaMetadata (
 			sizeof (vr_weapon_menu_schema_models[index]));
 		entry->model_path = vr_weapon_menu_schema_models[index];
 		if (entry->label == vr_weapon_menu_wwheel_labels[index] &&
-			!(entry->game_profile && VR_WeaponMenu_GameDirIs ("peril3.0") &&
+			!(entry->game_profile && COM_CurrentModIs ("peril3.0") &&
 			  ((entry->schema_fields | fields) & VR_SCHEMA_WHEEL_VIEWMODEL)))
 			VR_WeaponMenu_SchemaLabel (vr_weapon_menu_wwheel_labels[index],
 				sizeof (vr_weapon_menu_wwheel_labels[index]), schema->model_path, entry->id);
@@ -764,7 +1083,7 @@ static void VR_WeaponMenu_ApplySchemaMetadata (
 		q_strlcpy (vr_weapon_menu_held_models[index], schema->viewmodel_path,
 			sizeof (vr_weapon_menu_held_models[index]));
 		entry->viewmodel_path = vr_weapon_menu_held_models[index];
-		if (entry->game_profile && VR_WeaponMenu_GameDirIs ("peril3.0"))
+		if (entry->game_profile && COM_CurrentModIs ("peril3.0"))
 		{
 			/* An authored held identity may replace a native upgrade entirely. */
 			VR_WeaponMenu_SchemaLabel (vr_weapon_menu_wwheel_labels[index],
@@ -779,7 +1098,20 @@ static void VR_WeaponMenu_ApplySchemaMetadata (
 	if (fields & VR_SCHEMA_WHEEL_BITMASK)
 		entry->selector = schema->bitmask;
 	if (fields & VR_SCHEMA_WHEEL_IMPULSE)
-		entry->impulse = schema->impulse;
+	{
+		/* Shipped Alkaline/LimJam declarations used 224 for the saw
+		 * and 226 for the mine. QuakeC dispatches 226 and 229. */
+		const qboolean stale_alkaline_impulse = entry->game_profile &&
+			VR_ProgsIdentityCurrent ()->family == VR_PROGS_FAMILY_ALKALINE &&
+			(fields & (VR_SCHEMA_WHEEL_BITMASK | VR_SCHEMA_WHEEL_MODEL)) ==
+				(VR_SCHEMA_WHEEL_BITMASK | VR_SCHEMA_WHEEL_MODEL) &&
+			((schema->bitmask == VR_ALKALINE_SAW && schema->impulse == 224 &&
+			  !q_strcasecmp (schema->model_path, "progs/g_saw.mdl")) ||
+			 (schema->bitmask == VR_ALKALINE_MINE && schema->impulse == 226 &&
+			  !q_strcasecmp (schema->model_path, "progs/g_mine.mdl")));
+		if (!stale_alkaline_impulse)
+			entry->impulse = schema->impulse;
+	}
 	if ((fields & VR_SCHEMA_WHEEL_SCALE) && isfinite (schema->scale) && schema->scale > 0.0f)
 		entry->model_scale = schema->scale;
 	if (fields & VR_SCHEMA_WHEEL_OFFSET)
@@ -905,7 +1237,7 @@ static void VR_WeaponMenu_ApplySchema (
 	{
 		/* Peril's copied offset-only profile is calibration input, not a
 		 * held-identity override for the native upgradeable wheel slots. */
-		if (VR_WeaponMenu_GameDirIs ("peril3.0") &&
+		if (COM_CurrentModIs ("peril3.0") &&
 			!(schemas[s].wheel.fields & ~VR_SCHEMA_WHEEL_VIEWMODEL))
 			continue;
 		if (VR_WeaponMenu_AddSchemaEntry (&schemas[s].wheel))
@@ -913,22 +1245,16 @@ static void VR_WeaponMenu_ApplySchema (
 	}
 }
 
-static qboolean VR_WeaponMenu_GameDirIs (const char *name)
-{
-	const char *game = COM_SkipPath (com_gamedir);
-	return game && name && !q_strcasecmp (game, name);
-}
-
 static qboolean VR_WeaponMenu_IsSnackGame (void)
 {
-	return VR_WeaponMenu_GameDirIs ("snack") ||
-		VR_WeaponMenu_GameDirIs ("snack3");
+	return COM_CurrentModIs ("snack") ||
+		COM_CurrentModIs ("snack3");
 }
 
 static qboolean VR_WeaponMenu_IsMjolnirGame (void)
 {
-	return VR_WeaponMenu_GameDirIs ("mjolnir") ||
-		VR_WeaponMenu_GameDirIs ("mjolnir1.0");
+	return COM_CurrentModIs ("mjolnir") ||
+		COM_CurrentModIs ("mjolnir1.0");
 }
 
 static vr_progs_family_t VR_WeaponMenu_Family (void)
@@ -941,17 +1267,17 @@ static vr_progs_family_t VR_WeaponMenu_Family (void)
  * byte-for-byte but owns its own replacement roster and profile. */
 static qboolean VR_WeaponMenu_IsADWeaponGame (void)
 {
-	if (VR_WeaponMenu_GameDirIs ("peril3.0") || VR_WeaponMenu_IsMjolnirGame ())
+	if (COM_CurrentModIs ("peril3.0") || VR_WeaponMenu_IsMjolnirGame ())
 		return false;
-	return VR_WeaponMenu_GameDirIs ("ad") ||
-		VR_WeaponMenu_GameDirIs ("hwjam2") ||
+	return COM_CurrentModIs ("ad") ||
+		COM_CurrentModIs ("hwjam2") ||
 		VR_WeaponMenu_Family () == VR_PROGS_FAMILY_AD;
 }
 
 static qboolean VR_WeaponMenu_UsesADWeaponUpgrades (void)
 {
 	return VR_WeaponMenu_IsADWeaponGame () ||
-		VR_WeaponMenu_GameDirIs ("peril3.0");
+		COM_CurrentModIs ("peril3.0");
 }
 
 static int VR_WeaponMenu_ProfileAmmoMaxStat (int ammo_stat)
@@ -1111,9 +1437,49 @@ static void VR_WeaponMenu_AddProfile (
 		VR_WeaponMenu_AddProfileEntry (&profile[i]);
 }
 
+static const vr_weapon_menu_alkaline_cycle_t *VR_WeaponMenu_AlkalineCycle (int selector)
+{
+	for (size_t i = 0; i < countof (vr_weapon_menu_alkaline_cycles); ++i)
+	{
+		const vr_weapon_menu_alkaline_cycle_t *cycle = &vr_weapon_menu_alkaline_cycles[i];
+		for (size_t j = 0; j < cycle->count; ++j)
+			if (cycle->selectors[j] == selector)
+				return cycle;
+	}
+	return NULL;
+}
+
+static void VR_WeaponMenu_AddAlkalineProfile (const vr_progs_identity_t *identity)
+{
+	for (size_t i = 0; i < countof (vr_weapon_menu_alkaline_profile); ++i)
+	{
+		vr_weapon_menu_profile_entry_t entry = vr_weapon_menu_alkaline_profile[i];
+		if (identity->family == VR_PROGS_FAMILY_ALKALINE)
+		{
+			const vr_weapon_menu_alkaline_cycle_t *cycle =
+				VR_WeaponMenu_AlkalineCycle (entry.selector);
+			/* In the table-based builds, cases 225–230 fall through
+			 * to axe. Slot cycling and the final case 231 work. */
+			if (entry.selector == IT_AXE)
+				entry.impulse = 231;
+			else if (identity->alkaline_slot_cycle && cycle)
+				entry.impulse = cycle->impulse;
+			else if (entry.selector == IT_GRENADE_LAUNCHER)
+				entry.impulse = 230;
+			else if (entry.selector == IT_SUPER_NAILGUN && identity->alkaline_nail3_v2)
+				entry.viewmodel_path = "progs/v_nail3_v2.mdl";
+		}
+		VR_WeaponMenu_AddProfileEntry (&entry);
+	}
+}
+
 static void VR_WeaponMenu_LoadBuiltinProfiles (void)
 {
-	const qboolean peril = VR_WeaponMenu_GameDirIs ("peril3.0");
+	const vr_progs_identity_t *identity = VR_ProgsIdentityCurrent ();
+	const qboolean peril = COM_CurrentModIs ("peril3.0");
+	const qboolean mcj2 = COM_CurrentModIs ("mcj2");
+	const qboolean alkaline = identity->family == VR_PROGS_FAMILY_ALKALINE ||
+		COM_CurrentModIs ("alk") || COM_CurrentModIs ("limjam");
 	if (peril)
 		VR_WeaponMenu_AddProfile (vr_weapon_menu_peril_profile,
 			sizeof (vr_weapon_menu_peril_profile) / sizeof (vr_weapon_menu_peril_profile[0]));
@@ -1124,20 +1490,21 @@ static void VR_WeaponMenu_LoadBuiltinProfiles (void)
 		VR_WeaponMenu_AddProfile (vr_weapon_menu_snack_profile,
 			sizeof (vr_weapon_menu_snack_profile) /
 			sizeof (vr_weapon_menu_snack_profile[0]));
-	if (VR_WeaponMenu_GameDirIs ("dwell") ||
-		VR_WeaponMenu_GameDirIs ("dwellv2p2"))
+	if (COM_CurrentModIs ("dwell") ||
+		COM_CurrentModIs ("dwellv2p2"))
 		VR_WeaponMenu_AddProfile (vr_weapon_menu_dwell_profile,
 			sizeof (vr_weapon_menu_dwell_profile) /
 			sizeof (vr_weapon_menu_dwell_profile[0]));
-	if (VR_WeaponMenu_GameDirIs ("alk") || VR_WeaponMenu_GameDirIs ("limjam"))
-		VR_WeaponMenu_AddProfile (vr_weapon_menu_alkaline_profile,
-			sizeof (vr_weapon_menu_alkaline_profile) /
-			sizeof (vr_weapon_menu_alkaline_profile[0]));
-	if (VR_WeaponMenu_GameDirIs ("enyo"))
+	if (alkaline)
+		VR_WeaponMenu_AddAlkalineProfile (identity);
+	if (mcj2)
+		VR_WeaponMenu_AddProfile (vr_weapon_menu_mcj2_profile,
+			countof (vr_weapon_menu_mcj2_profile));
+	if (COM_CurrentModIs ("enyo"))
 		VR_WeaponMenu_AddProfile (vr_weapon_menu_enyo_profile,
 			sizeof (vr_weapon_menu_enyo_profile) /
 			sizeof (vr_weapon_menu_enyo_profile[0]));
-	if (VR_WeaponMenu_GameDirIs ("qbj3"))
+	if (COM_CurrentModIs ("qbj3"))
 		VR_WeaponMenu_AddProfile (vr_weapon_menu_qbj3_profile,
 			sizeof (vr_weapon_menu_qbj3_profile) /
 			sizeof (vr_weapon_menu_qbj3_profile[0]));
@@ -1145,31 +1512,43 @@ static void VR_WeaponMenu_LoadBuiltinProfiles (void)
 		VR_WeaponMenu_AddProfile (vr_weapon_menu_mjolnir_profile,
 			sizeof (vr_weapon_menu_mjolnir_profile) /
 			sizeof (vr_weapon_menu_mjolnir_profile[0]));
-	if (VR_WeaponMenu_GameDirIs ("mg3"))
+	if (COM_CurrentModIs ("mg3"))
 		VR_WeaponMenu_AddProfile (vr_weapon_menu_mg3_profile,
 			sizeof (vr_weapon_menu_mg3_profile) /
 			sizeof (vr_weapon_menu_mg3_profile[0]));
 	/* -quoth also raises the hipnotic HUD flag; Quoth's 65536/8388608 bits are
 	 * its bomb and plasma gun, not hipnotic's proximity gun/laser cannon. */
-	if (hipnotic && !peril && VR_WeaponMenu_Family () != VR_PROGS_FAMILY_QUOTH)
+	if (hipnotic && !peril && !alkaline && identity->family != VR_PROGS_FAMILY_QUOTH)
 	{
 		/* Without a wwheel.txt the profile supplies the command; only the
 		 * rerelease progs understands the direct 225-227 impulses. */
-		if (VR_ProgsIdentityCurrent ()->rerelease)
+		if (identity->rerelease)
 			VR_WeaponMenu_AddProfile (vr_weapon_menu_hipnotic_rerelease_profile,
 				countof (vr_weapon_menu_hipnotic_rerelease_profile));
 		else
 			VR_WeaponMenu_AddProfile (vr_weapon_menu_hipnotic_profile,
 				countof (vr_weapon_menu_hipnotic_profile));
 	}
-	if (rogue && !peril)
+	if (rogue && !peril && !alkaline)
 		VR_WeaponMenu_AddProfile (vr_weapon_menu_rogue_profile,
 			sizeof (vr_weapon_menu_rogue_profile) /
 			sizeof (vr_weapon_menu_rogue_profile[0]));
 	/* Progs-identified families. Directory-specific profiles above win. */
 	if (!peril && !VR_WeaponMenu_IsMjolnirGame ())
-		switch (VR_WeaponMenu_Family ())
+		switch (identity->family)
 		{
+		case VR_PROGS_FAMILY_HROT:
+			VR_WeaponMenu_AddProfile (vr_weapon_menu_hrot_profile,
+				countof (vr_weapon_menu_hrot_profile));
+			break;
+		case VR_PROGS_FAMILY_NE_RUINS:
+			VR_WeaponMenu_AddProfile (vr_weapon_menu_ne_ruins_profile,
+				countof (vr_weapon_menu_ne_ruins_profile));
+			break;
+		case VR_PROGS_FAMILY_OUM:
+			VR_WeaponMenu_AddProfile (vr_weapon_menu_oum_profile,
+				countof (vr_weapon_menu_oum_profile));
+			break;
 		case VR_PROGS_FAMILY_DRAKE:
 			VR_WeaponMenu_AddProfile (vr_weapon_menu_drake_profile,
 				countof (vr_weapon_menu_drake_profile));
@@ -1195,12 +1574,13 @@ static void VR_WeaponMenu_LoadBuiltinProfiles (void)
 		}
 	/* Only the primary's verified complete families suppress stock guesses.
 	 * Drake's arsenal replaces every stock slot (its HUD bits are classes). */
-	if (peril || VR_WeaponMenu_IsADWeaponGame () || VR_WeaponMenu_IsSnackGame () ||
-		(VR_WeaponMenu_Family () == VR_PROGS_FAMILY_DRAKE && !VR_WeaponMenu_IsMjolnirGame ()) ||
-		VR_WeaponMenu_GameDirIs ("alk") ||
-		VR_WeaponMenu_GameDirIs ("limjam") || VR_WeaponMenu_GameDirIs ("enyo") ||
-		VR_WeaponMenu_GameDirIs ("qbj3") || VR_WeaponMenu_GameDirIs ("dwell") ||
-		VR_WeaponMenu_GameDirIs ("dwellv2p2"))
+	if (peril || identity->family == VR_PROGS_FAMILY_HROT ||
+		VR_WeaponMenu_IsADWeaponGame () || VR_WeaponMenu_IsSnackGame () ||
+		(identity->family == VR_PROGS_FAMILY_DRAKE && !VR_WeaponMenu_IsMjolnirGame ()) ||
+		alkaline || mcj2 || identity->family == VR_PROGS_FAMILY_OUM ||
+		COM_CurrentModIs ("enyo") ||
+		COM_CurrentModIs ("qbj3") || COM_CurrentModIs ("dwell") ||
+		COM_CurrentModIs ("dwellv2p2"))
 		vr_weapon_menu_wwheel_catalog.authoritative_schema = 1;
 }
 
@@ -1347,7 +1727,8 @@ void VR_WeaponMenu_ReloadGame (void)
 	if (data)
 		Mem_Free (data);
 
-	if (!vr_weapon_menu_has_wwheel)
+	VR_WeaponMenu_LoadWheelArt ();
+	if (!vr_weapon_menu_has_wwheel && VR_WeaponMenu_Family () != VR_PROGS_FAMILY_OUM)
 		VR_WeaponMenu_SeedStock ();
 	VR_WeaponMenu_LoadBuiltinProfiles ();
 	if (VR_WeaponMenu_LoadSchema (schema_entries, &schema_count, &schema_metadata))
@@ -1568,6 +1949,11 @@ static const vr_weapon_menu_alias_t vr_weapon_menu_mg3_aliases[] = {
 	{IT_AXE, STAT_ITEMS, 128, "progs/v_hammer.mdl", "progs/g_hammer.mdl", "HAMMER", 128},
 };
 
+/* The longsword replaces the axe model under the same .weapon bit. */
+static const vr_weapon_menu_alias_t vr_weapon_menu_ne_ruins_aliases[] = {
+	{IT_AXE, STAT_VR_ITEMS2, VR_NE_RUINS_LONGSWORD, "progs/v_lsword.mdl", "progs/v_lsword.mdl", "LONG SWORD", 0},
+};
+
 /* Quoth W_SetCurrentAmmo: items2 IT_HAMMER (8) turns the axe into the hammer. */
 static const vr_weapon_menu_alias_t vr_weapon_menu_quoth_aliases[] = {
 	{IT_AXE, STAT_VR_ITEMS2, 8, "progs/v_ham.mdl", "progs/g_ham.mdl", "HAMMER", 0},
@@ -1594,13 +1980,16 @@ static const vr_weapon_menu_alias_t *VR_WeaponMenu_Aliases (
 		*count = countof (vr_weapon_menu_ad_aliases);
 		return vr_weapon_menu_ad_aliases;
 	}
-	if (VR_WeaponMenu_GameDirIs ("mg3"))
+	if (COM_CurrentModIs ("mg3"))
 	{
 		*count = countof (vr_weapon_menu_mg3_aliases);
 		return vr_weapon_menu_mg3_aliases;
 	}
 	switch (VR_WeaponMenu_IsMjolnirGame () ? VR_PROGS_FAMILY_UNKNOWN : VR_WeaponMenu_Family ())
 	{
+	case VR_PROGS_FAMILY_NE_RUINS:
+		*count = countof (vr_weapon_menu_ne_ruins_aliases);
+		return vr_weapon_menu_ne_ruins_aliases;
 	case VR_PROGS_FAMILY_QUOTH:
 		*count = countof (vr_weapon_menu_quoth_aliases);
 		return vr_weapon_menu_quoth_aliases;
@@ -1620,6 +2009,12 @@ static qboolean VR_WeaponMenu_EntryStatActiveBase (const vr_weapon_menu_entry_t 
 	if (entry->active_stat >= 0)
 	{
 		const int stat = VR_WeaponMenu_Stat (stats, num_stats, entry->active_stat);
+		if (!stat && stats == cl.stats && entry->active_stat == STAT_VR_WEAPON2 &&
+			entry->game_profile && VR_WeaponMenu_Family () == VR_PROGS_FAMILY_OUM)
+		{
+			const char *model = VR_WeaponMenu_CurrentModelPath (stats, num_stats);
+			return model && entry->viewmodel_path && !q_strcasecmp (model, entry->viewmodel_path);
+		}
 		return entry->active_mask ? (stat & entry->active_mask) != 0 : stat != 0;
 	}
 	return entry->selector != 0 &&
@@ -1667,7 +2062,7 @@ static const char *VR_WeaponMenu_EntryViewmodel (const vr_weapon_menu_entry_t *e
 	if (!(entry->schema_fields & VR_SCHEMA_WHEEL_VIEWMODEL))
 	{
 		const vr_weapon_menu_alias_t *alias;
-		if (entry->game_profile && VR_WeaponMenu_GameDirIs ("enyo") && entry->selector == 4)
+		if (entry->game_profile && COM_CurrentModIs ("enyo") && entry->selector == 4)
 			return (VR_WeaponMenu_Stat (stats, num_stats, STAT_VR_WEAPONS) & 16384) ?
 				"progs/ee_v_av72.mdl" : "progs/ee_v_smgs.mdl";
 		if ((alias = VR_WeaponMenu_EntryAlias (entry, stats, num_stats)) != NULL)
@@ -1685,7 +2080,7 @@ static const char *VR_WeaponMenu_EntryPreviewPath (const vr_weapon_menu_entry_t 
 	if (!(entry->schema_fields & VR_SCHEMA_WHEEL_MODEL))
 	{
 		const vr_weapon_menu_alias_t *alias;
-		if (entry->game_profile && VR_WeaponMenu_GameDirIs ("enyo") && entry->selector == 4)
+		if (entry->game_profile && COM_CurrentModIs ("enyo") && entry->selector == 4)
 			return (VR_WeaponMenu_Stat (stats, num_stats, STAT_VR_WEAPONS) & 16384) ?
 				"progs/ee_g_av72.mdl" : "progs/ee_g_smgs.mdl";
 		if ((alias = VR_WeaponMenu_EntryAlias (entry, stats, num_stats)) != NULL)
@@ -1705,7 +2100,7 @@ static const char *VR_WeaponMenu_EntryLabel (const vr_weapon_menu_entry_t *entry
 	const int *stats, size_t num_stats)
 {
 	const vr_weapon_menu_alias_t *alias;
-	if (entry->game_profile && VR_WeaponMenu_GameDirIs ("peril3.0"))
+	if (entry->game_profile && COM_CurrentModIs ("peril3.0"))
 	{
 		static const struct { const char *model; const char *label; } identities[] = {
 			{"progs/v_shadaxe0.mdl", "QUAKE AXE"},
@@ -1739,7 +2134,7 @@ static const char *VR_WeaponMenu_EntryLabel (const vr_weapon_menu_entry_t *entry
 static qpic_t *VR_WeaponMenu_EntryIcon (const vr_weapon_menu_entry_t *entry,
 	const int *stats, size_t num_stats)
 {
-	if (VR_WeaponMenu_GameDirIs ("peril3.0"))
+	if (COM_CurrentModIs ("peril3.0"))
 	{
 		/* gfx.wad is inherited stock art. Peril's SMGs and replacement
 		 * weapons have no correct icon in Sbar_WeaponMenuIcon's bank. */
@@ -1776,7 +2171,7 @@ static qboolean VR_WeaponMenu_EntryModelMatches (
 	}
 	if (model_path && entry->game_profile && !(entry->schema_fields & VR_SCHEMA_WHEEL_VIEWMODEL))
 	{
-		if (VR_WeaponMenu_GameDirIs ("enyo") && entry->selector == 4 &&
+		if (COM_CurrentModIs ("enyo") && entry->selector == 4 &&
 			(!q_strcasecmp (model_path, "progs/ee_v_smgs.mdl") ||
 			 !q_strcasecmp (model_path, "progs/ee_v_av72.mdl")))
 			return true;
@@ -1784,7 +2179,7 @@ static qboolean VR_WeaponMenu_EntryModelMatches (
 			((entry->selector == IT_SUPER_SHOTGUN && !q_strcasecmp (model_path, "progs/v_shot2.mdl")) ||
 			 (entry->selector == IT_LIGHTNING && !q_strcasecmp (model_path, "progs/v_light.mdl"))))
 			return true;
-		if (VR_WeaponMenu_GameDirIs ("peril3.0") && entry->selector == IT_AXE &&
+		if (COM_CurrentModIs ("peril3.0") && entry->selector == IT_AXE &&
 			(!q_strcasecmp (model_path, "progs/v_shadaxe0.mdl") ||
 			 !q_strcasecmp (model_path, "progs/v_shadaxe3.mdl")))
 			return true;
@@ -1792,7 +2187,7 @@ static qboolean VR_WeaponMenu_EntryModelMatches (
 			!q_strncasecmp (model_path, "progs/v_shadaxe", 15) &&
 			model_path[15] >= '0' && model_path[15] <= '5' && !q_strcasecmp (model_path + 16, ".mdl"))
 			return true;
-		if ((VR_WeaponMenu_GameDirIs ("dwell") || VR_WeaponMenu_GameDirIs ("dwellv2p2")) &&
+		if ((COM_CurrentModIs ("dwell") || COM_CurrentModIs ("dwellv2p2")) &&
 			((entry->selector == IT_AXE && !q_strcasecmp (model_path, "progs/v_axeb.mdl")) ||
 			 (entry->selector == IT_SUPER_NAILGUN && !q_strcasecmp (model_path, "progs/v_nail3.mdl"))))
 			return true;
@@ -1882,6 +2277,12 @@ static qboolean VR_WeaponMenu_EntryOwned (const vr_weapon_menu_entry_t *entry,
 			(VR_WeaponMenu_Stat (stats, num_stats, STAT_ITEMS) | client_items) :
 			VR_WeaponMenu_Stat (stats, num_stats, entry->owned_stat);
 		owned = entry->owned_mask ? (stat & entry->owned_mask) != 0 : stat != 0;
+		/* The Ruins checks the union of both inventory fields for spells. */
+		if (!owned && entry->owned_stat == STAT_ITEMS &&
+			(entry->selector == VR_NE_RUINS_BOOK ||
+			 entry->selector == VR_NE_RUINS_ANCIENT_LIGHTNING) &&
+			VR_WeaponMenu_Family () == VR_PROGS_FAMILY_NE_RUINS)
+			owned = (VR_WeaponMenu_Stat (stats, num_stats, STAT_VR_ITEMS2) & entry->owned_mask) != 0;
 	}
 	else if (entry->selector && !(entry->schema_fields & VR_WHEEL_OWNERSHIP_FIELDS))
 	{
@@ -1897,6 +2298,55 @@ static qboolean VR_WeaponMenu_EntryOwned (const vr_weapon_menu_entry_t *entry,
 	return owned || active;
 }
 
+static const vr_weapon_menu_alkaline_cycle_t *VR_WeaponMenu_EntryAlkalineCycle (
+	const vr_weapon_menu_entry_t *entry)
+{
+	if (!entry->game_profile || entry->owned_stat != STAT_VR_WEAPONS ||
+		!VR_ProgsIdentityCurrent ()->alkaline_slot_cycle)
+		return NULL;
+	const vr_weapon_menu_alkaline_cycle_t *cycle = VR_WeaponMenu_AlkalineCycle (entry->selector);
+	return cycle && cycle->impulse == entry->impulse ? cycle : NULL;
+}
+
+static int VR_WeaponMenu_AlkalineCycleTarget (const vr_weapon_menu_alkaline_cycle_t *cycle,
+	const int *stats, size_t num_stats)
+{
+	const int active = VR_WeaponMenu_Stat (stats, num_stats, STAT_ACTIVEWEAPON);
+	const int owned = VR_WeaponMenu_Stat (stats, num_stats, STAT_VR_WEAPONS);
+	size_t start = 0;
+	for (size_t i = 0; i < cycle->count; ++i)
+		if (cycle->selectors[i] == active)
+			start = i + 1;
+	for (size_t i = 0; i < cycle->count; ++i)
+	{
+		const int selector = cycle->selectors[(start + i) % cycle->count];
+		if (owned & selector)
+			return selector;
+	}
+	return 0;
+}
+
+static int VR_WeaponMenu_OUMCycleTarget (int impulse, const int *stats, size_t num_stats)
+{
+	const int active = VR_WeaponMenu_Stat (stats, num_stats, STAT_VR_WEAPON2);
+	const int owned = VR_WeaponMenu_Stat (stats, num_stats, STAT_VR_WEAPONS);
+	switch (impulse)
+	{
+	case 1:
+		return active != VR_OUM_CHAINSAW && (owned & VR_OUM_CHAINSAW) ?
+			VR_OUM_CHAINSAW : VR_OUM_AXE;
+	case 2:
+		return active != VR_OUM_SUPER_SHOTGUN && (owned & VR_OUM_SUPER_SHOTGUN) &&
+			VR_WeaponMenu_Stat (stats, num_stats, STAT_SHELLS) >= 2 ?
+			VR_OUM_SUPER_SHOTGUN : VR_OUM_SHOTGUN;
+	case 4:
+		return active != VR_OUM_SUPER_NAILGUN && (owned & VR_OUM_SUPER_NAILGUN) ?
+			VR_OUM_SUPER_NAILGUN : VR_OUM_NAILGUN;
+	default:
+		return 0;
+	}
+}
+
 static qboolean VR_WeaponMenu_EntrySelectable (const vr_weapon_menu_entry_t *entry,
 	qboolean active, const int *stats, size_t num_stats)
 {
@@ -1905,13 +2355,53 @@ static qboolean VR_WeaponMenu_EntrySelectable (const vr_weapon_menu_entry_t *ent
 		entry->source == VR_WEAPON_CATALOG_SOURCE_DISCOVERED ||
 		entry->impulse <= 0)
 		return false;
-	if (active || entry->ammo_stat < 0 || entry->ammo_stat == STAT_AMMO)
+	if (active)
+		return true;
+	if (entry->game_profile && entry->active_stat == STAT_VR_WEAPON2 &&
+		VR_WeaponMenu_Family () == VR_PROGS_FAMILY_OUM)
+	{
+		const int target = VR_WeaponMenu_OUMCycleTarget (entry->impulse, stats, num_stats);
+		if (target && target != entry->selector)
+			return false;
+		if (entry->selector == VR_OUM_SUPER_NAILGUN)
+			return VR_WeaponMenu_Stat (stats, num_stats, STAT_NAILS) >= 2;
+	}
+	const vr_weapon_menu_alkaline_cycle_t *cycle = VR_WeaponMenu_EntryAlkalineCycle (entry);
+	if (cycle && VR_WeaponMenu_AlkalineCycleTarget (cycle, stats, num_stats) != entry->selector)
+		return false;
+	if (entry->ammo_stat < 0 || entry->ammo_stat == STAT_AMMO)
 		return true;
 	if ((size_t)entry->ammo_stat >= num_stats ||
 		!VR_WeaponMenu_AmmoStatKnown (entry, stats, num_stats))
 		return true; /* Unknown pool: QC reports "not enough ammo" itself. */
 	ammo = VR_WeaponMenu_Stat (stats, num_stats, entry->ammo_stat);
-	if (entry->game_profile && VR_WeaponMenu_GameDirIs ("peril3.0") &&
+	if (entry->impulse == 8 && entry->ammo_stat == STAT_CELLS &&
+		VR_WeaponMenu_Family () == VR_PROGS_FAMILY_NE_RUINS)
+	{
+		const int current = VR_WeaponMenu_Stat (stats, num_stats, STAT_ACTIVEWEAPON);
+		const int owned = VR_WeaponMenu_Stat (stats, num_stats, STAT_ITEMS) |
+			VR_WeaponMenu_Stat (stats, num_stats, STAT_VR_ITEMS2);
+		const qboolean ancient = current == IT_LIGHTNING || !(owned & IT_LIGHTNING) ||
+			(current == VR_NE_RUINS_ANCIENT_LIGHTNING && ammo < 1);
+		return entry->selector == VR_NE_RUINS_ANCIENT_LIGHTNING ?
+			ancient : !ancient && ammo > 0;
+	}
+	if (entry->impulse == 3 && entry->ammo_stat == STAT_SHELLS &&
+		VR_WeaponMenu_Family () == VR_PROGS_FAMILY_NE_RUINS)
+	{
+		/* W_ChangeWeapon prefers the owned quad-barrel at four shells
+		 * unless it is already held, when 3 switches back to the SSG. */
+		if (entry->selector == VR_NE_RUINS_QUADBARREL)
+			return ammo >= 4;
+		if (entry->selector == IT_SUPER_SHOTGUN)
+			return ammo >= 2 && (ammo < 4 ||
+				VR_WeaponMenu_Stat (stats, num_stats, STAT_ACTIVEWEAPON) == VR_NE_RUINS_QUADBARREL ||
+				!(VR_WeaponMenu_Stat (stats, num_stats, STAT_VR_ITEMS2) & VR_NE_RUINS_QUADBARREL));
+	}
+	if (entry->game_profile && COM_CurrentModIs ("mcj2") &&
+		(entry->selector == IT_SUPER_SHOTGUN || entry->selector == IT_SUPER_NAILGUN))
+		return ammo >= 2;
+	if (entry->game_profile && COM_CurrentModIs ("peril3.0") &&
 		((entry->selector == IT_SUPER_SHOTGUN && entry->ammo_stat == STAT_SHELLS) ||
 		 (entry->selector == IT_SUPER_NAILGUN && entry->ammo_stat == STAT_NAILS)))
 		return ammo >= 2; /* W_ChangeWeapon, including two-shell Widowmaker. */
@@ -2038,6 +2528,8 @@ static int VR_WeaponMenu_BuildVisible (const vr_weapon_menu_catalog_t *catalog,
 		visible[count].entry = entry;
 		visible[count].label = VR_WeaponMenu_EntryLabel (entry, stats, num_stats);
 		visible[count].icon = VR_WeaponMenu_EntryIcon (entry, stats, num_stats);
+		visible[count].art = VR_WeaponMenu_EntryAlias (entry, stats, num_stats) ? -1 :
+			VR_WeaponMenu_FindArt (entry, visible[count].icon);
 		visible[count].active = active;
 		visible[count].selectable = VR_WeaponMenu_EntrySelectable (entry, active, stats, num_stats);
 		/* QuakeC currentammo belongs only to the equipped weapon. */
@@ -2408,7 +2900,8 @@ static void VR_WeaponMenu_AddWorkshopTools (void)
 
 void VR_WeaponMenu_ObserveActive (void)
 {
-	const int selector = cl.stats[STAT_ACTIVEWEAPON];
+	const int selector = VR_WeaponMenu_Family () == VR_PROGS_FAMILY_OUM ?
+		cl.stats[STAT_VR_WEAPON2] : cl.stats[STAT_ACTIVEWEAPON];
 	const char *model_path;
 	const vr_weapon_menu_catalog_t *catalog;
 	size_t index = 0;
@@ -2489,7 +2982,7 @@ void VR_WeaponMenu_PrepareModels (void)
 	vr_weapon_menu_visible_t visible[VR_WEAPON_MENU_MAX_ENTRIES];
 	int count;
 
-	if (!VR_WeaponMenu_IsOpenVR () || !VR_WeaponMenu_SessionValid ())
+	if (!vr_weapon_menu_open || !VR_WeaponMenu_SessionValid ())
 		return;
 	catalog = VR_WeaponMenu_CurrentCatalog ();
 	/* The cache lives for the map and catalog, not for one wheel opening:
@@ -2758,10 +3251,13 @@ static int VR_WeaponMenu_BuildActions (const vr_weapon_menu_catalog_t *catalog,
 	};
 	int quick_ids[VR_WEAPON_MENU_ACTION_COUNT];
 	int stable_ids[MAX_SCOREBOARD + 1];
-	const float center_x = glwidth * 0.5f;
-	const float center_y = glheight * 0.5f;
-	const float right_left = center_x + outer_radius + 12.0f * scale;
-	const float max_width = q_max (0.0f, glwidth - right_left - 4.0f * scale);
+	const vr_ww_geometry_t desktop = VR_WeaponMenu_DesktopGeometry ();
+	const float center_x = vr_weapon_menu_open_vr ? glwidth * 0.5f : desktop.cx;
+	const float center_y = vr_weapon_menu_open_vr ? glheight * 0.5f : desktop.cy;
+	float right_left = center_x + outer_radius + 12.0f * scale;
+	float max_width = q_max (0.0f, glwidth - right_left - 4.0f * scale);
+	/* A desktop wheel near the right edge lists players on its left. */
+	const qboolean players_left = !vr_weapon_menu_open_vr && max_width < 112.0f * scale;
 	int count = 0;
 	int teleport_start;
 	int teleport_count;
@@ -2812,6 +3308,17 @@ static int VR_WeaponMenu_BuildActions (const vr_weapon_menu_catalog_t *catalog,
 	}
 
 	teleport_count = count - teleport_start;
+	if (players_left)
+	{
+		/* Quick save/load move below the ring to make room. */
+		right_left = 4.0f * scale;
+		max_width = q_max (0.0f, center_x - outer_radius - 16.0f * scale);
+		for (int i = 0; i < teleport_start; ++i)
+		{
+			actions[i].left = center_x - actions[i].width * 0.5f;
+			actions[i].top = center_y + outer_radius + 8.0f * scale + i * 29.0f * scale;
+		}
+	}
 	for (int i = 0; i < teleport_count; ++i)
 	{
 		vr_weapon_menu_action_t *action = &actions[teleport_start + i];
@@ -2824,6 +3331,8 @@ static int VR_WeaponMenu_BuildActions (const vr_weapon_menu_catalog_t *catalog,
 		action->width = q_min ((float)strlen (action->label) *
 				CHARACTER_SIZE * scale + 12.0f * scale, max_width);
 		action->left = right_left;
+		if (players_left)
+			action->left = q_max (4.0f * scale, center_x - outer_radius - 12.0f * scale - action->width);
 		action->top = center_y - teleport_count * row_pitch * 0.5f +
 			(row_pitch - row_height) * 0.5f + i * row_pitch;
 	}
@@ -2896,6 +3405,37 @@ static void VR_WeaponMenu_LayoutPlayspaceActions (
 		action->height = glyph + 2.0f * padding;
 		action->left = center_x + (quick ? -side - text_width : side) - padding;
 		action->top = center_y - row_up - action->height * 0.5f;
+	}
+}
+
+/* The pointer cursor draws on the wheel's UI panel, which clips to its canvas.
+ * Playspace action rows sit outside that canvas, so the cursor may draw over
+ * the canvas and every action rectangle, grown by the cursor's own arm. */
+static void VR_WeaponMenu_CursorClipRect (const vr_weapon_menu_action_t *actions,
+	int count, float cursor_extent, float rect[4])
+{
+	rect[0] = 0.0f;
+	rect[1] = 0.0f;
+	rect[2] = (float)glwidth;
+	rect[3] = (float)glheight;
+	for (int i = 0; i < count; ++i)
+	{
+		const vr_weapon_menu_action_t *action = &actions[i];
+		if (!(action->width > 0.0f) || !(action->height > 0.0f) ||
+			!isfinite (action->left) || !isfinite (action->top) ||
+			!isfinite (action->width) || !isfinite (action->height))
+			continue;
+		rect[0] = q_min (rect[0], action->left);
+		rect[1] = q_min (rect[1], action->top);
+		rect[2] = q_max (rect[2], action->left + action->width);
+		rect[3] = q_max (rect[3], action->top + action->height);
+	}
+	if (isfinite (cursor_extent) && cursor_extent > 0.0f)
+	{
+		rect[0] -= cursor_extent;
+		rect[1] -= cursor_extent;
+		rect[2] += cursor_extent;
+		rect[3] += cursor_extent;
 	}
 }
 
@@ -2972,9 +3512,92 @@ static void VR_WeaponMenu_SetSlotGeometry (vr_weapon_menu_visible_t *visible,
 	visible[index].top = center_y - visible[index].height * 0.5f;
 }
 
+/* Desktop: one ring, ordered by wwheel.txt slot where the art names one.
+ * Slots hold their open (fully faded-in) positions; drawing animates them. */
+static void VR_WeaponMenu_LayoutDesktop (vr_weapon_menu_visible_t *visible, int count)
+{
+	const vr_ww_geometry_t g = VR_WeaponMenu_DesktopGeometry ();
+	const float radius = VR_WeaponMenu_DesktopSlotRadius (1.0f) * g.s;
+	int order[VR_WEAPON_MENU_MAX_ENTRIES];
+	for (int i = 0; i < count; ++i)
+		order[i] = i;
+	/* Stable insertion sort by (art slot, catalog order). */
+	for (int i = 1; i < count; ++i)
+	{
+		const int item = order[i];
+		const int key = visible[item].art >= 0 ? vr_ww_art[visible[item].art].slot : 1000 + item;
+		int j = i - 1;
+		while (j >= 0)
+		{
+			const int other = order[j];
+			const int other_key = visible[other].art >= 0 ? vr_ww_art[visible[other].art].slot : 1000 + other;
+			if (other_key <= key)
+				break;
+			order[j + 1] = other;
+			--j;
+		}
+		order[j + 1] = item;
+	}
+	vr_ww_two_rings = count > VR_WW_RING_CAPACITY;
+	for (int rank = 0; rank < count; ++rank)
+	{
+		vr_weapon_menu_visible_t *slot = &visible[order[rank]];
+		const qboolean outer = rank >= VR_WW_RING_CAPACITY;
+		const int in_ring = outer ? count - VR_WW_RING_CAPACITY : q_min (count, VR_WW_RING_CAPACITY);
+		const int index = outer ? rank - VR_WW_RING_CAPACITY : rank;
+		/* The outer ring sits half an inner slot round, between the inner icons. */
+		const float angle = 6.28318530718f * index / in_ring +
+			(outer ? 3.14159265f / VR_WW_RING_CAPACITY : 0.0f);
+		const float ring_radius = radius + (outer ? VR_WW_RING2_STEP * g.s : 0.0f);
+		slot->center_x = g.cx - sinf (angle) * ring_radius;
+		slot->center_y = g.cy - cosf (angle) * ring_radius;
+		slot->width = 2.0f * VR_WW_ICON_HALF_W * g.s;
+		slot->height = 2.0f * VR_WW_ICON_HALF_H * g.s;
+		slot->left = slot->center_x - slot->width * 0.5f;
+		slot->top = slot->center_y - slot->height * 0.5f;
+	}
+}
+
+/* Desktop selection follows the pointer's direction from the wheel centre,
+ * like the rerelease's mouse-driven virtual stick. */
+static int VR_WeaponMenu_DesktopDirectionHit (const vr_weapon_menu_visible_t *visible,
+	int count, float dx, float dy, qboolean stick)
+{
+	const vr_ww_geometry_t g = VR_WeaponMenu_DesktopGeometry ();
+	const float length = sqrtf (dx * dx + dy * dy);
+	int best = -1;
+	float best_dot = -FLT_MAX;
+	/* With two rings, the distance picks the ring: past the midpoint between
+	 * them (or a full stick deflection) is the outer one. */
+	const float inner_radius = VR_WeaponMenu_DesktopSlotRadius (1.0f) * g.s;
+	const float boundary = inner_radius + 0.5f * VR_WW_RING2_STEP * g.s;
+	const qboolean want_outer = vr_ww_two_rings && (stick ? length > 0.9f : length > boundary);
+	if (!isfinite (length) || length < (stick ? 0.0f : 0.2f * VR_WW_RING_INNER * g.s))
+		return -1;
+	for (int i = 0; i < count; ++i)
+	{
+		const float sx = visible[i].center_x - g.cx, sy = visible[i].center_y - g.cy;
+		const float slot_length = sqrtf (sx * sx + sy * sy);
+		const float dot = slot_length > 0.0f ? (dx * sx + dy * sy) / (length * slot_length) : -FLT_MAX;
+		if (vr_ww_two_rings && (slot_length > boundary) != want_outer)
+			continue;
+		if (visible[i].selectable && dot > best_dot)
+		{
+			best_dot = dot;
+			best = i;
+		}
+	}
+	return best;
+}
+
 static void VR_WeaponMenu_Layout (vr_weapon_menu_visible_t *visible, int count,
 	float outer_radius, float scale)
 {
+	if (!vr_weapon_menu_open_vr)
+	{
+		VR_WeaponMenu_LayoutDesktop (visible, count);
+		return;
+	}
 	const float center_x = glwidth * 0.5f;
 	const float center_y = glheight * 0.5f;
 	const float label_radius = outer_radius * 0.80f;
@@ -3049,6 +3672,22 @@ unsigned int VR_WeaponMenu_SessionGeneration (void)
 
 /* Two visible rows sending one impulse means one of them cannot be chosen.
  * Report each distinct conflict set once (developer builds/logs). */
+static qboolean VR_WeaponMenu_DuplicateImpulse (
+	const vr_weapon_menu_entry_t *first, const vr_weapon_menu_entry_t *second)
+{
+	if (first->impulse <= 0 || first->impulse != second->impulse)
+		return false;
+	const vr_weapon_menu_alkaline_cycle_t *cycle = VR_WeaponMenu_EntryAlkalineCycle (first);
+	if (cycle && cycle == VR_WeaponMenu_EntryAlkalineCycle (second))
+		return false;
+	/* Altar of Storms switches between these rows with its shared impulse. */
+	if (first->impulse == 3 && VR_WeaponMenu_Family () == VR_PROGS_FAMILY_NE_RUINS &&
+		((first->selector == IT_SUPER_SHOTGUN && second->selector == VR_NE_RUINS_QUADBARREL) ||
+		 (second->selector == IT_SUPER_SHOTGUN && first->selector == VR_NE_RUINS_QUADBARREL)))
+		return false;
+	return true;
+}
+
 static int VR_WeaponMenu_CheckDuplicateImpulses (void)
 {
 	static unsigned int reported_signature;
@@ -3059,8 +3698,7 @@ static int VR_WeaponMenu_CheckDuplicateImpulses (void)
 	int duplicates = 0;
 	for (int i = 0; i < count; ++i)
 		for (int j = i + 1; j < count; ++j)
-			if (visible[i].entry->impulse > 0 &&
-				visible[i].entry->impulse == visible[j].entry->impulse)
+			if (VR_WeaponMenu_DuplicateImpulse (visible[i].entry, visible[j].entry))
 			{
 				signature = signature * 31u + (unsigned int)visible[i].entry->id * 7u +
 					(unsigned int)visible[j].entry->id + (unsigned int)visible[i].entry->impulse;
@@ -3071,8 +3709,7 @@ static int VR_WeaponMenu_CheckDuplicateImpulses (void)
 	reported_signature = signature;
 	for (int i = 0; i < count; ++i)
 		for (int j = i + 1; j < count; ++j)
-			if (visible[i].entry->impulse > 0 &&
-				visible[i].entry->impulse == visible[j].entry->impulse)
+			if (VR_WeaponMenu_DuplicateImpulse (visible[i].entry, visible[j].entry))
 				Con_DPrintf ("VR: weapon wheel rows \"%s\" and \"%s\" both send impulse %d (%s)\n",
 					visible[i].label ? visible[i].label : "?",
 					visible[j].label ? visible[j].label : "?",
@@ -3087,6 +3724,9 @@ void VR_WeaponMenu_Open (void)
 	VR_WeaponMenu_CheckDuplicateImpulses ();
 	vr_weapon_menu_open = true;
 	vr_weapon_menu_open_vr = vulkan_globals.stereo_active;
+	memset (&vr_ww_anim, 0, sizeof (vr_ww_anim));
+	vr_ww_anim.last_time = realtime;
+	vr_ww_origin_valid = false;
 	vr_weapon_menu_xr_invalid_since = vr_weapon_menu_tracking_lost_since = -1.0;
 	vr_weapon_menu_last_tracked_time = Sys_DoubleTime ();
 	vr_weapon_menu_hover_time = -1.0;
@@ -3137,8 +3777,12 @@ static void VR_WeaponMenu_PrepareFrame (const vr_weapon_menu_catalog_t *catalog,
 		layout_radius = VR_WeaponMenu_LayoutPlayspace (vr_weapon_menu_frame.visible,
 			vr_weapon_menu_frame.count, world_units_per_pixel, scale);
 	else
+	{
 		VR_WeaponMenu_Layout (vr_weapon_menu_frame.visible,
 			vr_weapon_menu_frame.count, radius, scale);
+		if (!vr_weapon_menu_open_vr)
+			layout_radius = VR_WW_RING_OUTER * VR_WeaponMenu_DesktopGeometry ().s;
+	}
 	for (int i = 0; i < vr_weapon_menu_frame.count; ++i)
 	{
 		vr_weapon_menu_entry_t *copy = &vr_weapon_menu_frame.entries[i];
@@ -3412,6 +4056,12 @@ static void VR_WeaponMenu_ResolvePreparedSelection (qboolean pointer_valid,
 	if (vr_weapon_menu_open_vr && playspace)
 		selected = VR_WeaponMenu_HitWorld (&vr_weapon_menu_frame,
 			world_from_ndc, ray_origin, ray_direction);
+	else if (pointer_valid && !vr_weapon_menu_open_vr)
+	{
+		const vr_ww_geometry_t g = VR_WeaponMenu_DesktopGeometry ();
+		selected = VR_WeaponMenu_DesktopDirectionHit (vr_weapon_menu_frame.visible,
+			vr_weapon_menu_frame.count, pointer_x - g.cx, pointer_y - g.cy, false);
+	}
 	else if (pointer_valid)
 		selected = VR_WeaponMenu_Hit (vr_weapon_menu_frame.visible,
 			vr_weapon_menu_frame.count, pointer_x, pointer_y, radius);
@@ -3462,7 +4112,6 @@ static void VR_WeaponMenu_ResolvePreparedSelection (qboolean pointer_valid,
 static void VR_WeaponMenu_ResolveDesktopStickSelection (void)
 {
 	int selected = -1;
-	float best_dot = -FLT_MAX;
 	const float magnitude = sqrtf (vr_weapon_menu_desktop_stick_x * vr_weapon_menu_desktop_stick_x +
 		vr_weapon_menu_desktop_stick_y * vr_weapon_menu_desktop_stick_y);
 
@@ -3472,23 +4121,11 @@ static void VR_WeaponMenu_ResolveDesktopStickSelection (void)
 	if (isfinite (magnitude) && magnitude > CLAMP (0.0f,
 		vr_weapon_menu_desktop_stick_deadzone, 1.0f))
 	{
-		const float center_x = glwidth * 0.5f;
-		const float center_y = glheight * 0.5f;
-		const float stick_x = vr_weapon_menu_desktop_stick_x / magnitude;
-		const float stick_y = vr_weapon_menu_desktop_stick_y / magnitude;
-		for (int i = 0; i < vr_weapon_menu_frame.count; ++i)
-		{
-			const vr_weapon_menu_visible_t *visible = &vr_weapon_menu_frame.visible[i];
-			const float dx = visible->center_x - center_x;
-			const float dy = visible->center_y - center_y;
-			const float distance = sqrtf (dx * dx + dy * dy);
-			const float dot = distance > 0.0f ? (stick_x * dx + stick_y * dy) / distance : -FLT_MAX;
-			if (visible->selectable && isfinite (dot) && dot > best_dot)
-			{
-				best_dot = dot;
-				selected = i;
-			}
-		}
+		/* The stick's direction picks the slot; a full deflection, the
+		 * outer ring. */
+		selected = VR_WeaponMenu_DesktopDirectionHit (vr_weapon_menu_frame.visible,
+			vr_weapon_menu_frame.count, vr_weapon_menu_desktop_stick_x,
+			vr_weapon_menu_desktop_stick_y, true);
 	}
 	if (selected >= 0)
 	{
@@ -3616,9 +4253,130 @@ static void VR_WeaponMenu_DrawWorldActions (cb_context_t *cbx,
 	}
 }
 
+/* Desktop: the ring and the weapons' pickup models (held models where there
+ * is no pickup) on a plane just in front of the camera, mapped so that they
+ * land on the 2D wheel's slots. Drawn after the held weapon in the scene's
+ * nearest depth range, so walls and the weapon cannot cover them. */
+static int VR_WeaponMenu_DrawDesktopModels (cb_context_t *cbx)
+{
+	const vr_weapon_menu_frame_t *frame = &vr_weapon_menu_frame;
+	const vr_ww_geometry_t g = VR_WeaponMenu_DesktopGeometry ();
+	const float distance = 12.0f;
+	const float fade = CLAMP (0.0f, vr_ww_anim.fade, 1.0f);
+	const float open_radius = VR_WeaponMenu_DesktopSlotRadius (1.0f) * g.s;
+	const float radius = VR_WeaponMenu_DesktopSlotRadius (fade) * g.s;
+	const float scale_out = open_radius > 0.0f ? radius / open_radius : 1.0f;
+	const float lift_amount = VR_WeaponMenu_WWValue (&ww_popout_amount, 4.0f, -64.0f, 64.0f) * g.s;
+	const float shade = VR_WeaponMenu_WWValue (&ww_unavailable_shade_value, 80.0f, 0.0f, 255.0f) / 255.0f;
+	float vx, vy, vw, vh, tan_x, tan_y, units_per_px;
+	int aliaspolys = 0;
+	vec3_t center;
+
+	if (!cbx || !vr_weapon_menu_open || vr_weapon_menu_open_vr || !vr_weapon_menu_frame_valid ||
+		frame->generation != vr_weapon_menu_session_generation || glwidth <= 0 || glheight <= 0 ||
+		vid.width <= 0 || vid.height <= 0 || !(r_refdef.fov_x > 0.0f) || !(r_refdef.fov_y > 0.0f))
+		return 0;
+	/* Canvas pixels -> the 3D view's normalised coordinates -> the plane. */
+	vx = (float)r_refdef.vrect.x / vid.width * glwidth;
+	vy = (float)r_refdef.vrect.y / vid.height * glheight;
+	vw = (float)r_refdef.vrect.width / vid.width * glwidth;
+	vh = (float)r_refdef.vrect.height / vid.height * glheight;
+	if (!(vw > 0.0f) || !(vh > 0.0f))
+		return 0;
+	tan_x = tanf (r_refdef.fov_x * (float)M_PI / 360.0f);
+	tan_y = tanf (r_refdef.fov_y * (float)M_PI / 360.0f);
+	units_per_px = distance * tan_x * 2.0f / vw;
+#define VR_WW_TO_WORLD(px, py, out) \
+	do \
+	{ \
+		const float nx = ((px) - vx) / vw * 2.0f - 1.0f, ny = ((py) - vy) / vh * 2.0f - 1.0f; \
+		for (int k = 0; k < 3; ++k) \
+			(out)[k] = r_origin[k] + distance * (vpn[k] + nx * tan_x * vright[k] - ny * tan_y * vup[k]); \
+	} while (0)
+
+	{
+		const VkViewport near_range = {r_scene_vrect.x, r_scene_vrect.y, r_scene_vrect.width, r_scene_vrect.height, 0.95f, 1.0f};
+		vkCmdSetViewport (cbx->cb, 0, 1, &near_range);
+	}
+	VR_WW_TO_WORLD (g.cx, g.cy, center);
+	{
+		qpic_t *ring = vr_ww_ring[vr_ww_two_rings ? 1 : 0];
+		const float half = 0.5f * VR_WeaponMenu_RingBackground (vr_ww_two_rings ? VR_WW_RING2_OUTER : VR_WW_RING_OUTER) *
+			g.s * units_per_px;
+		Draw_Pic_3D (cbx, ring, center, vright, vup, half, half, fade * 176.0f / 255.0f);
+	}
+	for (int i = 0; i < frame->count && i < VR_WEAPON_MENU_MAX_ENTRIES; ++i)
+	{
+		const vr_weapon_menu_visible_t *slot = &frame->visible[i];
+		const qmodel_t *model = frame->model[i];
+		const qboolean selected = slot->entry->id == vr_weapon_menu_hover_id;
+		const float popout = vr_ww_anim.popout_id[i] == slot->entry->id ? vr_ww_anim.popout[i] : 0.0f;
+		const float lift = popout * lift_amount;
+		const float px = g.cx + (slot->center_x - g.cx) * scale_out - lift;
+		const float py = g.cy + (slot->center_y - g.cy) * scale_out - lift;
+		float size[3], mid[3], fit, offset[3], length;
+		qboolean along_y;
+		vec3_t world, forward, right, up, tint;
+		entity_t entity;
+		if (!model || !frame->geometry[i])
+			continue;
+		{
+			/* The first frame's own bounds: model mins/maxs are padded for
+			 * rotation and say nothing about the mesh's long side. */
+			const aliashdr_t *hdr = frame->geometry[i];
+			for (int k = 0; k < 3; ++k)
+			{
+				float lo = model->mins[k], hi = model->maxs[k];
+				if (hdr->numframes > 0 && hdr->frames[0].bboxmax.v[k] > hdr->frames[0].bboxmin.v[k])
+				{
+					lo = hdr->scale_origin[k] + hdr->scale[k] * hdr->frames[0].bboxmin.v[k];
+					hi = hdr->scale_origin[k] + hdr->scale[k] * hdr->frames[0].bboxmax.v[k];
+				}
+				size[k] = hi - lo;
+				mid[k] = 0.5f * (hi + lo);
+			}
+		}
+		/* Side view: the model's longer horizontal side across the slot (held
+		 * models often point along another axis than pickups), its height up it. */
+		along_y = size[1] > size[0];
+		length = along_y ? size[1] : size[0];
+		if (!(length > 0.0f) || !(size[2] > 0.0f))
+			continue;
+		fit = q_min (2.0f * VR_WW_ICON_HALF_W * g.s / length, 2.0f * VR_WW_ICON_HALF_H * g.s / size[2]) *
+			units_per_px * (1.0f + 0.2f * popout);
+		if (!isfinite (fit) || fit <= 0.0f)
+			continue;
+		memset (&entity, 0, sizeof (entity));
+		entity.angles[YAW] = r_refdef.viewangles[YAW] - (along_y ? 0.0f : 90.0f);
+		entity.angles[ROLL] = -r_refdef.viewangles[PITCH];
+		AngleVectors (entity.angles, forward, right, up);
+		for (int k = 0; k < 3; ++k)
+			offset[k] = fit * (mid[0] * forward[k] - mid[1] * right[k] + mid[2] * up[k]);
+		VR_WW_TO_WORLD (px, py, world);
+		VectorSubtract (world, offset, entity.origin);
+		entity.netstate.scale = ENTSCALE_DEFAULT;
+		entity.model = (qmodel_t *)model;
+		entity.colormap = vid.colormap;
+		entity.alpha = ENTALPHA_ENCODE (1.0f);
+		{
+			const float level = !slot->selectable ? shade * 2.0f : (selected ? 2.6f : 1.9f);
+			tint[0] = tint[1] = tint[2] = level;
+		}
+		R_DrawPreparedWheelAliasModel (cbx, &entity, frame->geometry[i], tint, fit, &aliaspolys);
+	}
+#undef VR_WW_TO_WORLD
+	{
+		const VkViewport full_range = {r_scene_vrect.x, r_scene_vrect.y, r_scene_vrect.width, r_scene_vrect.height, 0.0f, 1.0f};
+		vkCmdSetViewport (cbx->cb, 0, 1, &full_range);
+	}
+	return aliaspolys;
+}
+
 int VR_WeaponMenu_DrawModels (struct cb_context_s *context)
 {
 	cb_context_t *cbx = (cb_context_t *)context;
+	if (vr_weapon_menu_open && !vr_weapon_menu_open_vr)
+		return VR_WeaponMenu_DrawDesktopModels (cbx);
 	const vr_weapon_menu_frame_t *frame = &vr_weapon_menu_frame;
 	const float *m = frame->world_from_ndc;
 	vec3_t right, down, forward;
@@ -3727,6 +4485,14 @@ void VR_WeaponMenu_SetDesktopPointer (qboolean pointer_valid,
 		vr_weapon_menu_desktop_owner != VR_WEAPON_MENU_DESKTOP_STICK)
 		vr_weapon_menu_desktop_owner = VR_WEAPON_MENU_DESKTOP_MOUSE;
 	vr_weapon_menu_desktop_pointer_seen = true;
+	if (!vr_ww_origin_valid)
+		pointer_valid = false;
+	else if (pointer_valid)
+	{
+		const vr_ww_geometry_t g = VR_WeaponMenu_DesktopGeometry ();
+		pointer_x = (int)CLAMP (0.0f, g.cx + (float)(pointer_x - vr_ww_origin_x), (float)(glwidth - 1));
+		pointer_y = (int)CLAMP (0.0f, g.cy + (float)(pointer_y - vr_ww_origin_y), (float)(glheight - 1));
+	}
 	vr_weapon_menu_pointer_valid = pointer_valid;
 	vr_weapon_menu_pointer_x = pointer_valid ? pointer_x : -1;
 	vr_weapon_menu_pointer_y = pointer_valid ? pointer_y : -1;
@@ -3744,9 +4510,20 @@ void VR_WeaponMenu_DesktopMouseMotion (int pointer_x, int pointer_y)
 {
 	if (!vr_weapon_menu_open || vr_weapon_menu_open_vr || pointer_x < 0 || pointer_y < 0)
 		return;
-	if (!vr_weapon_menu_desktop_pointer_seen ||
-		pointer_x != vr_weapon_menu_pointer_x || pointer_y != vr_weapon_menu_pointer_y)
+	if (!vr_ww_origin_valid)
 	{
+		vr_ww_origin_valid = true;
+		vr_ww_origin_x = vr_ww_raw_x = pointer_x;
+		vr_ww_origin_y = vr_ww_raw_y = pointer_y;
+		if (++vr_weapon_menu_desktop_mouse_serial == 0)
+			++vr_weapon_menu_desktop_mouse_serial;
+		vr_weapon_menu_desktop_owner = VR_WEAPON_MENU_DESKTOP_MOUSE;
+		return;
+	}
+	if (pointer_x != vr_ww_raw_x || pointer_y != vr_ww_raw_y)
+	{
+		vr_ww_raw_x = pointer_x;
+		vr_ww_raw_y = pointer_y;
 		if (++vr_weapon_menu_desktop_mouse_serial == 0)
 			++vr_weapon_menu_desktop_mouse_serial;
 		vr_weapon_menu_desktop_owner = VR_WEAPON_MENU_DESKTOP_MOUSE;
@@ -4030,6 +4807,245 @@ int VR_WeaponMenu_Release (void)
 	return VR_WeaponMenu_ReleaseCatalog (catalog, cl.stats, MAX_CL_STATS, cl.items);
 }
 
+extern qpic_t *Sbar_WeaponMenuAmmoIcon (int ammo_stat);
+
+/* Main thread, once per frame: resolve the wheel's pictures (the pic cache
+ * may be rebuilt between frames) and advance its animation. */
+void VR_WeaponMenu_PrepareDesktop (void)
+{
+	double now = realtime;
+	float dt;
+	if (!vr_ww_ring[0])
+	{
+		VR_WeaponMenu_BuildRing (vr_ww_ring_rgba[0], VR_WW_RING_OUTER);
+		VR_WeaponMenu_BuildRing (vr_ww_ring_rgba[1], VR_WW_RING2_OUTER);
+		vr_ww_ring[0] = Draw_MakePersistentPicRGBA ("weaponwheel_ring", VR_WW_RING_TEX, VR_WW_RING_TEX, vr_ww_ring_rgba[0]);
+		vr_ww_ring[1] = Draw_MakePersistentPicRGBA ("weaponwheel_ring2", VR_WW_RING_TEX, VR_WW_RING_TEX, vr_ww_ring_rgba[1]);
+	}
+	for (int i = 0; i < vr_ww_art_count; ++i)
+	{
+		vr_ww_art_t *art = &vr_ww_art[i];
+		art->pic = art->icon_exists ? Draw_TryCachePic (art->icon, TEXPREF_ALPHA | TEXPREF_PAD | TEXPREF_NOPICMIP, PICFLAG_AUTO) : NULL;
+		art->pic_sel = art->icon_sel_exists ? Draw_TryCachePic (art->icon_sel, TEXPREF_ALPHA | TEXPREF_PAD | TEXPREF_NOPICMIP, PICFLAG_AUTO) : NULL;
+		art->icon_exists = art->pic != NULL;
+		art->icon_sel_exists = art->pic_sel != NULL;
+	}
+	if (!vr_weapon_menu_open || vr_weapon_menu_open_vr)
+		return;
+	dt = (float)CLAMP (0.0, now - vr_ww_anim.last_time, 0.1);
+	vr_ww_anim.last_time = now;
+	vr_ww_anim.fade = q_min (1.0f, vr_ww_anim.fade + dt * VR_WeaponMenu_WWValue (&ww_timer_speed, 3.0f, 0.01f, 1000.0f));
+	if (!vr_weapon_menu_frame_valid || vr_weapon_menu_frame.generation != vr_weapon_menu_session_generation)
+		return;
+	{
+		const vr_ww_geometry_t g = VR_WeaponMenu_DesktopGeometry ();
+		const float speed = VR_WeaponMenu_WWValue (&ww_popout_speed, 7.2f, 0.0f, 1000.0f);
+		for (int i = 0; i < vr_weapon_menu_frame.count && i < VR_WEAPON_MENU_MAX_ENTRIES; ++i)
+		{
+			const vr_weapon_menu_visible_t *slot = &vr_weapon_menu_frame.visible[i];
+			const float target = slot->entry->id == vr_weapon_menu_hover_id ? 1.0f : 0.0f;
+			if (vr_ww_anim.popout_id[i] != slot->entry->id)
+			{
+				vr_ww_anim.popout_id[i] = slot->entry->id;
+				vr_ww_anim.popout[i] = 0.0f;
+			}
+			if (vr_ww_anim.popout[i] < target)
+				vr_ww_anim.popout[i] = q_min (target, vr_ww_anim.popout[i] + dt * speed);
+			else
+				vr_ww_anim.popout[i] = q_max (target, vr_ww_anim.popout[i] - dt * speed);
+			if (target > 0.0f)
+			{
+				/* The arrow eases toward the selection by the shorter way round. */
+				const float angle = VR_WeaponMenu_DesktopSlotAngle (slot, &g);
+				if (!vr_ww_anim.arrow_valid)
+				{
+					vr_ww_anim.arrow = angle;
+					vr_ww_anim.arrow_valid = true;
+				}
+				else
+				{
+					float diff = angle - vr_ww_anim.arrow;
+					while (diff > 3.14159265f)
+						diff -= 6.28318531f;
+					while (diff < -3.14159265f)
+						diff += 6.28318531f;
+					vr_ww_anim.arrow += diff * (1.0f - powf (0.75f, dt * 60.0f));
+				}
+			}
+		}
+	}
+}
+
+/* Single player slows while the desktop wheel is open, as the rerelease
+ * lowers its engine rate from 60 to 10 Hz as the wheel fades in. */
+float VR_WeaponMenu_TimeScale (void)
+{
+	if (!vr_weapon_menu_open || vr_weapon_menu_open_vr || !ww_slowmo.value ||
+		!sv.active || svs.maxclients != 1 || cls.demoplayback)
+		return 1.0f;
+	return 1.0f - CLAMP (0.0f, vr_ww_anim.fade, 1.0f) * (50.0f / 60.0f);
+}
+
+void VR_WeaponMenu_InitDesktop (void)
+{
+	Cvar_RegisterVariable (&ww_timer_speed);
+	Cvar_RegisterVariable (&ww_size);
+	Cvar_RegisterVariable (&ww_screen_frac_x);
+	Cvar_RegisterVariable (&ww_screen_frac_y);
+	Cvar_RegisterVariable (&ww_arrow_offset);
+	Cvar_RegisterVariable (&ww_ammo_size);
+	Cvar_RegisterVariable (&ww_underpic_nudge_amount);
+	Cvar_RegisterVariable (&ww_popout_amount);
+	Cvar_RegisterVariable (&ww_popout_speed);
+	Cvar_RegisterVariable (&ww_unavailable_shade_value);
+	Cvar_RegisterVariable (&ww_slowmo);
+}
+
+static void VR_WeaponMenu_DrawDesktopWheel (cb_context_t *cbx, const vr_weapon_menu_visible_t *visible,
+	int count, int selected, const vr_weapon_menu_action_t *actions, int action_count,
+	int pointer_x, int pointer_y)
+{
+	const vr_ww_geometry_t g = VR_WeaponMenu_DesktopGeometry ();
+	const float fade = CLAMP (0.0f, vr_ww_anim.fade, 1.0f);
+	const float radius = VR_WeaponMenu_DesktopSlotRadius (fade) * g.s;
+	const float open_radius = VR_WeaponMenu_DesktopSlotRadius (1.0f) * g.s;
+	const float nudge = VR_WeaponMenu_WWValue (&ww_underpic_nudge_amount, 4.0f, -64.0f, 64.0f) * g.s;
+	const float lift_amount = VR_WeaponMenu_WWValue (&ww_popout_amount, 4.0f, -64.0f, 64.0f) * g.s;
+	const float shade = VR_WeaponMenu_WWValue (&ww_unavailable_shade_value, 80.0f, 0.0f, 255.0f) / 255.0f;
+	const float text_scale = q_max (1.0f, g.s);
+
+	/* The ring and the weapon models are drawn in the scene (see
+	 * VR_WeaponMenu_DrawDesktopModels); this pass adds what goes on top. */
+	GL_SetCanvas (cbx, CANVAS_DEFAULT);
+
+	for (int i = 0; i < count; ++i)
+	{
+		const vr_weapon_menu_visible_t *slot = &visible[i];
+		const vr_ww_art_t *art = slot->art >= 0 && slot->art < vr_ww_art_count ? &vr_ww_art[slot->art] : NULL;
+		const qboolean is_selected = i == selected;
+		const float popout = i < VR_WEAPON_MENU_MAX_ENTRIES && vr_ww_anim.popout_id[i] == slot->entry->id ?
+			vr_ww_anim.popout[i] : 0.0f;
+		const float lift = popout * lift_amount;
+		const float dx = slot->center_x - g.cx, dy = slot->center_y - g.cy;
+		const float scale_out = open_radius > 0.0f ? radius / open_radius : 1.0f;
+		const float x = g.cx + dx * scale_out, y = g.cy + dy * scale_out;
+		qpic_t *pic = art ? (is_selected && art->pic_sel ? art->pic_sel : (art->pic ? art->pic : art->pic_sel)) : slot->icon;
+		/* A weapon with a model is drawn in the scene instead. */
+		if (visible == vr_weapon_menu_frame.visible && vr_weapon_menu_frame.model[i] && vr_weapon_menu_frame.geometry[i])
+			continue;
+		float rgb[3];
+		float level = slot->selectable ? 1.0f : shade;
+		if (is_selected && slot->selectable && !(art && art->pic_sel))
+		{
+			/* Without a highlighted icon the selection pulses, as in the rerelease. */
+			const int pulse = (int)(cosf ((float)realtime * 5.0f) * 63.0f) - 64;
+			level = (float)(pulse & 255) / 255.0f;
+		}
+		rgb[0] = rgb[1] = rgb[2] = level;
+		if (pic && pic->width > 0 && pic->height > 0)
+		{
+			float hh = VR_WW_ICON_HALF_H * g.s;
+			float hw = hh * pic->width / pic->height;
+			const float zero[3] = {0.0f, 0.0f, 0.0f};
+			if (hw > VR_WW_ICON_HALF_W * g.s)
+			{
+				hh *= VR_WW_ICON_HALF_W * g.s / hw;
+				hw = VR_WW_ICON_HALF_W * g.s;
+			}
+			Draw_SubPic (cbx, x - hw + nudge, y - hh + nudge, 2.0f * hw, 2.0f * hh, pic,
+				0.0f, 0.0f, 1.0f, 1.0f, (float *)zero, fade);
+			Draw_SubPic (cbx, x - hw - lift, y - hh - lift, 2.0f * hw, 2.0f * hh, pic,
+				0.0f, 0.0f, 1.0f, 1.0f, rgb, fade);
+		}
+		else if (slot->label)
+		{
+			/* No icon: the weapon's name, with the same shadow and lift. */
+			const float label_scale = text_scale * 1.25f;
+			const float width = strlen (slot->label) * CHARACTER_SIZE * label_scale;
+			const float lx = x - width * 0.5f, ly = y - CHARACTER_SIZE * label_scale * 0.5f;
+			GL_SetCanvasColor (0.0f, 0.0f, 0.0f, fade);
+			Draw_String_Scaled (cbx, lx + nudge * 0.5f, ly + nudge * 0.5f, slot->label, label_scale);
+			GL_SetCanvasColor (level, level, level, fade);
+			Draw_String_Scaled (cbx, lx - lift, ly - lift, slot->label, label_scale);
+			GL_SetCanvasColor (1.0f, 1.0f, 1.0f, 1.0f);
+		}
+	}
+
+	if (vr_ww_anim.arrow_valid)
+	{
+		/* A triangle in the hub pointing at the selection: grey base, white tip. */
+		const float d = VR_WeaponMenu_WWValue (&ww_arrow_offset, 102.0f, 0.0f, 4096.0f) * g.s;
+		const float a = vr_ww_anim.arrow;
+		const float dir_x = -sinf (a), dir_y = -cosf (a), side_x = cosf (a), side_y = -sinf (a);
+		const float tip = d / 1.171875f, base = d / 1.4f, half = d / 7.03125f;
+		float xy[6];
+		byte rgba[12];
+		xy[0] = g.cx + dir_x * base - side_x * half;
+		xy[1] = g.cy + dir_y * base - side_y * half;
+		xy[2] = g.cx + dir_x * tip;
+		xy[3] = g.cy + dir_y * tip;
+		xy[4] = g.cx + dir_x * base + side_x * half;
+		xy[5] = g.cy + dir_y * base + side_y * half;
+		for (int v = 0; v < 3; ++v)
+		{
+			const byte level = v == 1 ? 255 : 64;
+			rgba[v * 4] = rgba[v * 4 + 1] = rgba[v * 4 + 2] = level;
+			rgba[v * 4 + 3] = (byte)(fade * 255.0f);
+		}
+		Draw_Triangle (cbx, xy, rgba);
+	}
+
+	if (selected >= 0)
+	{
+		/* The hub shows the selection's ammo: its icon, the count under it,
+		 * and the weapon's name. */
+		const vr_weapon_menu_visible_t *slot = &visible[selected];
+		qpic_t *ammo_icon = slot->ammo >= 0 ? Sbar_WeaponMenuAmmoIcon (slot->entry->ammo_stat) : NULL;
+		const float digit = VR_WeaponMenu_WWValue (&ww_ammo_size, 24.0f, 4.0f, 256.0f) * g.s;
+		float y = g.cy - (ammo_icon ? digit * 0.9f : digit * 0.5f);
+		GL_SetCanvasColor (1.0f, 1.0f, 1.0f, fade);
+		if (ammo_icon)
+		{
+			const float size = digit * 1.2f;
+			Draw_SubPic (cbx, g.cx - size * 0.5f, y - size * 0.5f, size, size, ammo_icon,
+				0.0f, 0.0f, 1.0f, 1.0f, NULL, fade);
+			y += size * 0.5f + 2.0f * g.s;
+		}
+		if (slot->ammo >= 0)
+		{
+			char count_text[16];
+			const float scale = digit / CHARACTER_SIZE;
+			q_snprintf (count_text, sizeof (count_text), "%d", slot->ammo);
+			Draw_String_Scaled (cbx, g.cx - strlen (count_text) * CHARACTER_SIZE * scale * 0.5f, y,
+				count_text, scale);
+			y += digit + 2.0f * g.s;
+		}
+		if (slot->label)
+		{
+			char name[24];
+			float name_scale = text_scale;
+			q_strlcpy (name, slot->label, sizeof (name));
+			while (name_scale > 0.5f && strlen (name) * CHARACTER_SIZE * name_scale > 1.7f * VR_WW_RING_INNER * g.s)
+				name_scale *= 0.9f;
+			GL_SetCanvasColor (0.85f, 0.85f, 0.85f, fade);
+			Draw_String_Scaled (cbx, g.cx - strlen (name) * CHARACTER_SIZE * name_scale * 0.5f,
+				slot->ammo >= 0 ? y : g.cy - CHARACTER_SIZE * name_scale * 0.5f, name, name_scale);
+		}
+		GL_SetCanvasColor (1.0f, 1.0f, 1.0f, 1.0f);
+	}
+
+	if (action_count > 0)
+	{
+		/* Quick save/load and co-op rows are picked with the pointer. */
+		const float scale = CLAMP (0.85f, q_min (glwidth, glheight) / 720.0f, 1.5f);
+		VR_WeaponMenu_Actions (cbx, (vr_weapon_menu_action_t *)actions, action_count, scale,
+			pointer_x, pointer_y, true, vr_weapon_menu_hover_id);
+		Draw_Fill (cbx, pointer_x - 5.0f * scale, pointer_y - scale, 11.0f * scale, 2.0f * scale, 15, 0.95f);
+		Draw_Fill (cbx, pointer_x - scale, pointer_y - 5.0f * scale, 2.0f * scale, 11.0f * scale, 15, 0.95f);
+	}
+	GL_SetCanvasColor (1.0f, 1.0f, 1.0f, 1.0f);
+}
+
 void VR_WeaponMenu_DrawCatalog (struct cb_context_s *context,
 	const vr_weapon_menu_catalog_t *catalog, const int *stats, size_t num_stats,
 	int client_items)
@@ -4080,6 +5096,12 @@ void VR_WeaponMenu_DrawCatalog (struct cb_context_s *context,
 				break;
 			}
 
+	if (!vr_weapon_menu_open_vr)
+	{
+		VR_WeaponMenu_DrawDesktopWheel (cbx, visible, count, selected, actions, action_count,
+			pointer_x, pointer_y);
+		return;
+	}
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
 	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_BLEND);
 	if (!vr_weapon_menu_open_vr)
@@ -4204,10 +5226,20 @@ void VR_WeaponMenu_DrawCatalog (struct cb_context_s *context,
 	}
 	if (!vr_weapon_menu_open_vr || vr_weapon_menu_pointer_valid)
 	{
+		/* The VR panel clips to its canvas; let the cursor follow the
+		 * pointer onto action rows placed past it, as over the weapons. */
+		if (vr_weapon_menu_open_vr)
+		{
+			float clip[4];
+			VR_WeaponMenu_CursorClipRect (actions, action_count, 6.0f * scale, clip);
+			GL_ExtendUIPanelClip (cbx, clip[0], clip[1], clip[2], clip[3]);
+		}
 		Draw_Fill (cbx, pointer_x - 5.0f * scale, pointer_y - scale,
 			11.0f * scale, 2.0f * scale, 15, 0.95f);
 		Draw_Fill (cbx, pointer_x - scale, pointer_y - 5.0f * scale,
 			2.0f * scale, 11.0f * scale, 15, 0.95f);
+		if (vr_weapon_menu_open_vr)
+			GL_ResetUIPanelClip (cbx);
 	}
 	GL_SetCanvasColor (1.0f, 1.0f, 1.0f, 1.0f);
 }

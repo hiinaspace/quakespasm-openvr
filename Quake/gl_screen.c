@@ -137,7 +137,7 @@ cvar_t scr_relcrosshairscale = {"scr_relcrosshairscale", "1", CVAR_ARCHIVE};
 cvar_t scr_relconscale = {"scr_relconscale", "1", CVAR_ARCHIVE};
 
 extern cvar_t vr_aimmode;
-extern cvar_t vr_hud_scale;
+extern cvar_t vr_hud_scale, vr_hud_hand;
 extern void R_PrepareVRCrosshair (void);
 extern qboolean sb_showscores;
 extern qboolean scr_drawdialog;
@@ -628,7 +628,9 @@ static qboolean SCR_VRHUDFrameEligible (const vrxr_frame_t *frame)
 {
 	const qboolean disconnected_loading = scr_drawstartuploading && cls.state == ca_disconnected;
 	const qboolean in_game_menu = key_dest == key_menu && m_state != m_none;
-	const qboolean live_game = key_dest == key_game && m_state == m_none && !scr_drawdialog;
+	/* m_state is stale outside the menu (a game started from a menu can leave
+	 * it set); only key_dest says whether a menu is open. */
+	const qboolean live_game = key_dest == key_game && !scr_drawdialog;
 	vec3_t angles;
 	int dominant;
 
@@ -2087,7 +2089,7 @@ static void SCR_VRTextPopupPrepare (void)
 	vr_text_popup_panel.notify_valid = false;
 	if (!vulkan_globals.stereo_active || !frame || !frame->should_render || !frame->focused ||
 		!frame->devices[0].valid || !frame->devices[0].tracked || frame->devices[0].kind != VRXR_DEVICE_HEAD ||
-		frame->devices[0].hand != -1 || key_dest != key_game || m_state != m_none ||
+		frame->devices[0].hand != -1 || key_dest != key_game ||
 		scr_drawdialog || scr_drawloading || scr_con_current > 0.0f || con_forcedup ||
 		glwidth <= 0 || glheight <= 0)
 		return;
@@ -2336,10 +2338,26 @@ static void SCR_VRWeaponMenuPrepare (void)
 			vr_weapon_menu_anchor.valid = 0;
 			return;
 		}
-		/* The helper intentionally clears roll for generic menus. The weapon
-		 * wheel keeps the current headset roll in its own prepared frame. */
-		vr_weapon_menu_anchor.angles[ROLL] = view_angles[ROLL];
+		/* The helper clears roll, so the wheel stays level when the head
+		 * tilts. */
+		vr_weapon_menu_anchor.angles[ROLL] = 0.0f;
 		AngleVectors (vr_weapon_menu_anchor.angles, forward, right, up);
+	}
+	/* Keep the wheel upright: its up axis is world up projected onto the
+	 * panel, whatever the roll of the head or of the opening hand. */
+	{
+		const vec3_t world_up = {0.0f, 0.0f, 1.0f};
+		vec3_t level_right, level_up;
+		CrossProduct (forward, world_up, level_right);
+		if (VectorNormalize (level_right) > 0.0f)
+		{
+			CrossProduct (level_right, forward, level_up);
+			if (VectorNormalize (level_up) > 0.0f)
+			{
+				VectorCopy (level_right, right);
+				VectorCopy (level_up, up);
+			}
+		}
 	}
 	VectorScale (up, -1.0f, down);
 	VectorCopy (forward, normal);
@@ -2423,6 +2441,8 @@ static qboolean SCR_VRHUDPose (vec3_t target, vec3_t right, vec3_t down, vec3_t 
 	if (vr_aimmode.value == VR_AIMMODE_CONTROLLER)
 	{
 		dominant = VR_InputDominantPhysicalHand ();
+		if (vr_hud_hand.value == 1.0f && (dominant == 0 || dominant == 1))
+			dominant = 1 - dominant;
 		if (!R_TrackedControllerRay (dominant, hand_origin, hand_direction) ||
 			!V_TrackedMovementAngles (VR_MOVEMENT_MODE_FOLLOW_HAND, dominant, aim_angles))
 			return false;
@@ -2508,6 +2528,17 @@ static void SCR_VRClassicSbarPrepare (void)
 		const csqc_display_t display = SCR_GetCSQCDisplay ();
 		if (isfinite (display.width) && isfinite (display.scale) && display.width > 0.0f && display.scale > 0.0f)
 			canvas_width = q_max (320.0f, display.width / display.scale);
+		/* AD's layout 4 spaces its health and ammo bars from width * scale
+		 * (scale is 1 here); below 800 they overlap. 960 is AD's own narrowest
+		 * designed case and keeps the bars on the usual 320-unit footprint. */
+		if (Sbar_IsADWideCSQCHud ())
+			canvas_width = q_max (canvas_width, 960.0f);
+		/* HROT's modern HUD draws separate left, center and right sections.
+		 * Its scoreboard only retains side panels at widths of 500 or more. */
+		extern qboolean cl_csqc_hrot_split_hud;
+		if (cl_csqc_hrot_split_hud &&
+			q_max (Cvar_VariableValue ("saved2"), Cvar_VariableValue ("hudstyle")) > 0.0f)
+			canvas_width = q_max (canvas_width, 640.0f);
 	}
 
 	scale = vr_hud_scale.value;
@@ -2965,6 +2996,7 @@ void SCR_UpdateScreen (qboolean use_tasks)
 	VR_WeaponMenu_ObserveActive ();
 	VR_WeaponMenu_PreloadModels ();
 	VR_WeaponMenu_PrepareModels ();
+	VR_WeaponMenu_PrepareDesktop ();
 	/* XR synchronizes the previous GUI task in GL_BeginRendering. Sample the
 	 * current console animation before deciding whether its HUD reserves rows;
 	 * keep desktop console updates in the original setup task. */

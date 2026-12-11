@@ -74,14 +74,14 @@ static int hudtype;
 
 extern cvar_t scr_style;
 
-/* The inherited VR callback widens only AD's split-bar CSQC layouts. Keep
- * detection separate from presentation so the Vulkan HUD can reuse it. */
+/* AD's split-bar CSQC layout (scratch1 4 / 104) needs a wide canvas. Detect
+ * it by its CSQC functions, not the game folder, so AD-based mods qualify. */
+extern qboolean cl_csqc_ad_split_hud;
 qboolean Sbar_IsADWideCSQCHud (void)
 {
-	const char *game = COM_SkipPath (com_gamedir);
 	float layout;
 
-	if (!(scr_style.value < 1.0f) || !cl.qcvm.extfuncs.CSQC_DrawHud || qcvm || q_strcasecmp (game, "ad"))
+	if (!(scr_style.value < 1.0f) || !cl.qcvm.extfuncs.CSQC_DrawHud || qcvm || !cl_csqc_ad_split_hud)
 		return false;
 
 	layout = Cvar_VariableValue ("scratch1");
@@ -309,6 +309,14 @@ qpic_t *Sbar_WeaponMenuIcon (int item_bit)
 		if (item_bit == (IT_SHOTGUN << i))
 			return sb_weapons[0][i];
 	}
+	return NULL;
+}
+
+/* The wheel's hub shows the selected weapon's ammo icon. */
+qpic_t *Sbar_WeaponMenuAmmoIcon (int ammo_stat)
+{
+	if (ammo_stat >= STAT_SHELLS && ammo_stat <= STAT_CELLS)
+		return sb_ammo[ammo_stat - STAT_SHELLS];
 	return NULL;
 }
 

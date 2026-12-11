@@ -172,10 +172,30 @@ void ED_Free (edict_t *ed)
 		return;
 	}
 
+	SV_HrotSickleForgetTarget (ed);
 	SV_GorillaInvalidateSurface (ed);
 	SV_InvalidateRecentTeleportTrigger (ed);
 	SV_CSQCEntityFreed (ed);
 	SV_UnlinkEdict (ed); // unlink from world bsp
+
+	/* A breakable or moving support can disappear inside a QC callback.
+	 * Retire private movement's ground reference before the slot can be
+	 * reused or the next movement check sees it as stale. */
+	if (qcvm == &sv.qcvm && sv.active && sv.state == ss_active && ed != qcvm->edicts)
+	{
+		const int removed = EDICT_TO_PROG (ed);
+		for (int i = 0; i < svs.maxclients; i++)
+		{
+			client_t *client = &svs.clients[i];
+			edict_t *rider = client->edict;
+			if (client->active && client->spawned && client->private_pmove_walk_selected &&
+				rider && rider != ed && !rider->free && rider->v.groundentity == removed)
+			{
+				rider->v.groundentity = 0;
+				rider->v.flags = (int)rider->v.flags & ~FL_ONGROUND;
+			}
+		}
+	}
 
 	ed->free = true;
 	ed->v.model = 0;
@@ -1974,6 +1994,7 @@ void PR_ClearProgs (qcvm_t *vm)
 	qcvm_t *oldvm = qcvm;
 	PR_BonkSkinAbort (vm);
 	vm->bonk_hammer_program = false;
+	vm->hrot_sickle_program = false;
 	if (vm == &sv.qcvm)
 		SV_CoopRespawnCancelBorrowedPolicy (NULL, NULL);
 	if (vm == &cl.qcvm)
@@ -2451,6 +2472,7 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 
 	qcvm->progsstrings = qcvm->numknownstrings;
 	SV_BonkHammerCacheProgram ();
+	SV_HrotSickleCacheProgram ();
 	return true;
 }
 

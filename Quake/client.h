@@ -160,6 +160,8 @@ typedef struct
 
 	// demo file position where the current level starts (after signon packets)
 	qfileofs_t demo_prespawn_end;
+	// file position just past the demo being played; a demo inside a pak is followed by other files
+	qfileofs_t demo_file_end;
 
 	qboolean timedemo;
 	int		 forcetrack; // -1 = use normal cd track
@@ -300,7 +302,7 @@ typedef struct
 	int intermission;	// don't change view angle, full screen, etc
 	int completed_time; // latched at intermission start
 
-	double mtime[2]; // the timestamp of last two messages
+	double mtime[4]; // the timestamps of the last messages (0 is newest); [2] and [3] are only used by buffered interpolation
 	double time;	 // clients view of time, should be between
 					 // servertime and oldservertime to generate
 					 // a lerp point for other data
@@ -441,6 +443,11 @@ extern cvar_t cl_autofire;
 
 extern cvar_t cl_shownet;
 extern cvar_t cl_nolerp;
+extern qboolean cl_lerp_buffered; // buffered interpolation is driving cl.time this frame
+extern cvar_t	cl_vrik_timeline;
+qboolean		CL_VRIKPlayback (
+		   const entity_t *ent, const vrik_pose_t **older, const vrik_pose_t **newer, const vrik_codec_pose_t **older_v3, const vrik_codec_pose_t **newer_v3,
+		   float *blend);
 
 extern cvar_t cfg_unbindall;
 
@@ -492,12 +499,17 @@ float CL_TerrainFlareMarker (const entity_t *ent);
 void CL_Init (void);
 
 void CL_EstablishConnection (const char *host, unsigned int legacy_qsvr);
+#define CL_RECENT_SERVERS 4
+#define CL_RECENT_SERVER_LENGTH 64
+/* Servers recently joined, newest first; returns how many. */
+int CL_RecentServers (char out[CL_RECENT_SERVERS][CL_RECENT_SERVER_LENGTH]);
 qboolean CL_MaybeSwitchServerGame (const char *modname);
 const char *CL_FindInstalledServerGame (const char *gamedir);
 void CL_AutoReconnectFrame (void);
 qboolean CL_ConnectionPending (void);
 qboolean CL_GetCSQCInputState (unsigned int sequence, usercmd_t *out);
 void CL_CancelAutoReconnect (void);
+qboolean CL_AutoReconnectPending (void);
 
 typedef enum cl_servermod_phase_e
 {

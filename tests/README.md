@@ -2639,6 +2639,25 @@ held-key rebinding, clears, actual menu binding capture, submenu boundaries
 and modal input-grab transitions. It kills its owned
 inferior after checking rather than saving a probe configuration.
 
+`vr_input_game_change_smoke.gdb` covers an in-process game change while an XR
+session stays attached, as a server-requested game change does. It writes a
+test game directory and a post-config into the disposable basedir: the game's
+`quake.rc` runs `default.cfg` (whose `vr_defaultbindings` executes with the
+session flag set), a `config.cfg` and a post-config that both start with
+`unbindall` and bind no XR controls, then opens the main menu. Completed XR
+samples are injected between chain commands. It requires every dedicated XR
+control to hold its filled default after the chain, the trigger to select in
+the main menu, and the trigger to fire after reconnecting to a map:
+
+```sh
+QSVR_INPUT_BASEDIR="$INPUT_TEST_ROOT" \
+QSVR_INPUT_GAME_CHANGE_RESULT="$INPUT_TEST_ROOT/game-change-result.json" \
+  timeout --signal=TERM 150s gdb -nx --batch \
+  -x tests/vr_input_game_change_smoke.gdb "$INPUT_TEST_BINARY"
+```
+
+Require `QSVR_INPUT_GAME_CHANGE_PASSED`.
+
 `vr_input_modal_smoke.gdb` additionally requires the isolated simulated Monado
 setup described under **Local OpenXR GPU smoke**, with matching private
 `XDG_RUNTIME_DIR`, configuration/data paths and `XR_RUNTIME_JSON`. It uses the
@@ -3310,6 +3329,8 @@ or `100` covers shorter/longer command durations (default25ms).
 
 Additional selected cases:
 
+- `-body-retire` (also with `-vr`): free the lift under its rider, then
+  verify that the player stays connected and the next move is acknowledged.
 - `-palms`: real reliable capability exchange and raw hand codec, planted
   hands plus body support, a deliberate subthreshold stroke, quiet/batched
   movement, local anchor height and OFF.
@@ -4236,7 +4257,13 @@ python3 -B tests/run_anisotropy_native.py \
   --build-dir /path/to/strict-debug-graph
 ```
 
-Coverage includes the immutable Index grip inverse and origin velocity; real
+Coverage includes the immutable Index grip inverse and origin velocity; the
+per-profile controller basis (`vr_controller_basis_fixture.c`: every
+grip-delivering profile, including simple/unknown, Vive, Frame, Touch Plus/Pro,
+WMR/HP/Cosmos/Focus 3 and Pico, gives exactly the Touch result; Index keeps
+its ~15.5 degree qualified offset; a tracked hand's aim ray with the default
+`vr_gunangle` leaves the weapon along the ray, where a bare-hand grip would
+point it roughly vertical); real
 recognizer/merge behavior with angular blade motion, coherent translation,
 wiggle rejection, source changes and partial authored endpoints; wheel centering,
 slot picking and action dimensions; CPU dynamic-light cleanup and alias lighting;

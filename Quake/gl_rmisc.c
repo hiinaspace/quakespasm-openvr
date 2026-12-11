@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_ssao.h"
 #include "gl_heap.h"
 #include "r_vrik_render.h"
+#include "r_player_rig.h"
 #include <float.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -3723,12 +3724,10 @@ static void R_CreateBasicPipelines ()
 		infos.shader_stages[1].module = basic_frag_module;
 		R_CreateGraphicsPipeline (&graphics_pipelines[PIPELINE_COOP_NAMETAG][SUBPASS_FTE_PARTICLES][variant],
 			&infos, vulkan_globals.basic_pipeline_layout, "coop_nametag");
-		if (vulkan_globals.stereo_active)
-		{
-			R_SetPipelineRenderPassVariant (&infos, SUBPASS_MAIN, variant);
-			R_CreateGraphicsPipeline (&graphics_pipelines[PIPELINE_COOP_NAMETAG][SUBPASS_MAIN][variant],
-				&infos, vulkan_globals.basic_pipeline_layout, "coop_nametag_stereo_late");
-		}
+		/* Main subpass: stereo late tags, and the desktop weapon wheel's ring. */
+		R_SetPipelineRenderPassVariant (&infos, SUBPASS_MAIN, variant);
+		R_CreateGraphicsPipeline (&graphics_pipelines[PIPELINE_COOP_NAMETAG][SUBPASS_MAIN][variant],
+			&infos, vulkan_globals.basic_pipeline_layout, "coop_nametag_main");
 	}
 
 	/* Depth-tested world glyphs are only emitted by the OpenXR wheel. Avoid
@@ -5571,6 +5570,8 @@ void R_Init (void)
 
 	Cvar_RegisterVariable (&r_fullbright);
 	Cvar_RegisterVariable (&r_avatar_humanoid);
+	Cvar_RegisterVariable (&r_player_rig_untracked);
+	R_PlayerRigInit ();
 	Cvar_RegisterVariable (&r_lightmap);
 	Cvar_RegisterVariable (&r_drawentities);
 	Cvar_RegisterVariable (&r_aliasbatch);

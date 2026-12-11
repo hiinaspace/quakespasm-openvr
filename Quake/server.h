@@ -271,6 +271,7 @@ typedef struct client_s
 	unsigned int offered_metadata; // server-to-client metadata reader version
 	qboolean metadata_serverinfo_pending;
 	unsigned int metadata_userinfo_dirty;
+	unsigned int offered_contact_profiles;
 	unsigned int offered_pmove_policies; // consumers offered with the private profile
 	unsigned int offered_pext1; // original public CSQC offer, retained across sign-ons
 	unsigned int offered_pext2; // original public FTE offer, retained across map sign-ons
@@ -568,6 +569,8 @@ extern cvar_t sv_coop_player_teleport_fallback;
 extern cvar_t sv_coop_shared_pickups;
 extern cvar_t sv_coop_respawn_near_player;
 extern cvar_t sv_coop_respawn_delay;
+extern cvar_t sv_respawn_countdown;
+void SV_ResetProtocolDefaults (void);
 extern cvar_t sv_coop_respawn_keep_weapons_ammo;
 extern cvar_t fraglimit;
 extern cvar_t timelimit;
@@ -633,6 +636,8 @@ qboolean SV_CoopGiveKeys (edict_t *player, int key_flags);
 int SV_DeclaredWeaponBits (void);
 qboolean SV_CoopUsesCountedKeys (void);
 void SV_CoopSharedApplyToJoiningClient (edict_t *player);
+void SV_CoopSharedApplyTeamWeapons (edict_t *player);
+void SV_CoopRespawnRunClientKill (edict_t *ent);
 void SV_CoopSharedMergeRestoredClient (edict_t *source);
 void SV_CoopSharedRebuildGrantedKeys (edict_t *source);
 void SV_CoopSharedReconcileClientDeath (edict_t *player);
@@ -707,6 +712,7 @@ qboolean SV_VRDwellBerserkMeleeEnabled (void);
 qboolean SV_VRQBJ3MeleeEnabled (void);
 qboolean SV_VREnyoMeleeEnabled (void);
 qboolean SV_VRBonkMeleeEnabled (void);
+qboolean SV_VRHrotMeleeEnabled (void);
 void SV_ReceiveVRIKPoseV2 (client_t *client, const vrik_v2_pose_t *pose,
 	const unsigned char body[VRIK_V2_BODY_BYTES]);
 void SV_ReceiveVRIKPoseV3 (client_t *client, const vrik_codec_pose_t *pose);
@@ -762,12 +768,18 @@ unsigned int SV_VREnyoMeleeContactProfile (void);
 /* Exact native Bonk identity and first-outcome readiness. */
 qboolean SV_BonkHammerProgramLoaded (void);
 void SV_BonkHammerCacheProgram (void);
+qboolean SV_HrotSickleProgramLoaded (void);
+qboolean SV_HrotSickleWeaponSelected (edict_t *ent);
+void SV_HrotSickleForgetTarget (edict_t *ent);
+void SV_HrotSickleCacheProgram (void);
 qboolean SV_BonkHammerWeaponSelected (edict_t *ent);
 qboolean SV_BonkHammerAttackReady (edict_t *ent);
 int SV_VRStockAxeTraceStatement (void);
 void SV_VRStockAxeClearTraceScope (void);
 void SV_VRAxeTraceLeaveFunction (void);
 void SV_SaveSpawnparms ();
+void SV_CoopResetInvTouch (edict_t *trigger, edict_t *player, int items_before, float moditems_before);
+float SV_CoopResetInvModItems (edict_t *player);
 void SV_SpawnServer (const char *server);
 
 // Body codec only; sequence admission and receipt time remain queue-owned.

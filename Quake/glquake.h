@@ -245,6 +245,7 @@ typedef enum
 	SCBX_ENTITIES,
 	SCBX_SKY,
 	SCBX_VIEW_MODEL,
+	SCBX_OPAQUE_PARTICLES,
 	SCBX_FTE_PARTICLES_BLEND,
 	SCBX_WHEEL_FOREGROUND,
 	SCBX_ALPHA_ENTITIES_ACROSS_WATER,
@@ -334,6 +335,7 @@ static const int SECONDARY_CB_MULTIPLICITY[SCBX_NUM] = {
 	[SCBX_ENTITIES] = NUM_ENTITIES_CBX,
 	[SCBX_SKY] = 1,
 	[SCBX_VIEW_MODEL] = 1,
+	[SCBX_OPAQUE_PARTICLES] = 1,
 	[SCBX_FTE_PARTICLES_BLEND] = 1,
 	[SCBX_WHEEL_FOREGROUND] = 1,
 	[SCBX_ALPHA_ENTITIES_ACROSS_WATER] = 1,
@@ -888,7 +890,7 @@ void R_TerrainLava_Lights (void);
 void R_TerrainLava_Draw (cb_context_t *cbx);
 void R_Terrain_NewMap (void);
 void R_DrawTerrain (cb_context_t *cbx);
-void R_DrawParticles (cb_context_t *cbx);
+void R_DrawParticles (cb_context_t *cbx, qboolean square);
 void CL_RunParticles (void);
 void R_ClearParticles (void);
 
@@ -940,6 +942,8 @@ typedef struct
 
 void R_GetEntityLerpedTransform (const entity_t *e, vec3_t out_origin, vec3_t out_angles);
 qboolean R_VRIKSampleEntityPose (const entity_t *entity, vrik_pose_t *out);
+void R_VRIKStatus_f (void);
+const char *VR_InputVRIKSenderStatus (void);
 void R_SetupAliasFrame (const entity_t *e, aliashdr_t *paliashdr, lerpdata_t *lerpdata);
 int R_AliasModelMatrix (entity_t *e, const aliashdr_t *paliashdr, lerpdata_t *lerpdata, float model_matrix[16]);
 int R_AliasDrawModelMatrix (entity_t *e, const aliashdr_t *paliashdr, lerpdata_t *lerpdata, float model_matrix[16]);
@@ -1092,6 +1096,8 @@ void		   GL_BeginUIPanel (cb_context_t *cbx, const float world_from_ndc[16]);
 void		   GL_EndUIPanel (cb_context_t *cbx);
 void		   GL_SetUIPanelSourceClip (cb_context_t *cbx, float x, float y, float width, float height);
 void		   GL_ClearUIPanelSourceClip (cb_context_t *cbx);
+void		   GL_ExtendUIPanelClip (cb_context_t *cbx, float left, float top, float right, float bottom);
+void		   GL_ResetUIPanelClip (cb_context_t *cbx);
 extern vrect_t r_scene_vrect;
 void		   R_BindGraphicsPipeline (cb_context_t *cbx, graphics_pipeline_t pipeline);
 bool		   R_HasGraphicsPipeline (const cb_context_t *cbx, graphics_pipeline_t pipeline);

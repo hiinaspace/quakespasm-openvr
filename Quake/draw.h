@@ -54,6 +54,10 @@ void	Draw_TransPicTranslate (cb_context_t *cbx, float x, float y, qpic_t *pic, i
 void	Draw_ConsoleBackground (cb_context_t *cbx);														// johnfitz -- removed parameter int lines
 void	Draw_TileClear (cb_context_t *cbx, float x, float y, float w, float h);
 void	Draw_Fill (cb_context_t *cbx, float x, float y, float w, float h, int c, float alpha); // johnfitz -- added alpha
+void	Draw_Triangle (cb_context_t *cbx, const float xy[6], const byte rgba[12]);
+void	Draw_Pic_3D (cb_context_t *cbx, qpic_t *pic, const vec3_t origin, const vec3_t right, const vec3_t up,
+	float half_width, float half_height, float alpha);
+qpic_t *Draw_MakePersistentPicRGBA (const char *name, int width, int height, byte *rgba);
 void	Draw_SetOpacity (float opacity);
 void	Draw_FadeScreen (cb_context_t *cbx);
 void	Draw_String (cb_context_t *cbx, float x, float y, const char *str);

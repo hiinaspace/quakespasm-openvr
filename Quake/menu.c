@@ -361,6 +361,13 @@ int M_MenuCanvasHeight (void)
 	return m_state == m_mods ? MOD_BROWSER_CANVAS_HEIGHT : 200;
 }
 
+/* Right edge of the displayed CANVAS_MENU area, in menu units. */
+static float M_MenuCanvasVisibleRight (void)
+{
+	const float s = M_MenuCanvasScale ();
+	return 320.0f + (glwidth - 320.0f * s) / (2.0f * s);
+}
+
 /*
 ================
 M_PixelToMenuCanvasCoord
@@ -378,6 +385,26 @@ static qboolean M_PixelToMenuCanvasCoord (int *x, int *y)
 	*x = local_x;
 	*y = local_y;
 	return within_display;
+}
+
+typedef struct
+{
+	int x, top, cols, rows, namecols;
+} menulistlayout_t;
+
+static qboolean M_ListLayout (menulistlayout_t *layout)
+{
+	float	 scale = CLAMP (1.0f, M_GetScale (), q_min ((float)glwidth / 320, (float)glheight / 200));
+	// Leave 10% on each side, including the cursor, scrollbar, header and footer.
+	int		 cols = q_max (24, (int)(0.8f * glwidth / scale / CHARACTER_SIZE) - 2);
+	int		 rows = q_max (3, (int)(0.8f * glheight / scale / CHARACTER_SIZE) - 8);
+	qboolean changed = cols != layout->cols || rows != layout->rows;
+	layout->x = 160 - cols * CHARACTER_SIZE / 2;
+	layout->top = 100 - rows * CHARACTER_SIZE / 2;
+	layout->cols = cols;
+	layout->rows = rows;
+	layout->namecols = CLAMP (8, cols * 2 / 5, 32);
+	return changed;
 }
 
 #define MENU_OPTION_STRING (str)
@@ -637,8 +664,19 @@ static void M_DrawCheckbox (cb_context_t *cbx, int x, int y, int on)
 
 int m_save_demonum;
 
+/* Single-player starts that do not go through New Game: a co-op or deathmatch
+ * game hosted earlier leaves maxplayers/coop/deathmatch set, which would make
+ * the loaded game a multiplayer server (no pause, co-op respawn delay, co-op
+ * autosaves). maxplayers cannot change while a server runs, so disconnect. */
+static void M_QueueSinglePlayerSettings (void)
+{
+	if (svs.maxclients > 1 || coop.value || deathmatch.value)
+		Cbuf_AddText ("disconnect\nmaxplayers 1\ndeathmatch 0\ncoop 0\n");
+}
+
 static qboolean M_CancelPendingConnection (void)
 {
+	m_return_onerror = false;
 	if (!CL_ConnectionPending ())
 		return false;
 	CL_Disconnect_f ();
@@ -646,6 +684,19 @@ static qboolean M_CancelPendingConnection (void)
 	key_dest = key_game;
 	m_state = m_none;
 	return true;
+}
+
+/* A mod's quake.rc may end with menu_main. A local map closes it, but a
+ * remote connect or a server-driven game switch did not, so the main menu kept
+ * every controller and key press after joining. Close only that menu. */
+void M_CloseMainMenuForGame (void)
+{
+	if (key_dest != key_menu || m_state != m_main || cls.demoplayback)
+		return;
+	M_MenuChanged ();
+	IN_Activate ();
+	key_dest = key_game;
+	m_state = m_none;
 }
 
 /*
@@ -1153,6 +1204,7 @@ static void M_SinglePlayer_Key (int key)
 			SCR_BeginLoadingPlaque ();
 			IN_Activate ();
 			key_dest = key_game;
+			m_state = m_none;
 			if (sv.active)
 				Cbuf_AddText ("disconnect\n");
 			Cbuf_AddText ("maxplayers 1\n");
@@ -1672,6 +1724,7 @@ static void M_Load_Key (int k)
 		key_dest = key_game;
 
 		// issue the load command
+		M_QueueSinglePlayerSettings ();
 		if (quicksave_selected)
 			Cbuf_AddText ("load quick\n");
 		else if (autosave_selected)
@@ -3861,7 +3914,7 @@ static void M_VoiceOptions_Draw (cb_context_t *cbx)
 //=============================================================================
 /* VR OPTIONS MENU */
 
-extern cvar_t vr_hud_scale, vr_menu_scale, vr_menu_follow;
+extern cvar_t vr_hud_scale, vr_hud_hand, vr_menu_scale, vr_menu_follow;
 extern cvar_t vr_weaponmenu_mode;
 extern cvar_t vr_crosshair, vr_crosshair_depth, vr_crosshair_size, vr_crosshair_alpha, vr_crosshairy;
 extern cvar_t vr_haptic;
@@ -3878,6 +3931,7 @@ enum
 	VR_OPT_GORILLA,
 	VR_OPT_MENU_SCALE,
 	VR_OPT_HUD_SCALE,
+	VR_OPT_HUD_HAND,
 	VR_OPT_MENU_FOLLOW,
 	VR_OPT_WEAPON_MENU_MODE,
 	VR_OPT_CROSSHAIR_MODE,
@@ -4882,6 +4936,9 @@ static void M_VROptions_Adjust (int dir)
 		Cvar_SetValueQuick (&vr_hud_scale, CLAMP (0.01f, roundf ((current + dir * 0.005f) * 200.0f) / 200.0f, 0.1f));
 		break;
 	}
+	case VR_OPT_HUD_HAND:
+		Cvar_SetValueQuick (&vr_hud_hand, vr_hud_hand.value == 1.0f ? 0.0f : 1.0f);
+		break;
 	case VR_OPT_MENU_FOLLOW:
 	{
 		const int mode = isfinite (vr_menu_follow.value) && vr_menu_follow.value >= 0 &&
@@ -5109,6 +5166,10 @@ static void M_VROptions_Draw (cb_context_t *cbx)
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * VR_OPT_HUD_SCALE, "HUD Scale");
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * VR_OPT_HUD_SCALE, va ("%.3f", vr_hud_scale.value));
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * VR_OPT_HUD_HAND, "HUD Hand");
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * VR_OPT_HUD_HAND,
+		vr_hud_hand.value == 1.0f ? "Other Hand" : "Weapon Hand");
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * VR_OPT_MENU_FOLLOW, "Menu Follow");
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * VR_OPT_MENU_FOLLOW, follow_modes[follow]);
@@ -5632,6 +5693,8 @@ static void M_Keys_AddCustomEntry (const char *command, const char *description)
 	VEC_PUSH (custom_bindnames, item);
 }
 
+static const char *M_KeyBindingCommand (const char *binding);
+
 static void M_Keys_AddItem (const menukeybind_t *item)
 {
 	if (item->command && item->command[0])
@@ -5693,7 +5756,8 @@ static void M_Keys_Populate (void)
 	{
 		if (!keybindings[key] || !keybindings[key][0])
 			continue;
-		const menukeybind_t item = {keybindings[key], keybindings[key]};
+		const char *command = M_KeyBindingCommand (keybindings[key]);
+		const menukeybind_t item = {command, command};
 		M_Keys_AddItem (&item);
 	}
 	M_Keys_AddItem (&keys_command_action);
@@ -5736,6 +5800,23 @@ void M_Menu_Keys_f (void)
 	first_key = 0;
 }
 
+/* "+vr_mod <slot> <command>" runs <command> outside mods that remap that
+ * control, so the controls menu lists such a key under <command>. */
+static const char *M_KeyBindingCommand (const char *binding)
+{
+	const char *p;
+	if (!binding || strncmp (binding, "+vr_mod ", 8))
+		return binding;
+	p = binding + 8;
+	while (*p == ' ')
+		++p;
+	while (*p && *p != ' ')
+		++p; /* slot */
+	while (*p == ' ')
+		++p;
+	return *p ? p : binding;
+}
+
 void M_FindKeysForCommand (const char *command, int *twokeys)
 {
 	int	  count;
@@ -5750,7 +5831,7 @@ void M_FindKeysForCommand (const char *command, int *twokeys)
 		b = keybindings[j];
 		if (!b)
 			continue;
-		if (!strcmp (b, command))
+		if (!strcmp (M_KeyBindingCommand (b), command))
 		{
 			twokeys[count] = j;
 			count++;
@@ -5770,7 +5851,7 @@ void M_UnbindCommand (const char *command)
 		b = keybindings[j];
 		if (!b)
 			continue;
-		if (!strcmp (b, command))
+		if (!strcmp (M_KeyBindingCommand (b), command))
 			Key_SetBinding (j, NULL);
 	}
 	VR_InputDefaultCommandCleared (command);
@@ -5780,7 +5861,7 @@ static int M_Keys_CountBindings (const char *command)
 {
 	int count = 0;
 	for (int key = 0; key < MAX_KEYS; ++key)
-		if (keybindings[key] && !strcmp (keybindings[key], command))
+		if (keybindings[key] && !strcmp (M_KeyBindingCommand (keybindings[key]), command))
 			++count;
 	return count;
 }
@@ -6422,20 +6503,13 @@ static void M_Mods_RefreshInstalled (void)
 	M_MenuChanged ();
 }
 
-static qboolean M_Mods_IsInstalledGameDir (const char *gamedir)
-{
-	for (filelist_item_t *item = modlist; item; item = item->next)
-		if (!q_strcasecmp (item->name, gamedir))
-			return true;
-	return false;
-}
-
 static void M_Mods_PlayInstalled (const char *gamedir)
 {
 	mods_keyboard = false;
 	IN_Activate ();
 	key_dest = key_game;
 	m_state = m_none;
+	M_QueueSinglePlayerSettings ();
 	Cbuf_AddText ("playgame \"");
 	Cbuf_AddText (gamedir);
 	Cbuf_AddText ("\"\n");
@@ -6480,10 +6554,11 @@ static void M_Mods_ConfirmCatalogueInstall (void)
 		q_strlcpy (mods_catalogue_feedback, "Entry changed. Return and select it again.", sizeof (mods_catalogue_feedback));
 		return;
 	}
-	if (current.installed || M_Mods_IsInstalledGameDir (current.gamedir))
+	const char *local = AddonCatalog_InstalledGameDir (&current);
+	if (local)
 	{
 		mods_catalogue_details = false;
-		M_Mods_SelectInstalled (current.gamedir);
+		M_Mods_SelectInstalled (local);
 		return;
 	}
 	if (AddonCatalog_StartInstallApproved (index, &mods_catalogue_approved, true))
@@ -6500,9 +6575,10 @@ static void M_Mods_OpenCatalogueEntry (int match)
 	addon_catalog_entry_t item;
 	if (M_Mods_CatalogueEntry (match, &item) < 0)
 		return;
-	if (item.installed || M_Mods_IsInstalledGameDir (item.gamedir))
+	const char *local = AddonCatalog_InstalledGameDir (&item);
+	if (local)
 	{
-		M_Mods_PlayInstalled (item.gamedir);
+		M_Mods_PlayInstalled (local);
 		return;
 	}
 	if (AddonCatalog_State () == ADDON_CATALOG_INSTALLING ||
@@ -6520,7 +6596,7 @@ static void M_Mods_FinishCatalogueInstall (void)
 	if (!mods_catalogue_install_active || state == ADDON_CATALOG_INSTALLING)
 		return;
 	mods_catalogue_install_active = false;
-	if (state == ADDON_CATALOG_READY && AddonCatalog_FindGameDir (mods_catalogue_approved.gamedir, &installed) >= 0 && installed.installed)
+	if (state == ADDON_CATALOG_READY && AddonCatalog_FindGameDir (mods_catalogue_approved.gamedir, &installed) >= 0 && AddonCatalog_InstalledGameDir (&installed))
 	{
 		int i;
 		Modlist_Init ();
@@ -6566,6 +6642,7 @@ static void M_Mods_RefreshCatalogue (void)
 	const addon_catalog_state_t state = AddonCatalog_State ();
 	if (state == ADDON_CATALOG_REFRESHING || state == ADDON_CATALOG_INSTALLING)
 		return;
+	M_Mods_RefreshInstalled ();
 	mods_catalogue_refresh_pending = true;
 	AddonCatalog_Refresh ();
 }
@@ -6730,6 +6807,47 @@ static void M_Mods_KeyboardDraw (cb_context_t *cbx)
 	}
 }
 
+/* Control under the pointer for hover feedback. Computed from geometry every
+ * frame (not from the sticky hover-registration cursor) so the highlight
+ * tracks the desktop mouse and the VR laser exactly. */
+static int M_Mods_PointerControl (void)
+{
+	if (scrollbar_grab || slider_grab)
+		return MOD_BROWSER_CONTROL_NONE;
+	if (mods_catalogue_view && mods_catalogue_details)
+		return ModBrowser_DetailButtonAt (m_mouse_x, m_mouse_y, AddonCatalog_State () == ADDON_CATALOG_INSTALLING);
+	return ModBrowser_ControlAt (m_mouse_x, m_mouse_y);
+}
+
+/* Register a control with the shared hover gate so a VR trigger pull over it
+ * is delivered as a pointer click instead of the Enter fallback. */
+static void M_Mods_RegisterControl (mod_browser_control_rect_t r, int control)
+{
+	M_Mouse_UpdateCursor (&mods_catalogue_control_hover, r.left, r.right, r.top, r.bottom - r.top, control);
+}
+
+/* Filled button; a hovered one takes the on-screen keyboard's highlighted
+ * key fill, with the label in the menu's gold so it stays readable on it. */
+static void M_Mods_DrawButton (cb_context_t *cbx, int x, int y, int w, int h, int label_dx, qboolean hover, const char *label)
+{
+	Draw_Fill (cbx, x, y, w, h, hover ? 14 : 4, hover ? 0.9f : 0.85f);
+	if (hover)
+		M_Print (cbx, x + label_dx, y + (h - CHARACTER_SIZE) / 2, label);
+	else
+		M_PrintWhite (cbx, x + label_dx, y + (h - CHARACTER_SIZE) / 2, label);
+}
+
+static void M_Mods_DrawDetailButton (cb_context_t *cbx, int control, qboolean installing, const char *label)
+{
+	const mod_browser_control_rect_t r = ModBrowser_DetailButtonRect (control, installing);
+
+	/* Start one pixel down so the fill clears the status line above; the
+	 * label stays on its former y=184 baseline. */
+	M_Mods_DrawButton (cbx, r.left, r.top + 1, r.right - r.left + 1, r.bottom - r.top, 4,
+		M_Mods_PointerControl () == control, label);
+	M_Mods_RegisterControl (r, control);
+}
+
 static void M_Mods_Draw (cb_context_t *cbx)
 {
 	const mod_browser_layout_t layout = ModBrowser_Layout ();
@@ -6769,7 +6887,11 @@ static void M_Mods_Draw (cb_context_t *cbx)
 		M_Mods_PrintWrapped (cbx, 16, 80, mods_catalogue_approved.author, 2);
 		M_PrintWhite (cbx, 16, 96, "Description:");
 		M_Mods_PrintWrapped (cbx, 16, 104, mods_catalogue_approved.description, 4);
-		q_snprintf (line, sizeof (line), "Package size: %d bytes", mods_catalogue_approved.size);
+		if (mods_catalogue_approved.size_text[0])
+			q_snprintf (line, sizeof (line), "Package size: %s (%s)", mods_catalogue_approved.size_text,
+				AddonCatalog_SourceName (mods_catalogue_approved.source));
+		else
+			q_snprintf (line, sizeof (line), "Package size: %d bytes", mods_catalogue_approved.size);
 		M_PrintWhite (cbx, 16, 144, line);
 		M_PrintWhite (cbx, 16, 152, mods_catalogue_approved.verified ?
 			"Package verified by catalogue." : "UNVERIFIED: unsigned; no digest.");
@@ -6785,8 +6907,7 @@ static void M_Mods_Draw (cb_context_t *cbx)
 				bytes, mods_catalogue_approved.size);
 			M_PrintWhite (cbx, 16, 168, line);
 			M_PrintScroll (cbx, 16, 176, 288, AddonCatalog_Message (), realtime * 0.25, false);
-			M_PrintWhite (cbx, 16, 184, "Cancel and return");
-			M_Mouse_UpdateCursor (&mods_catalogue_control_hover, 12, 312, 182, 10, 3);
+			M_Mods_DrawDetailButton (cbx, MOD_BROWSER_CONTROL_BACK, true, "Cancel and return");
 		}
 		else
 		{
@@ -6794,10 +6915,8 @@ static void M_Mods_Draw (cb_context_t *cbx)
 				(state == ADDON_CATALOG_ERROR ? AddonCatalog_Message () : "");
 			if (*status)
 				M_PrintScroll (cbx, 16, 176, 288, status, realtime * 0.25, false);
-			M_PrintWhite (cbx, 16, 184, "Confirm install");
-			M_PrintWhite (cbx, 208, 184, "Back");
-			M_Mouse_UpdateCursor (&mods_catalogue_control_hover, 12, 199, 182, 10, 2);
-			M_Mouse_UpdateCursor (&mods_catalogue_control_hover, 200, 312, 182, 10, 3);
+			M_Mods_DrawDetailButton (cbx, MOD_BROWSER_CONTROL_CONFIRM, false, "Confirm install");
+			M_Mods_DrawDetailButton (cbx, MOD_BROWSER_CONTROL_BACK, false, "Back");
 		}
 		return;
 	}
@@ -6815,17 +6934,14 @@ static void M_Mods_Draw (cb_context_t *cbx)
 	// to trigger scroll faster
 	M_Ticker_Update (&m_mods_ticker);
 
-	Draw_Fill (cbx, 12, layout.controls_y, 164, CHARACTER_SIZE, 4, 0.85f);
-	Draw_Fill (cbx, 176, layout.controls_y, 136, CHARACTER_SIZE, 4, 0.85f);
-	if (mods_catalogue_view)
 	{
-		M_PrintWhite (cbx, 16, layout.controls_y, vr ? "Offhand <: installed" : "Installed: Tab/L3");
-		M_PrintWhite (cbx, 184, layout.controls_y, vr ? "Trigger: refresh" : "Refresh: X/F1");
-	}
-	else
-	{
-		M_PrintWhite (cbx, 16, layout.controls_y, vr ? "Offhand >: downloads" : "Downloads: Tab/L3");
-		M_PrintWhite (cbx, 184, layout.controls_y, vr ? "Trigger: scan" : "Scan: X/F1");
+		const int hover = M_Mods_PointerControl ();
+		const char *tab = mods_catalogue_view ? (vr ? "Offhand <: installed" : "Installed: Tab/L3") :
+			(vr ? "Offhand >: downloads" : "Downloads: Tab/L3");
+		const char *refresh = mods_catalogue_view ? (vr ? "Trigger: refresh" : "Refresh: X/F1") :
+			(vr ? "Trigger: scan" : "Scan: X/F1");
+		M_Mods_DrawButton (cbx, 12, layout.controls_y, 164, CHARACTER_SIZE, 4, hover == MOD_BROWSER_CONTROL_TAB, tab);
+		M_Mods_DrawButton (cbx, 176, layout.controls_y, 136, CHARACTER_SIZE, 8, hover == MOD_BROWSER_CONTROL_REFRESH, refresh);
 	}
 
 	for (int i = 0; i < mods_height; ++i)
@@ -6841,7 +6957,7 @@ static void M_Mods_Draw (cb_context_t *cbx)
 				20 * CHARACTER_SIZE, item.name,
 				selected ? m_mods_ticker.scroll_time : 0.0, true);
 			M_PrintWhite (cbx, 240, layout.list_top + i * layout.row_height,
-				(item.installed || M_Mods_IsInstalledGameDir (item.gamedir)) ? "Installed" :
+				AddonCatalog_InstalledGameDir (&item) ? "Installed" :
 				(item.verified ? "Verified" : "Unverified"));
 		}
 		else
@@ -6865,12 +6981,14 @@ static void M_Mods_Draw (cb_context_t *cbx)
 				M_PrintScroll (cbx, MENU_LABEL_X, layout.list_top, 32 * CHARACTER_SIZE,
 					AddonCatalog_Message (), 0.0, true);
 			else
-				M_PrintWhite (cbx, MENU_LABEL_X, layout.list_top, vr ? "Aim + trigger: refresh downloads" : "F1/X or click Refresh to download.");
+				M_PrintWhite (cbx, MENU_LABEL_X, layout.list_top, vr ? "Aim at Refresh + trigger." : "F1/X or click Refresh to download.");
 		}
 		else
 			M_PrintWhite (cbx, MENU_LABEL_X, layout.list_top, mods_search[0] ? "No installed mods match." : "No installed mods found.");
 	}
 	M_PrintWhite (cbx, 16, layout.search_text_y, vr ? "Filter:" : "Filter (Y):");
+	if (M_Mods_PointerControl () == MOD_BROWSER_CONTROL_SEARCH)
+		Draw_Character (cbx, 4, layout.search_text_y, 12 + ((int)(realtime * 4) & 1));
 	M_DrawTextBox (cbx, 96, layout.search_box_y, MODS_SEARCH_FIELD_WIDTH, 1);
 	{
 		const int length = (int)strlen (mods_search);
@@ -6884,14 +7002,14 @@ static void M_Mods_Draw (cb_context_t *cbx)
 	M_Mouse_UpdateListCursor (&mods_cursor, 12, layout.list_right, layout.list_top, layout.row_height, mods_height, first_mod);
 	/* Register the labelled controls with the common hover gate so the VR
 	 * pointer can activate them as well as an ordinary mouse click. */
-	M_Mouse_UpdateCursor (&mods_catalogue_control_hover, 12, 175, layout.controls_y, CHARACTER_SIZE - 1, 0);
-	M_Mouse_UpdateCursor (&mods_catalogue_control_hover, 176, 312, layout.controls_y, CHARACTER_SIZE - 1, 1);
-	M_Mouse_UpdateCursor (&mods_catalogue_control_hover, 12, 312, layout.search_box_y, 23, 2);
+	for (int control = MOD_BROWSER_CONTROL_TAB; control <= MOD_BROWSER_CONTROL_SEARCH; ++control)
+		M_Mods_RegisterControl (ModBrowser_ControlRect (control), control);
 	M_PrintWhite (cbx, 16, layout.search_box_y + 24, vr ? "Trigger: select  Menu/secondary: back" : "Enter/A: select  Esc/B: back");
 	if (num_mods > 0)
 		Draw_Character (cbx, MENU_CURSOR_X, layout.list_top + (mods_cursor - first_mod) * layout.row_height, 12 + ((int)(realtime * 4) & 1));
 	if (num_mods > MAX_MODS_ON_SCREEN)
-		M_DrawScrollbar (cbx, MENU_SCROLLBAR_X, layout.list_top + CHARACTER_SIZE,
+		M_DrawScrollbar (cbx, ModBrowser_ScrollbarX (MENU_SCROLLBAR_X, CHARACTER_SIZE, M_MenuCanvasVisibleRight ()),
+			layout.list_top + CHARACTER_SIZE,
 			(float)(first_mod) / (float)(num_mods - MAX_MODS_ON_SCREEN), MAX_MODS_ON_SCREEN - 2);
 }
 
@@ -6909,8 +7027,9 @@ static void M_Mods_Key (int key)
 		key = K_PGDN;
 	if (mods_catalogue_view && mods_catalogue_details)
 	{
+		const int button = ModBrowser_DetailButtonAt (m_mouse_x, m_mouse_y, AddonCatalog_State () == ADDON_CATALOG_INSTALLING);
 		if (key == K_MOUSE2 || key == K_ESCAPE || key == K_BBUTTON ||
-			(key == K_MOUSE1 && mods_catalogue_control_hover == 3 && M_Mouse_InRect (12, 312, 182, 192)))
+			(key == K_MOUSE1 && button == MOD_BROWSER_CONTROL_BACK))
 		{
 			if (AddonCatalog_State () == ADDON_CATALOG_INSTALLING)
 				AddonCatalog_Cancel ();
@@ -6920,8 +7039,7 @@ static void M_Mods_Key (int key)
 		}
 		if (key == K_MOUSE1)
 		{
-			if (mods_catalogue_control_hover == 2 && M_Mouse_InRect (12, 199, 182, 192) &&
-				AddonCatalog_State () != ADDON_CATALOG_INSTALLING)
+			if (button == MOD_BROWSER_CONTROL_CONFIRM && AddonCatalog_State () != ADDON_CATALOG_INSTALLING)
 				M_Mods_ConfirmCatalogueInstall ();
 			return;
 		}
@@ -6935,16 +7053,19 @@ static void M_Mods_Key (int key)
 	}
 
 	if (key == K_YBUTTON || (key == K_MOUSE1 && !scrollbar_grab &&
-		M_Mouse_InRect (12, 312, layout.search_box_y, layout.search_box_y + 23)))
+		ModBrowser_ControlAt (m_mouse_x, m_mouse_y) == MOD_BROWSER_CONTROL_SEARCH))
 	{
 		M_Mods_KeyboardSet (true);
 		return;
 	}
 
-	if (key == K_MOUSE1 && m_mouse_y >= layout.controls_y && m_mouse_y < layout.controls_y + CHARACTER_SIZE)
+	/* A scrollbar drag re-sends Mouse1 every frame; never let it wander into
+	 * the controls row and toggle the tab or refresh repeatedly. */
+	if (key == K_MOUSE1 && !scrollbar_grab && m_mouse_y >= layout.controls_y && m_mouse_y < layout.controls_y + CHARACTER_SIZE)
 	{
-		if (m_mouse_x >= 12 && m_mouse_x <= 312)
-			M_Mods_ActivateControl (m_mouse_x >= 176 ? 1 : 0);
+		const int control = ModBrowser_ControlAt (m_mouse_x, m_mouse_y);
+		if (control == MOD_BROWSER_CONTROL_TAB || control == MOD_BROWSER_CONTROL_REFRESH)
+			M_Mods_ActivateControl (control);
 		return;
 	}
 
@@ -7011,8 +7132,7 @@ static void M_Mods_Key (int key)
 		break;
 
 	case K_MOUSE1:
-		if (m_mouse_x < 12 || m_mouse_x > layout.list_right || m_mouse_y < layout.list_top ||
-			m_mouse_y >= layout.list_top + q_min (MAX_MODS_ON_SCREEN, q_max (0, num_mods - first_mod)) * layout.row_height)
+		if (ModBrowser_RowAt (m_mouse_x, m_mouse_y, q_min (MAX_MODS_ON_SCREEN, q_max (0, num_mods - first_mod))) < 0)
 			break;
 		if (mods_catalogue_view)
 		{
@@ -7286,12 +7406,6 @@ static void M_ServerModDownload_Key (int key)
 //=============================================================================
 /* MAPS MENU (from Ironwail) */
 
-#define MAPLIST_X		 8
-#define MAPLIST_TOP		 32
-#define MAPLIST_COLS	 (38 + 6)
-#define MAPLIST_NAMECOLS (14 + 4)
-#define MAPLIST_VIEWSIZE 19
-
 /*
 ================
 M_DrawQuakeBar
@@ -7335,13 +7449,14 @@ typedef struct
 
 static struct
 {
-	int			 cursor;
-	int			 scroll;
-	int			 numitems;
-	int			 mapcount; // not all items represent actual maps!
-	int			 prev_cursor;
-	menuticker_t ticker;
-	mapitem_t	*items;
+	int				 cursor;
+	int				 scroll;
+	int				 numitems;
+	int				 mapcount; // not all items represent actual maps!
+	int				 prev_cursor;
+	menuticker_t	 ticker;
+	menulistlayout_t layout;
+	mapitem_t		*items;
 	struct
 	{
 		int	 len;
@@ -7418,7 +7533,7 @@ static void M_Maps_ClearSearch (void)
 
 static int M_Maps_GetOverflow (void)
 {
-	return mapsmenu.numitems - MAPLIST_VIEWSIZE;
+	return mapsmenu.numitems - mapsmenu.layout.rows;
 }
 
 static void M_Maps_ClampScroll (void)
@@ -7428,24 +7543,33 @@ static void M_Maps_ClampScroll (void)
 
 static void M_Maps_AutoScroll (void)
 {
-	if (mapsmenu.numitems <= MAPLIST_VIEWSIZE)
+	if (mapsmenu.numitems <= mapsmenu.layout.rows)
 		return;
 	if (mapsmenu.cursor < mapsmenu.scroll)
 	{
 		mapsmenu.scroll = mapsmenu.cursor;
 		// show decorations right above the selected item (e.g. a section header)
-		while (mapsmenu.scroll > 0 && mapsmenu.scroll > mapsmenu.cursor - MAPLIST_VIEWSIZE + 1 && !M_Maps_IsSelectable (mapsmenu.scroll - 1))
+		while (mapsmenu.scroll > 0 && mapsmenu.scroll > mapsmenu.cursor - mapsmenu.layout.rows + 1 && !M_Maps_IsSelectable (mapsmenu.scroll - 1))
 			--mapsmenu.scroll;
 	}
-	else if (mapsmenu.cursor >= mapsmenu.scroll + MAPLIST_VIEWSIZE)
-		mapsmenu.scroll = mapsmenu.cursor - MAPLIST_VIEWSIZE + 1;
+	else if (mapsmenu.cursor >= mapsmenu.scroll + mapsmenu.layout.rows)
+		mapsmenu.scroll = mapsmenu.cursor - mapsmenu.layout.rows + 1;
 	M_Maps_ClampScroll ();
+}
+
+static void M_Maps_UpdateLayout (void)
+{
+	if (M_ListLayout (&mapsmenu.layout))
+	{
+		M_Maps_ClampScroll ();
+		M_Maps_AutoScroll ();
+	}
 }
 
 static void M_Maps_CenterCursor (void)
 {
-	if (mapsmenu.cursor >= MAPLIST_VIEWSIZE)
-		mapsmenu.scroll = mapsmenu.cursor - MAPLIST_VIEWSIZE / 2; // keep centered
+	if (mapsmenu.cursor >= mapsmenu.layout.rows)
+		mapsmenu.scroll = mapsmenu.cursor - mapsmenu.layout.rows / 2; // keep centered
 	else
 		mapsmenu.scroll = 0;
 	M_Maps_ClampScroll ();
@@ -7502,8 +7626,8 @@ static void M_Maps_UpdateMouseSelection (void)
 {
 	if (mapsmenu.cursor < mapsmenu.scroll)
 		M_Maps_SelectNextActive (mapsmenu.scroll, 1, false);
-	else if (mapsmenu.cursor >= mapsmenu.scroll + MAPLIST_VIEWSIZE)
-		M_Maps_SelectNextActive (mapsmenu.scroll + MAPLIST_VIEWSIZE - 1, -1, false);
+	else if (mapsmenu.cursor >= mapsmenu.scroll + mapsmenu.layout.rows)
+		M_Maps_SelectNextActive (mapsmenu.scroll + mapsmenu.layout.rows - 1, -1, false);
 }
 
 static void M_Maps_Init (void)
@@ -7545,6 +7669,7 @@ static void M_Maps_Init (void)
 	if (mapsmenu.cursor == -1)
 		mapsmenu.cursor = (active != -1) ? active : 0;
 
+	M_Maps_UpdateLayout ();
 	M_Maps_CenterCursor ();
 
 	mapsmenu.prev_cursor = mapsmenu.cursor;
@@ -7583,6 +7708,7 @@ static void M_Menu_Maps_Cmd_f (void)
 		}
 
 		mapsmenu.cursor = i;
+		M_Maps_UpdateLayout ();
 		M_Maps_CenterCursor ();
 		M_SetSkillMenuMap (mapname);
 		M_Menu_Skill_f ();
@@ -7595,11 +7721,11 @@ static void M_Maps_UpdateMouse (void)
 
 	if (scrollbar_grab || slider_grab)
 		return;
-	if (m_mouse_x < MAPLIST_X - CHARACTER_SIZE || m_mouse_x > MAPLIST_X + MAPLIST_COLS * CHARACTER_SIZE)
+	if (m_mouse_x < mapsmenu.layout.x - CHARACTER_SIZE || m_mouse_x > mapsmenu.layout.x + mapsmenu.layout.cols * CHARACTER_SIZE)
 		return;
 
-	yrel = m_mouse_y - MAPLIST_TOP;
-	numvis = q_min (mapsmenu.scroll + MAPLIST_VIEWSIZE, mapsmenu.numitems) - mapsmenu.scroll;
+	yrel = m_mouse_y - mapsmenu.layout.top;
+	numvis = q_min (mapsmenu.scroll + mapsmenu.layout.rows, mapsmenu.numitems) - mapsmenu.scroll;
 	if (!numvis || yrel < 0)
 		return;
 	i = yrel / CHARACTER_SIZE;
@@ -7660,11 +7786,12 @@ static void M_Maps_Draw (cb_context_t *cbx)
 	int			firstvismap, numvismaps;
 	int			namecols, desccols;
 
+	M_Maps_UpdateLayout ();
 	M_Maps_UpdateMouse ();
 
-	x = MAPLIST_X;
-	cols = MAPLIST_COLS;
-	namecols = MAPLIST_NAMECOLS;
+	x = mapsmenu.layout.x;
+	cols = mapsmenu.layout.cols;
+	namecols = mapsmenu.layout.namecols;
 	desccols = cols - 1 - namecols;
 
 	if (mapsmenu.prev_cursor != mapsmenu.cursor)
@@ -7678,16 +7805,16 @@ static void M_Maps_Draw (cb_context_t *cbx)
 	// to trigger scroll faster
 	M_Ticker_Update (&mapsmenu.ticker);
 
-	M_PrintWhite (cbx, x, CHARACTER_SIZE, "Levels");
-	M_DrawQuakeBar (cbx, x - CHARACTER_SIZE, 16, namecols + 1);
-	M_DrawQuakeBar (cbx, x + namecols * CHARACTER_SIZE, 16, cols + 1 - namecols);
+	M_PrintWhite (cbx, x, mapsmenu.layout.top - 24, "Levels");
+	M_DrawQuakeBar (cbx, x - CHARACTER_SIZE, mapsmenu.layout.top - 16, namecols + 1);
+	M_DrawQuakeBar (cbx, x + namecols * CHARACTER_SIZE, mapsmenu.layout.top - 16, cols + 1 - namecols);
 
-	y = MAPLIST_TOP;
+	y = mapsmenu.layout.top;
 
 	firstvismap = -1;
 	numvismaps = 0;
 	firstvis = mapsmenu.scroll;
-	numvis = q_min (firstvis + MAPLIST_VIEWSIZE, mapsmenu.numitems) - firstvis;
+	numvis = q_min (firstvis + mapsmenu.layout.rows, mapsmenu.numitems) - firstvis;
 	for (i = 0; i < numvis; i++)
 	{
 		int				 idx = i + firstvis;
@@ -7719,8 +7846,9 @@ static void M_Maps_Draw (cb_context_t *cbx)
 			{
 				if (!message) // still parsing, show a fully dotted line
 				{
-					memset (buf, '.' | 0x80, desccols);
-					buf[desccols] = '\0';
+					int dots = q_min (desccols, (int)sizeof (buf) - 1);
+					memset (buf, '.' | 0x80, dots);
+					buf[dots] = '\0';
 				}
 				else if (mapsmenu.search.len > 0)
 					COM_TintSubstring (message, mapsmenu.search.text, buf, sizeof (buf));
@@ -7747,23 +7875,24 @@ static void M_Maps_Draw (cb_context_t *cbx)
 	}
 
 	str = va ("%d-%d of %d", firstvismap + 1, firstvismap + numvismaps, mapsmenu.mapcount);
-	M_Print (cbx, x + (cols - strlen (str)) * CHARACTER_SIZE, 8, str);
+	M_Print (cbx, x + (cols - strlen (str)) * CHARACTER_SIZE, mapsmenu.layout.top - 24, str);
 
 	if (M_Maps_GetOverflow () > 0)
 	{
 		M_DrawScrollbar (
-			cbx, x + cols * CHARACTER_SIZE - CHARACTER_SIZE, y + CHARACTER_SIZE, (float)mapsmenu.scroll / (float)M_Maps_GetOverflow (), MAPLIST_VIEWSIZE - 2);
+			cbx, x + cols * CHARACTER_SIZE - CHARACTER_SIZE, y + CHARACTER_SIZE, (float)mapsmenu.scroll / (float)M_Maps_GetOverflow (),
+			mapsmenu.layout.rows - 2);
 
 		if (mapsmenu.scroll > 0)
 			M_DrawEllipsisBar (cbx, x, y - CHARACTER_SIZE, cols);
-		if (mapsmenu.scroll + MAPLIST_VIEWSIZE < mapsmenu.numitems)
-			M_DrawEllipsisBar (cbx, x, y + MAPLIST_VIEWSIZE * CHARACTER_SIZE, cols);
+		if (mapsmenu.scroll + mapsmenu.layout.rows < mapsmenu.numitems)
+			M_DrawEllipsisBar (cbx, x, y + mapsmenu.layout.rows * CHARACTER_SIZE, cols);
 	}
 
 	if (mapsmenu.search.len > 0)
 	{
 		int ofs = q_max (0, mapsmenu.search.len + 1 - namecols);
-		int cy = y + MAPLIST_VIEWSIZE * CHARACTER_SIZE + 4;
+		int cy = y + mapsmenu.layout.rows * CHARACTER_SIZE + 4;
 		M_DrawTextBox (cbx, x - CHARACTER_SIZE, cy - CHARACTER_SIZE, namecols, 1);
 		for (i = ofs; i < mapsmenu.search.len; i++)
 			Draw_Character (cbx, x + (i - ofs) * CHARACTER_SIZE, cy, mapsmenu.search.text[i]);
@@ -7832,10 +7961,10 @@ static qboolean M_Maps_ListKey (int key)
 		else
 		{
 			qboolean sel;
-			if (mapsmenu.cursor - mapsmenu.scroll < MAPLIST_VIEWSIZE - 1)
-				sel = M_Maps_SelectNextActive (mapsmenu.scroll + MAPLIST_VIEWSIZE - 1, 1, false);
+			if (mapsmenu.cursor - mapsmenu.scroll < mapsmenu.layout.rows - 1)
+				sel = M_Maps_SelectNextActive (mapsmenu.scroll + mapsmenu.layout.rows - 1, 1, false);
 			else
-				sel = M_Maps_SelectNextActive (mapsmenu.cursor + MAPLIST_VIEWSIZE - 1, 1, false);
+				sel = M_Maps_SelectNextActive (mapsmenu.cursor + mapsmenu.layout.rows - 1, 1, false);
 			if (!sel)
 				M_Maps_SelectNextActive (mapsmenu.numitems - 1, -1, false);
 		}
@@ -7852,7 +7981,7 @@ static qboolean M_Maps_ListKey (int key)
 			if (mapsmenu.cursor > mapsmenu.scroll)
 				sel = M_Maps_SelectNextActive (mapsmenu.scroll, -1, false);
 			else
-				sel = M_Maps_SelectNextActive (mapsmenu.cursor - MAPLIST_VIEWSIZE + 1, -1, false);
+				sel = M_Maps_SelectNextActive (mapsmenu.cursor - mapsmenu.layout.rows + 1, -1, false);
 			if (!sel)
 				M_Maps_SelectNextActive (0, 1, false);
 		}
@@ -7899,6 +8028,7 @@ static qboolean M_Maps_ListKey (int key)
 
 static void M_Maps_Key (int key)
 {
+	M_Maps_UpdateLayout ();
 	if (M_Maps_ListKey (key))
 		return;
 
@@ -8106,7 +8236,6 @@ static void M_Skill_Key (int key)
 //=============================================================================
 /* QUIT MENU */
 
-static int			  msg_number;
 static enum m_state_e m_quit_prevstate;
 static qboolean		  was_in_menus;
 
@@ -8122,7 +8251,6 @@ void M_Menu_Quit_f (void)
 		m_quit_prevstate = m_state;
 		m_state = m_quit;
 		m_entersound = true;
-		msg_number = COM_Rand () & 7;
 	}
 	else
 	{
@@ -8226,6 +8354,12 @@ static void M_Quit_Draw (cb_context_t *cbx) // johnfitz -- modified for new quit
 
 static int lan_config_cursor = -1;
 #define NUM_LANCONFIG_CMDS 4
+/* Join: the fixed rows, then one row per recently joined server. */
+static int M_LanConfig_Count (void)
+{
+	char recent[CL_RECENT_SERVERS][CL_RECENT_SERVER_LENGTH];
+	return JoiningGame ? NUM_LANCONFIG_CMDS + CL_RecentServers (recent) : NUM_LANCONFIG_CMDS;
+}
 
 static int	lan_config_port;
 static char lan_config_portname[5 + 1];
@@ -8290,11 +8424,19 @@ static void M_LanConfig_Draw (cb_context_t *cbx)
 		y += 8;
 	}
 	else
-		for (i = 0; i < numaddresses; i++)
+	{
+		/* Two lines leave room for the recent servers below. */
+		for (i = 0; i < numaddresses && i < 2; i++)
 		{
 			M_Print (cbx, basex + 9 * 8, y, addresses[i]);
 			y += 8;
 		}
+		if (numaddresses > 2)
+		{
+			M_Print (cbx, basex + 9 * 8, y, va ("(+%d more)", numaddresses - 2));
+			y += 8;
+		}
+	}
 
 	y += 8; // for the port's box
 	M_Print (cbx, basex, y, "Port");
@@ -8332,7 +8474,26 @@ static void M_LanConfig_Draw (cb_context_t *cbx)
 			Draw_Character (cbx, basex + 16 + 8 * strlen (lan_config_joinname), y, 10 + ((int)(realtime * 4) & 1));
 			Draw_Character (cbx, basex - 8, y, 12 + ((int)(realtime * 4) & 1));
 		}
-		y += 16;
+		y += 14;
+		{
+			char recent[CL_RECENT_SERVERS][CL_RECENT_SERVER_LENGTH];
+			const int count = CL_RecentServers (recent);
+			if (count)
+			{
+				M_Print (cbx, basex, y, "Recent servers:");
+				y += 9;
+			}
+			for (i = 0; i < count; ++i)
+			{
+				char shown[34];
+				q_strlcpy (shown, recent[i], sizeof (shown));
+				M_PrintWhite (cbx, basex + 16, y, shown);
+				M_Mouse_UpdateCursor (&lan_config_cursor, basex, 320, y, 8, NUM_LANCONFIG_CMDS + i);
+				if (lan_config_cursor == NUM_LANCONFIG_CMDS + i)
+					Draw_Character (cbx, basex - 8, y, 12 + ((int)(realtime * 4) & 1));
+				y += 8;
+			}
+		}
 	}
 	else
 	{
@@ -8345,7 +8506,7 @@ static void M_LanConfig_Draw (cb_context_t *cbx)
 	}
 
 	if (*m_return_reason)
-		M_PrintWhite (cbx, basex, 148, m_return_reason);
+		M_PrintWhite (cbx, basex, JoiningGame ? 42 : 148, m_return_reason);
 }
 
 static void validate_LanConfig (void)
@@ -8391,13 +8552,13 @@ static void M_LanConfig_Key (int key)
 		S_LocalSound ("misc/menu1.wav");
 		lan_config_cursor--;
 		if (lan_config_cursor < 0)
-			lan_config_cursor = NUM_LANCONFIG_CMDS - 1;
+			lan_config_cursor = M_LanConfig_Count () - 1;
 		break;
 
 	case K_DOWNARROW:
 		S_LocalSound ("misc/menu1.wav");
 		lan_config_cursor++;
-		if (lan_config_cursor >= NUM_LANCONFIG_CMDS)
+		if (lan_config_cursor >= M_LanConfig_Count ())
 			lan_config_cursor = 0;
 		break;
 
@@ -8432,6 +8593,21 @@ static void M_LanConfig_Key (int key)
 				key_dest = key_game;
 				m_state = m_none;
 				Cbuf_AddText (va ("connect \"%s\"\n", lan_config_joinname));
+			}
+			else if (lan_config_cursor >= NUM_LANCONFIG_CMDS)
+			{
+				char recent[CL_RECENT_SERVERS][CL_RECENT_SERVER_LENGTH];
+				const int index = lan_config_cursor - NUM_LANCONFIG_CMDS;
+				if (index < CL_RecentServers (recent))
+				{
+					q_strlcpy (lan_config_joinname, recent[index], sizeof (lan_config_joinname));
+					m_return_state = m_state;
+					m_return_onerror = true;
+					IN_Activate ();
+					key_dest = key_game;
+					m_state = m_none;
+					Cbuf_AddText (va ("connect \"%s\"\n", recent[index]));
+				}
 			}
 		}
 
@@ -9240,7 +9416,14 @@ void M_UpdateMouse (void)
 
 	if (scrollbar_grab)
 	{
-		if (keydown[K_MOUSE1] && M_InScrollbar ())
+		/* A laser that briefly leaves the panel mid-drag reports (-1,-1);
+		 * hold the list where it is instead of snapping it to the top. */
+		const qboolean vr_ray_lost = m_vr_pointer_override && !m_vr_pointer_valid;
+		if (keydown[K_MOUSE1] && vr_ray_lost)
+		{
+			/* keep the grab; resume when the ray returns */
+		}
+		else if (keydown[K_MOUSE1] && M_InScrollbar ())
 			M_Keydown (K_MOUSE1, false);
 		else
 			scrollbar_grab = false;

@@ -703,21 +703,9 @@ static void Modlist_Add (const char *base, const char *name)
 	if (COM_ModForbiddenChars (name))
 		return;
 	char path[MAX_OSPATH];
-	q_snprintf (path, sizeof (path), "%s/%s/pak0.pak", base, name);
-	if (Sys_FileType (path) != FS_ENT_FILE)
-	{
-		q_snprintf (path, sizeof (path), "%s/%s/progs.dat", base, name);
-		if (Sys_FileType (path) != FS_ENT_FILE)
-		{
-			q_snprintf (path, sizeof (path), "%s/%s/csprogs.dat", base, name);
-			if (Sys_FileType (path) != FS_ENT_FILE)
-			{
-				q_snprintf (path, sizeof (path), "%s/%s/maps", base, name);
-				if (Sys_FileType (path) != FS_ENT_DIRECTORY)
-					return;
-			}
-		}
-	}
+	int written = q_snprintf (path, sizeof (path), "%s/%s", base, name);
+	if (written < 0 || (size_t)written >= sizeof (path) || !COM_IsPlayableGameDir (path))
+		return;
 
 	filelist_item_t *item = FileList_AddEx (name, sizeof (modinfo_t), &modlist);
 	modinfo_t		*info = (modinfo_t *)(item + 1);
@@ -1652,6 +1640,10 @@ static void Host_Map_f (void)
 
 	cls.demonum = -1; // stop demo loop in case this fails
 
+	/* Starting a local game abandons any reconnect a server ordered (save
+	 * load, mod switch); its retries would otherwise end this game. */
+	if (cls.state != ca_dedicated)
+		CL_CancelAutoReconnect ();
 	CL_Disconnect ();
 	Host_ShutdownServer (false);
 
@@ -1659,6 +1651,7 @@ static void Host_Map_f (void)
 	{
 		IN_Activate ();
 		key_dest = key_game; // remove console or menu
+		m_state = m_none;
 		SCR_BeginLoadingPlaque ();
 	}
 
@@ -1776,6 +1769,7 @@ static void Host_Changelevel_f (void)
 	if (cls.state != ca_dedicated)
 		IN_Activate ();	 // -- S.A.
 	key_dest = key_game; // remove console or menu
+	m_state = m_none;
 	PR_SwitchQCVM (&sv.qcvm);
 	SV_SaveSpawnparms ();
 	q_strlcpy (level, portal == SV_HUB_LEVEL ? portal_map : Cmd_Argv (1), sizeof (level));
@@ -3641,6 +3635,28 @@ static void Host_Loadgame_f (void)
 
 	if (!fastload)
 	{
+		/* Loading restarts the server and drops everyone. Tell connected
+		 * clients to come back to this server (they get their saved slots);
+		 * clients without this support are dropped as before. */
+		if (cls.state == ca_dedicated && sv.active)
+		{
+			int slot, remote = 0;
+			for (slot = 0; slot < svs.maxclients; slot++)
+				remote += svs.clients[slot].active;
+			if (remote)
+			{
+				byte notice[512];
+				sizebuf_t msg = {0};
+				client_t *saved_host_client = host_client;
+				msg.data = notice;
+				msg.maxsize = sizeof (notice);
+				MSG_WriteByte (&msg, svc_stufftext);
+				MSG_WriteString (&msg, va ("qs_reconnect_game \"%s\" \"-\" 3 2 120\n", COM_SkipPath (com_gamedir)));
+				if (NET_SendToAll (&msg, 5.0))
+					Con_Printf ("load: some clients could not be told to reconnect\n");
+				host_client = saved_host_client;
+			}
+		}
 		SCR_BeginLoadingPlaque ();
 		CL_Disconnect_f ();
 	}
@@ -4312,9 +4328,7 @@ static void Host_Kill_f (void)
 		return;
 	}
 
-	pr_global_struct->time = qcvm->time;
-	pr_global_struct->self = EDICT_TO_PROG (sv_player);
-	PR_ExecuteProgram (pr_global_struct->ClientKill);
+	SV_CoopRespawnRunClientKill (sv_player);
 }
 
 /*

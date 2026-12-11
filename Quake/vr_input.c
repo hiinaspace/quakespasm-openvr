@@ -139,26 +139,58 @@ static qboolean VR_InputBonkOffered (void)
 }
 static qboolean VR_InputBonkPhysicalAllowed (void);
 
-static qboolean VR_InputGestureMeleeProfile (vr_melee_gesture_profile_t *profile)
+static qboolean VR_InputHrotOffered (void)
+{
+	return cl.protocol_qsvr == QSVR_PROTOCOL_PINNED &&
+		cl.vr_weapon_contact_profile == VR_WEAPON_CONTACT_PROFILE_HROT &&
+		(cl.vr_weapon_contact_mode & VR_WEAPON_CONTACT_CAP_MELEE) != 0;
+}
+
+static qmodel_t *VR_InputMeleeViewmodel (void)
 {
 	const int index = cl.stats[STAT_WEAPON];
 	qmodel_t *model;
-	if (!profile || !V_TrackedSessionActive () || !VR_InputControllerAim () ||
+	if (!V_TrackedSessionActive () || !VR_InputControllerAim () ||
 		!isfinite (vr_immersive_melee.value) || vr_immersive_melee.value == 0 ||
 		cls.state != ca_connected || cls.signon != SIGNONS || cls.demoplayback ||
 		cl.intermission || cl.stats[STAT_HEALTH] <= 0 ||
 		index < 1 || index >= MAX_MODELS)
-		return false;
+		return NULL;
 	model = cl.model_precache[index];
-	if (model)
-	{
-		const mod_held_melee_recipe_t *recipe = Mod_GetHeldMeleeRecipe (model->name);
-		if (recipe && recipe->contact_profile == VR_WEAPON_CONTACT_PROFILE_BONK &&
-			!VR_InputBonkOffered ())
-			return false;
-	}
-	return model && !model->needload && model->type == mod_alias &&
-		VR_WeaponCalibrationLookupMelee (model->name, profile);
+	return model && !model->needload && model->type == mod_alias ? model : NULL;
+}
+
+static qboolean VR_InputHrotMeleeAuthorized (void)
+{
+	const qmodel_t *model = VR_InputMeleeViewmodel ();
+	vr_melee_gesture_profile_t profile = {0};
+
+	if (!VR_InputHrotOffered () || cl.stats[STAT_ACTIVEWEAPON] != IT_AXE ||
+		!model || model != cl.viewent.model || !Mod_HrotSickleSourceCRC (model))
+		return false;
+	/* The offer supplies the default. An explicit per-model disable wins. */
+	VR_WeaponCalibrationLookupMelee (model->name, &profile);
+	return !profile.has_enabled || profile.enabled;
+}
+
+static qboolean VR_InputGestureMeleeProfile (vr_melee_gesture_profile_t *profile)
+{
+	const qmodel_t *model = VR_InputMeleeViewmodel ();
+	const mod_held_melee_recipe_t *recipe;
+
+	/* HROT sends physical contact only. Leave the native trigger available
+	 * until the outgoing command is checked after CSQC. */
+	if (!profile || !model || Mod_HrotSickleSourceCRC (model))
+		return false;
+	/* This spell displays the axe model but attacks as a ranged weapon. */
+	if (cl.stats[STAT_ACTIVEWEAPON] == VR_NE_RUINS_ANCIENT_LIGHTNING &&
+		VR_ProgsIdentityCurrent ()->family == VR_PROGS_FAMILY_NE_RUINS)
+		return false;
+	recipe = Mod_GetHeldMeleeRecipe (model->name);
+	if (recipe && recipe->contact_profile == VR_WEAPON_CONTACT_PROFILE_BONK &&
+		!VR_InputBonkOffered ())
+		return false;
+	return VR_WeaponCalibrationLookupMelee (model->name, profile);
 }
 
 qboolean VR_InputGestureMeleeActive (void)
@@ -174,6 +206,8 @@ static qboolean VR_InputPhysicalMeleeAllowed (void)
 }
 static qboolean VR_InputMeleeAuthorized (void)
 {
+	if (VR_InputHrotOffered ())
+		return VR_InputHrotMeleeAuthorized ();
 	return cl.protocol_qsvr == QSVR_PROTOCOL_PINNED &&
 		(cl.vr_weapon_contact_mode & VR_WEAPON_CONTACT_CAP_MELEE) != 0 &&
 		(cl.vr_weapon_contact_profile == VR_WEAPON_CONTACT_PROFILE_STOCK ||
@@ -1666,6 +1700,7 @@ static qboolean VR_InputSelectedStockAxe (int *modelindex_out,
 		VR_WEAPON_CONTACT_PROFILE_ALK;
 	const qboolean copper = cl.vr_weapon_contact_profile ==
 		VR_WEAPON_CONTACT_PROFILE_COPPER;
+	const qboolean hrot = VR_InputHrotOffered ();
 	const char *modelname = alkaline ? "progs/v_alkaxe20fps.mdl" :
 		"progs/v_axe.mdl";
 	qmodel_t *model;
@@ -1689,11 +1724,12 @@ static qboolean VR_InputSelectedStockAxe (int *modelindex_out,
 		return false;
 	model = cl.model_precache[modelindex];
 	if (!model || model->needload || model != cl.viewent.model ||
-		(!copper && strcmp (model->name, modelname)) || skin < 0)
+		(!hrot && !copper && strcmp (model->name, modelname)) || skin < 0)
 		return false;
 	geometry = (aliashdr_t *)Mod_Extradata_CheckSkin (model, skin);
 	if (!geometry || geometry->poseverttype != PV_QUAKE1 ||
-		!(copper ? Mod_GetCopperAxeEdge (model, skin, &edge) :
+		!(hrot ? Mod_GetHrotSickleEdge (model, geometry, skin, &edge) :
+		  copper ? Mod_GetCopperAxeEdge (model, skin, &edge) :
 		  alkaline ? Mod_GetAlkalineAxeEdge (model, skin, &edge) :
 			Mod_GetStockAxeEdge (model, skin, &edge)) || !edge.valid)
 		return false;
@@ -1711,17 +1747,30 @@ static qboolean VR_InputSelectedStockAxe (int *modelindex_out,
 qboolean VR_InputMeleeReadyPose (const entity_t *entity,
 	const aliashdr_t *geometry, int *pose_out)
 {
+	const qmodel_t *model = VR_InputMeleeViewmodel ();
 	vr_melee_gesture_profile_t profile;
 	int ready_frame, pose, surfaces = 0;
-	if (entity != &cl.viewent || !geometry || !pose_out ||
-		!VR_InputGestureMeleeProfile (&profile) ||
-		entity->model != cl.model_precache[cl.stats[STAT_WEAPON]] ||
-		geometry->numframes < 1 ||
-		geometry != Mod_Extradata_CheckSkin (entity->model, entity->skinnum))
+	if (entity != &cl.viewent || !geometry || !pose_out || !model ||
+		entity->model != model || geometry->numframes < 1)
 		return false;
-	ready_frame = profile.ready_frame;
-	if (ready_frame < 0 || ready_frame >= geometry->numframes)
-		ready_frame = 0;
+	if (Mod_HrotSickleSourceCRC (model))
+	{
+		stockaxe_edge_t edge;
+		if (!VR_InputHrotMeleeAuthorized () ||
+			geometry != Mod_Extradata_CheckSkin (entity->model, entity->skinnum) ||
+			!Mod_GetHrotSickleEdge (model, geometry, entity->skinnum, &edge))
+			return false;
+		ready_frame = HROT_SICKLE_READY_FRAME;
+	}
+	else
+	{
+		if (!VR_InputGestureMeleeProfile (&profile) ||
+			geometry != Mod_Extradata_CheckSkin (entity->model, entity->skinnum))
+			return false;
+		ready_frame = profile.ready_frame;
+		if (ready_frame < 0 || ready_frame >= geometry->numframes)
+			ready_frame = 0;
+	}
 	pose = geometry->frames[ready_frame].firstpose;
 	for (const aliashdr_t *surface = geometry; surface; surface = surface->nextsurface)
 	{
@@ -2585,6 +2634,7 @@ static qboolean VR_InputPrepareMeleeContact (usercmd_t *pending,
 	const stockaxe_edge_t *edge, qboolean held_mesh,
 	const vec3_t body_base, const vec3_t body_tip, float mapping_yaw)
 {
+	const qboolean hrot = !held_mesh && VR_InputHrotOffered ();
 	vr_weapon_contact_t contact;
 	vrxr_device_t controller;
 	const vrxr_device_t *device;
@@ -2592,7 +2642,7 @@ static qboolean VR_InputPrepareMeleeContact (usercmd_t *pending,
 	float units_per_metre, point_speed;
 	int weapon;
 
-	if ((!VR_InputPhysicalMeleeAllowed () && !VR_InputBonkPhysicalAllowed ()) ||
+	if ((!hrot && !VR_InputPhysicalMeleeAllowed () && !VR_InputBonkPhysicalAllowed ()) ||
 		!pending || !frame || hand < 0 || hand > 1 || !model || !geometry ||
 		(!held_mesh && (!edge || !edge->valid)) || !body_base || !body_tip ||
 		!VR_InputWireVec (body_base) || !VR_InputWireVec (body_tip) ||
@@ -2652,6 +2702,21 @@ static qboolean VR_InputPrepareMeleeContact (usercmd_t *pending,
 	VectorAdd (grip, body_base, contact.base[hand]);
 	VectorAdd (grip, body_tip, contact.tip[hand]);
 	contact.speed[hand] = point_speed;
+	if (hrot)
+	{
+		const float max_offset = 96.0f, max_span = 32.0f;
+		vec3_t blade;
+		VectorSubtract (body_tip, body_base, blade);
+		/* Use the same reach limits as the server when taking attack ownership. */
+		if (frame->reference_changed || VectorLength (blade) > max_span ||
+			VectorLength (grip) > max_offset || VectorLength (body_base) > max_offset ||
+			VectorLength (body_tip) > max_offset)
+			return false;
+		for (int axis = 0; axis < 3; ++axis)
+			if (fabsf (contact.base[hand][axis]) > max_offset ||
+				fabsf (contact.tip[hand][axis]) > max_offset)
+				return false;
+	}
 	if (VR_InputBonkOffered ())
 	{
 		if (!V_TrackedMovementAngles (VR_MOVEMENT_MODE_FOLLOW_HEAD, hand,
@@ -2707,6 +2772,7 @@ static qboolean VR_InputPendingContactAccepted (const usercmd_t *pending,
 		 VR_WEAPON_CONTACT_IMMERSIVE_MELEE);
 	const qboolean immersive =
 		(contact_flags & VR_WEAPON_CONTACT_IMMERSIVE_MELEE) != 0;
+	const qboolean hrot = immersive && !bilateral_immersive && VR_InputHrotOffered ();
 	vrxr_device_t controller;
 	const vrxr_device_t *device;
 	qmodel_t *model;
@@ -2715,8 +2781,10 @@ static qboolean VR_InputPendingContactAccepted (const usercmd_t *pending,
 	stockaxe_edge_t selected_edge;
 	int selected_axe_index, selected_skin;
 
-	if ((immersive && !VR_InputPhysicalMeleeAllowed () && !VR_InputBonkPhysicalAllowed ()) ||
+	if ((immersive && !hrot && !VR_InputPhysicalMeleeAllowed () &&
+		!VR_InputBonkPhysicalAllowed ()) ||
 		!pending || !frame || !frame->sample_id ||
+		(hrot && frame->reference_changed) ||
 		VR_WeaponMenu_IsOpenVR () || VR_WeaponCalibrationAdjustActive () ||
 		vr_input_pending_contact_identity.sample_id != frame->sample_id ||
 		vr_input_pending_contact_identity.reset_generation !=
@@ -3817,6 +3885,35 @@ static void VR_InputFBTAppendTargets (const vrxr_frame_t *frame,
 /* Build from the retained completed OpenXR frame. The view owner supplies
  * presentation yaw and canonical head/hand body offsets; player yaw defines
  * the VRIK root-local frame. */
+/* For vrik_status: the local VRIK sender's state, naming the first
+ * precondition of VR_InputBuildVRIKPose that fails. */
+const char *VR_InputVRIKSenderStatus (void)
+{
+	static char text[96];
+	const vrxr_frame_t *frame = GL_OpenXRFrame ();
+	vrik_codec_pose_t pose;
+	float base_viewheight, presentation_yaw, head_eye_height;
+	vec3_t head_world_offset;
+
+	if (!frame) return "no VR frame";
+	if (!frame->should_render) return "VR frame not rendering";
+	if (!frame->focused) return "VR session not focused";
+	if (cls.state != ca_connected || cls.signon != SIGNONS) return "not fully connected";
+	if (cl.intermission) return "intermission";
+	if (cl.stats[STAT_HEALTH] <= 0) return "dead";
+	if (!V_TrackedPlayerBase (&base_viewheight)) return "no tracked player base";
+	if (!V_TrackedPresentationYaw (&presentation_yaw)) return "no presentation yaw";
+	if (!frame->devices[0].valid) return "head pose invalid";
+	if (!frame->devices[0].tracked) return "head not tracked";
+	if (!R_TrackedHeadBodyOffset (head_world_offset)) return "no head body offset";
+	if (!R_TrackedHeadEyeHeight (base_viewheight, &head_eye_height)) return "no head eye height";
+	if (!VR_InputVRIKAllowed ()) return "VRIK disabled for this game";
+	if (!VR_InputBuildVRIKPose (&pose)) return "pose build failed after preconditions";
+	q_snprintf (text, sizeof (text), "sending (targets 0x%x tracked 0x%x)",
+		(unsigned)pose.present_mask, (unsigned)pose.tracked_mask);
+	return text;
+}
+
 qboolean VR_InputBuildVRIKPose (vrik_codec_pose_t *pose)
 {
 	const vrxr_frame_t *frame = GL_OpenXRFrame ();
@@ -4012,6 +4109,148 @@ static qboolean VR_InputRoomscaleCommandAccepted (const vec3_t move)
 		fabsf (move[2]) <= VR_INPUT_ROOM_SCALE_MAX_DELTA_UNITS;
 }
 
+/* Mod-specific actions for controls a mod needs but the shared layout uses for
+ * something else. A control bound to "+vr_mod <slot> <fallback...>" runs the
+ * active game's action for that slot, or its ordinary fallback elsewhere, so
+ * nothing game-specific is saved into the shared configuration.
+ *
+ * Slots: grip_l (left grip), altfire (Index right stick click, other
+ * controllers' right grip), grip_r (Index right grip; always the same action
+ * as altfire because other controllers never produce it), stick_l (left stick
+ * click) and xbutton (VR_XBUTTON). Policy: altfire carries the mod's MOUSE2
+ * action (hook, secondary fire) or its flashlight, grip_l the use/hold action,
+ * xbutton a mode or inventory toggle. Mods of one family share the mapping;
+ * docs/vr-mod-actions.md records the evidence for each row. */
+typedef struct
+{
+	const char *game, *slot, *command;
+} vr_mod_action_t;
+
+#define VR_MOD_ALTFIRE(game, command) {game, "altfire", command}, {game, "grip_r", command}
+/* Arcane Dimensions-based progs: impulse 175 shows the arcane key inventory
+ * the maps tell players to check. The grapple replaces the axe and fires with
+ * attack, and jump boots work through jump, so neither needs a control. */
+#define VR_MOD_AD(game) {game, "left_x", "impulse 175"}
+/* Drake: impulse 20 activates worn special armor (also double-press jump). */
+#define VR_MOD_DRAKE(game) {game, "grip_l", "impulse 20"}
+
+static const vr_mod_action_t vr_mod_actions[] = {
+	/* Minecraft Texture Jam 2: build mode, place block, wind charge dash. */
+	{"mcj2", "grip_l", "impulse 109"},
+	VR_MOD_ALTFIRE ("mcj2", "impulse 130"),
+	{"mcj2", "stick_l", "impulse 127"},
+
+	VR_MOD_AD ("ad"),
+	VR_MOD_AD ("gibtropolis"),
+	VR_MOD_AD ("hwjam2"),
+	VR_MOD_AD ("hwjam4"),
+	VR_MOD_AD ("mc_hj26"),
+	VR_MOD_AD ("peril3.0"),
+	VR_MOD_AD ("q30a1024"),
+	VR_MOD_AD ("quake_rooftop_jam_v2"),
+	VR_MOD_AD ("ravenkeep"),
+	VR_MOD_AD ("tcj"),
+
+	VR_MOD_DRAKE ("nyarlathotep"),
+	VR_MOD_DRAKE ("something_wicked"),
+	VR_MOD_DRAKE ("tershibboleth"),
+
+	/* Mjolnir (bindlist.lst): use/purchase, flashlight, power shield. */
+	{"mjolnir", "grip_l", "impulse 159"},
+	VR_MOD_ALTFIRE ("mjolnir", "impulse 146"),
+	{"mjolnir", "left_x", "impulse 59"},
+	{"mjolnir1.0", "grip_l", "impulse 159"},
+	VR_MOD_ALTFIRE ("mjolnir1.0", "impulse 146"),
+	{"mjolnir1.0", "left_x", "impulse 59"},
+
+	/* These Quoth-family releases include the flashlight impulse. */
+	VR_MOD_ALTFIRE ("immortal", "impulse 13"),
+	VR_MOD_ALTFIRE ("meatjam", "impulse 13"),
+	VR_MOD_ALTFIRE ("quoth", "impulse 13"),
+
+	/* ReProject MOON: wear a nearby magic item (documented pm_use action). */
+	{"moon", "grip_l", "impulse 192"},
+
+	/* Operation: Urth Majik: selecting the held Anti-Shambler changes mode. */
+	VR_MOD_ALTFIRE ("oum", "impulse 3"),
+
+	/* Re:Mobilize and Sacrilege (progs_dump): offhand light hook, held (quake.rc). */
+	VR_MOD_ALTFIRE ("rm1.2", "+hook"),
+	VR_MOD_ALTFIRE ("sacrilege", "+hook"),
+
+	/* Violent Rumble (readme, quake.rc): secondary fire, held quick grapple,
+	 * firing mode / ammo type. */
+	VR_MOD_ALTFIRE ("vr", "impulse 228"),
+	{"vr", "grip_l", "+qgrap"},
+	{"vr", "left_x", "impulse 227"},
+};
+
+#undef VR_MOD_ALTFIRE
+#undef VR_MOD_AD
+#undef VR_MOD_DRAKE
+
+static const char *VR_InputModActionFor (const char *slot)
+{
+	const char *game = COM_SkipPath (com_gamedir);
+	qboolean listed = false;
+	for (size_t i = 0; game && i < countof (vr_mod_actions); ++i)
+	{
+		if (q_strcasecmp (game, vr_mod_actions[i].game))
+			continue;
+		listed = true;
+		if (!strcmp (slot, vr_mod_actions[i].slot))
+			return vr_mod_actions[i].command;
+	}
+	/* Unlisted Arcane Dimensions-based mods (jams ship AD's progs under their
+	 * own folder names) get AD's mapping, recognized by progs content. */
+	if (!listed && !strcmp (slot, "left_x") && VR_ProgsIdentityCurrent ()->family == VR_PROGS_FAMILY_AD)
+		return "impulse 175";
+	return NULL;
+}
+
+/* "+vr_mod <slot> <fallback...> <key>" from a button binding. A "+" command is
+ * pressed and released with the control; any other command runs on press. */
+static void VR_InputModAction (qboolean down)
+{
+	char fallback[256] = "", command[320];
+	const char *action, *key;
+	int argc = Cmd_Argc ();
+	if (argc < 3)
+	{
+		Con_Printf ("+vr_mod <slot> <fallback command>: runs the game's action for a control\n");
+		return;
+	}
+	key = Cmd_Argv (argc - 1);
+	for (int i = 2; i < argc - 1; ++i)
+	{
+		if (i > 2)
+			q_strlcat (fallback, " ", sizeof (fallback));
+		q_strlcat (fallback, Cmd_Argv (i), sizeof (fallback));
+	}
+	action = VR_InputModActionFor (Cmd_Argv (1));
+	if (!action)
+		action = fallback;
+	if (!action[0])
+		return;
+	if (action[0] == '+')
+		q_snprintf (command, sizeof (command), "%c%s %s\n", down ? '+' : '-', action + 1, key);
+	else if (down)
+		q_snprintf (command, sizeof (command), "%s\n", action);
+	else
+		return;
+	Cbuf_InsertText (command);
+}
+
+static void VR_InputModActionDown_f (void)
+{
+	VR_InputModAction (true);
+}
+
+static void VR_InputModActionUp_f (void)
+{
+	VR_InputModAction (false);
+}
+
 static void VR_InputTurn180_f (void)
 {
 	// Ignore commands issued while no gameplay accumulation will run; never
@@ -4120,7 +4359,9 @@ static qboolean VR_InputStickNeutral (const vrxr_input_t *input)
 		VR_InputFilteredAxis (input, 1, 0.0f) == 0.0f;
 }
 
-static qboolean VR_InputNeutral (const vrxr_input_t *input)
+/* Every button released and the trigger below its press threshold. The stick
+ * is not considered: walking through a level change must not hold buttons. */
+static qboolean VR_InputButtonsNeutral (const vrxr_input_t *input)
 {
 	const uint32_t buttons = VRXR_BUTTON_TRIGGER | VRXR_BUTTON_GRIP | VRXR_BUTTON_STICK |
 		VRXR_BUTTON_PAD | VRXR_BUTTON_PRIMARY | VRXR_BUTTON_SECONDARY | VRXR_BUTTON_MENU |
@@ -4128,9 +4369,7 @@ static qboolean VR_InputNeutral (const vrxr_input_t *input)
 
 	if (!input->active || (input->pressed & buttons))
 		return false;
-	if (!isfinite (input->trigger) || VR_InputTriggerValue (input) >= 0.45f)
-		return false;
-	return VR_InputStickNeutral (input);
+	return isfinite (input->trigger) && VR_InputTriggerValue (input) < 0.45f;
 }
 
 static void VR_InputAddKey (qboolean desired[2][MAX_KEYS], int hand, int key)
@@ -4220,31 +4459,31 @@ static void VR_InputBuildHandDesired (qboolean desired[2][MAX_KEYS], int hand,
 	 * maps that composed click to LTHUMB on the logical left, and on the logical
 	 * right to Index ALTFIRE or otherwise RTHUMB. Index PAD is legacy Axis2 and
 	 * both logical hands map it to YBUTTON. */
+	/* Stick clicks: left runs, right opens the weapon wheel on every controller. */
 	if (pressed & selected_click)
 		VR_InputAddKey (desired, hand,
-			VR_InputBindingKey (logical_left ? K_LTHUMB :
-				(state->profile == VRXR_PROFILE_INDEX ? K_VR_ALTFIRE : K_RTHUMB), context));
-	/* The same right-thumb wheel binding uses Index pad touch. Preserve its
-	 * stick-click alternate fire and pad-click mapping as independent sources. */
-	if (!logical_left && state->profile == VRXR_PROFILE_INDEX &&
-		!state->wheel_touch_wait_release && (input->touched & VRXR_BUTTON_PAD) &&
-		(context->destination == key_game || context->binding_capture))
-		VR_InputAddKey (desired, hand, K_VR_RTHUMB);
-	/* Index only: pushing the right stick up also opens the wheel (stick
-	 * click is Index alternate fire). Other controllers use the stick click. */
+			VR_InputBindingKey (logical_left ? K_LTHUMB : K_RTHUMB, context));
+	/* Index only: pushing the right stick up also opens the wheel. */
 	if (!logical_left && state->profile == VRXR_PROFILE_INDEX &&
 		context->destination == key_game && !context->binding_capture &&
 		VR_InputFilteredAxis (input, 1, 0.0f) > 0.6f)
 		VR_InputAddKey (desired, hand, K_VR_RTHUMB);
+	/* Alternate fire: the Index right trackpad press, the Frame right bumper,
+	 * and the right grip on controllers that have neither. The Index left pad
+	 * press keeps YBUTTON (scoreboard). */
 	if (state->profile == VRXR_PROFILE_INDEX && (pressed & VRXR_BUTTON_PAD))
-		VR_InputAddKey (desired, hand, VR_InputBindingKey (K_YBUTTON, context));
+		VR_InputAddKey (desired, hand, logical_left ?
+			VR_InputBindingKey (K_YBUTTON, context) : K_VR_ALTFIRE);
+	if (!logical_left && state->profile == VRXR_PROFILE_FRAME && (pressed & VRXR_BUTTON_EXTRA1))
+		VR_InputAddKey (desired, hand, K_VR_ALTFIRE);
 	if (pressed & VRXR_BUTTON_GRIP)
 	{
 		if (logical_left)
 			VR_InputAddKey (desired, hand, VR_InputBindingKey (K_LSHOULDER, context));
 		else
 			VR_InputAddKey (desired, hand, VR_InputBindingKey (
-				state->profile == VRXR_PROFILE_INDEX ? K_RSHOULDER : K_VR_ALTFIRE, context));
+				state->profile == VRXR_PROFILE_INDEX || state->profile == VRXR_PROFILE_FRAME ?
+					K_RSHOULDER : K_VR_ALTFIRE, context));
 	}
 
 	VR_InputUpdateTrigger (state, input);
@@ -4277,8 +4516,7 @@ static void VR_InputBuildHandDesired (qboolean desired[2][MAX_KEYS], int hand,
 	if (!logical_left && (context->destination == key_game || context->destination == key_menu))
 		VR_InputAddAxis (desired, hand, input, 1, K_VR_RIGHT_STICK_DOWN, K_VR_RIGHT_STICK_UP, axis_extra);
 
-	/* VRXR exposes EXTRA1/EXTRA2 for future backends, but this key table has no
-	 * JOY1..JOY4 keycodes. Do not fabricate a native source or substitute keys. */
+	/* EXTRA1 is the Frame bumper (alternate fire, above); EXTRA2 is unused. */
 }
 
 static qboolean VR_InputEmitDesired (qboolean desired[2][MAX_KEYS],
@@ -4339,17 +4577,26 @@ typedef struct
 
 /* The inherited VR defaults fill only dedicated XR controls. Existing user
  * and physical desktop-gamepad bindings remain authoritative. */
+/* Key names follow the legacy layout, not the labels: the RIGHT hand's
+ * primary (A) sends VR_XBUTTON and secondary (B) VR_BBUTTON; the LEFT hand's
+ * primary (X) sends VR_ABUTTON and its secondary (Y) is the menu. VR_YBUTTON
+ * is the Index trackpad press.
+ * Right A/B cycle weapons (previous/next); left X, the grips and the Index pad
+ * show the scoreboard. No control defaults to a 180-degree turn. Grips, left
+ * stick click, alt-fire and left X go through +vr_mod so mods with extra
+ * actions use them (docs/vr-mod-actions.md lists them per game). */
 static const vr_default_binding_t vr_default_bindings[] = {
 	{K_VR_LTRIGGER, "+jump"},
 	{K_VR_RTRIGGER, "+attack"},
-	{K_VR_BBUTTON, "impulse 10"},
-	{K_VR_LTHUMB, "+speed"},
-	{K_VR_RTHUMB, "+vr_weaponmenu"},
-	{K_VR_ALTFIRE, "+button3"},
-	{K_VR_LSHOULDER, "+showscores"},
-	{K_VR_RSHOULDER, "+showscores"},
-	{K_VR_ABUTTON, "+showscores"},
 	{K_VR_XBUTTON, "impulse 12"},
+	{K_VR_BBUTTON, "impulse 10"},
+	{K_VR_LTHUMB, "+vr_mod stick_l +speed"},
+	{K_VR_RTHUMB, "+vr_weaponmenu"},
+	{K_VR_ALTFIRE, "+vr_mod altfire +button3"},
+	{K_VR_LSHOULDER, "+vr_mod grip_l +showscores"},
+	{K_VR_RSHOULDER, "+vr_mod grip_r +showscores"},
+	{K_VR_ABUTTON, "+vr_mod left_x +showscores"},
+	{K_VR_YBUTTON, "+showscores"},
 };
 
 typedef enum
@@ -4416,10 +4663,12 @@ static void VR_InputFinishDefaultBindings (void)
 void VR_InputConfigsPending (void)
 {
 	vr_default_bindings_configs_ready = false;
-	/* A completed fill is armed again: the new chain may unbind dedicated XR
-	 * controls, and filling still respects every binding the chain sets. */
-	if (vr_default_bindings_phase == VR_DEFAULT_BINDINGS_APPLIED)
-		vr_default_bindings_phase = VR_DEFAULT_BINDINGS_STARTUP_PENDING;
+	/* Any earlier fill or detached request is armed again as the chain's own
+	 * fill: the new chain may unbind dedicated XR controls (its unbindall must
+	 * not count as excluding them), and filling still respects every binding
+	 * the chain sets. */
+	vr_default_bindings_phase = VR_DEFAULT_BINDINGS_STARTUP_PENDING;
+	vr_default_bindings_excluded = 0;
 }
 
 /* The first completed XR frame after the configuration chain fills missing
@@ -4439,12 +4688,15 @@ static void VR_InputConfigsExecuted_f (void)
 
 static void VR_InputDefaultBindings_f (void)
 {
-	vr_default_bindings_excluded = 0;
-	/* default.cfg ends with this command, so during the startup chain it runs before config.cfg. A saved
-	 * config begins with "unbindall" (cfg_unbindall), which would erase what a fill made here, and the
-	 * fill is then marked done and never repeated. Leave it to the first sample after the chain. */
-	if (!vr_default_bindings_configs_ready)
+	/* default.cfg itself requests the defaults while startup or a game change
+	 * is still executing its configuration chain. An in-process game change
+	 * keeps the XR session attached, so filling here would be erased by the
+	 * unbindall of the config.cfg or post-config that follows, and would also
+	 * retire the fill armed for the end of the chain. Leave that fill in charge. */
+	if (!vr_default_bindings_configs_ready &&
+		vr_default_bindings_phase == VR_DEFAULT_BINDINGS_STARTUP_PENDING)
 		return;
+	vr_default_bindings_excluded = 0;
 	if (!V_TrackedSessionActive ())
 	{
 		if (vr_default_bindings_phase != VR_DEFAULT_BINDINGS_STARTUP_PENDING)
@@ -4484,6 +4736,8 @@ void VR_InputInit (void)
 	Cvar_SetCallback (&vr_snap_turn, VR_InputMotionSettingsChanged);
 	Cvar_SetCallback (&vr_fbt_enabled, VR_InputFBTEnabledChanged);
 	Cmd_AddCommand ("vr_turn180", VR_InputTurn180_f);
+	Cmd_AddCommand ("+vr_mod", VR_InputModActionDown_f);
+	Cmd_AddCommand ("-vr_mod", VR_InputModActionUp_f);
 	Cmd_AddCommand ("vr_defaultbindings", VR_InputDefaultBindings_f);
 	Cmd_AddCommand ("vr_configs_executed", VR_InputConfigsExecuted_f);
 	Cmd_AddCommand ("vr_fbt_list", VR_InputFBTList_f);
@@ -4622,7 +4876,7 @@ void VR_InputCommands (const vrxr_frame_t *frame)
 
 		if (state->wait_neutral)
 		{
-			if (VR_InputNeutral (input))
+			if (VR_InputButtonsNeutral (input))
 				state->wait_neutral = false;
 			continue;
 		}
@@ -5010,6 +5264,13 @@ qboolean VR_InputSuppressBonkAttack (const usercmd_t *cmd)
 		VR_InputPendingContactAccepted (&cl.pendingcmd, GL_OpenXRFrame (), false);
 }
 
+qboolean VR_InputSuppressHrotAttack (const usercmd_t *cmd)
+{
+	return cmd && !cmd->impulse && VR_InputHrotOffered () &&
+		(cmd->vr_contact.flags & VR_WEAPON_CONTACT_IMMERSIVE_MELEE) &&
+		VR_InputPendingContactAccepted (&cl.pendingcmd, GL_OpenXRFrame (), false);
+}
+
 static qboolean VR_InputPrepareBerserkAkimboContact (usercmd_t *pending,
 	const vrxr_frame_t *frame, int dominant)
 {
@@ -5182,9 +5443,7 @@ static void VR_InputPreparePrivatePose (usercmd_t *pending, int dominant,
 		return;
 	VectorCopy (world_muzzle, raw_world_muzzle);
 
-	/* Exact source admission is separate from the shared calibrated command
-	 * pose. Until a server offers MELEE + STOCK, native trigger firing remains
-	 * on this same private-pose path. */
+	/* Exact blade admission is separate from the shared calibrated command pose. */
 	axe_candidate = VR_InputMeleeAuthorized () &&
 		VR_InputSelectedStockAxe (&axe_modelindex, &axe_model, &axe_skin,
 			&axe_geometry, &axe_edge);
@@ -5464,7 +5723,7 @@ void VR_InputMove (usercmd_t *pending)
 		vr_input_move_wait_neutral = false;
 
 	turn_armed = dominant_accepted && mapping_valid && !vr_input_turn_wait_neutral;
-	if (dominant_accepted && mapping_valid && vr_input_turn_wait_neutral && VR_InputNeutral (&dominant_input))
+	if (dominant_accepted && mapping_valid && vr_input_turn_wait_neutral && VR_InputStickNeutral (&dominant_input))
 		vr_input_turn_wait_neutral = false;
 
 	// A fresh native command may come from a keyboard binding; unlike stick
@@ -5694,6 +5953,10 @@ qboolean VR_InputSuppressUncalibratedAttack (const usercmd_t *cmd)
 	 * firing into an ordinary body-origin shot. A valid alias without an
 	 * authored muzzle uses the grip itself. Dead players still need attack
 	 * to request respawn through the normal button path. */
+	const int index = cl.stats[STAT_WEAPON];
+	if (cl.stats[STAT_ACTIVEWEAPON] == IT_AXE && index > 0 &&
+		index < MAX_MODELS && Mod_HrotSickleSourceCRC (cl.model_precache[index]))
+		return false; // The sickle can fall back to its native view-origin attack.
 	return cmd && cl.protocol_qsvr == QSVR_PROTOCOL_PINNED &&
 		V_TrackedSessionActive () && VR_InputControllerAim () &&
 		cl.stats[STAT_HEALTH] > 0 &&

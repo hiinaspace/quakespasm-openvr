@@ -702,7 +702,8 @@ Draw_Character
 */
 void Draw_Character (cb_context_t *cbx, float x, float y, int num)
 {
-	if (y <= -CHARACTER_SIZE)
+	// The menu canvas extends above y=0; let the viewport clip its text.
+	if (cbx->current_canvas != CANVAS_MENU && y <= -CHARACTER_SIZE)
 		return; // totally off screen
 
 	const int rotation = (num / 256) % 4;
@@ -732,7 +733,7 @@ void Draw_String (cb_context_t *cbx, float x, float y, const char *str)
 	int			i;
 	const char *tmp;
 
-	if (y <= -CHARACTER_SIZE)
+	if (cbx->current_canvas != CANVAS_MENU && y <= -CHARACTER_SIZE)
 		return; // totally off screen
 
 	for (tmp = str; *tmp != 0; ++tmp)
@@ -770,7 +771,7 @@ void Draw_String_Scaled (cb_context_t *cbx, float x, float y, const char *str, f
 	const char *tmp;
 	const float size = CHARACTER_SIZE * scale;
 
-	if (y <= -size)
+	if (cbx->current_canvas != CANVAS_MENU && y <= -size)
 		return;
 
 	for (tmp = str; *tmp != 0; ++tmp)
@@ -1123,6 +1124,49 @@ void Draw_Fill (cb_context_t *cbx, float x, float y, float w, float h, int c, fl
 	vkCmdDraw (cbx->cb, 6, 1, 0, 0);
 }
 
+/* A flat triangle in canvas units with per-vertex RGBA colours. */
+void Draw_Triangle (cb_context_t *cbx, const float xy[6], const byte rgba[12])
+{
+	VkBuffer	   buffer;
+	VkDeviceSize   buffer_offset;
+	basicvertex_t *vertices = (basicvertex_t *)R_VertexAllocate (3 * sizeof (basicvertex_t), &buffer, &buffer_offset);
+
+	memset (vertices, 0, 3 * sizeof (basicvertex_t));
+	for (int i = 0; i < 3; ++i)
+	{
+		vertices[i].position[0] = xy[i * 2];
+		vertices[i].position[1] = xy[i * 2 + 1];
+		vertices[i].color[0] = rgba[i * 4];
+		vertices[i].color[1] = rgba[i * 4 + 1];
+		vertices[i].color[2] = rgba[i * 4 + 2];
+		vertices[i].color[3] = (byte)(rgba[i * 4 + 3] * draw_opacity);
+	}
+	vkCmdBindVertexBuffers (cbx->cb, 0, 1, &buffer, &buffer_offset);
+	R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_NOTEX_BLEND);
+	vkCmdDraw (cbx->cb, 3, 1, 0, 0);
+}
+
+/* A pic made from engine-generated RGBA pixels. It is not in the pic cache, so
+ * it survives game changes; rgba must stay valid for texture reloads. Main
+ * thread only. */
+qpic_t *Draw_MakePersistentPicRGBA (const char *name, int width, int height, byte *rgba)
+{
+	qpic_t *pic = (qpic_t *)Mem_Alloc (sizeof (qpic_t) + sizeof (glpic_t));
+	glpic_t gl;
+	if (!pic)
+		return NULL;
+	pic->width = width;
+	pic->height = height;
+	gl.gltexture = TexMgr_LoadImage (NULL, name, width, height, SRC_RGBA, rgba, "", (src_offset_t)rgba,
+		TEXPREF_ALPHA | TEXPREF_LINEAR | TEXPREF_PERSIST | TEXPREF_NOPICMIP);
+	gl.sl = 0;
+	gl.sh = 1;
+	gl.tl = 0;
+	gl.th = 1;
+	memcpy (&pic->data, &gl, sizeof (gl));
+	return pic;
+}
+
 /*
 ================
 Draw_FadeScreen
@@ -1277,6 +1321,27 @@ void GL_ClearUIPanelSourceClip (cb_context_t *cbx)
 	cbx->ui_panel_source_clip_empty = false;
 	memset (cbx->ui_panel_source_clip_rect, 0, sizeof (cbx->ui_panel_source_clip_rect));
 	GL_UpdateUIPanelSourceClip (cbx);
+}
+
+/* Widen the current canvas clip to include a source-space rectangle, for UI
+ * that a panel deliberately places past its canvas edges. It applies to the
+ * next pipeline bind and lasts until GL_ResetUIPanelClip or a canvas change.
+ * A requested source clip (CSQC) is never widened. */
+void GL_ExtendUIPanelClip (cb_context_t *cbx, float left, float top, float right, float bottom)
+{
+	if (!cbx || !cbx->ui_panel_active || cbx->ui_panel_source_clip_active || !isfinite (left) || !isfinite (top) ||
+		!isfinite (right) || !isfinite (bottom) || right < left || bottom < top)
+		return;
+	cbx->canvas_ortho_clip_rect[0] = q_min (cbx->canvas_ortho_clip_rect[0], left);
+	cbx->canvas_ortho_clip_rect[1] = q_min (cbx->canvas_ortho_clip_rect[1], top);
+	cbx->canvas_ortho_clip_rect[2] = q_max (cbx->canvas_ortho_clip_rect[2], right);
+	cbx->canvas_ortho_clip_rect[3] = q_max (cbx->canvas_ortho_clip_rect[3], bottom);
+}
+
+void GL_ResetUIPanelClip (cb_context_t *cbx)
+{
+	if (cbx)
+		GL_UpdateUIPanelSourceClip (cbx);
 }
 
 static void GL_SetUIPanelFullScissor (cb_context_t *cbx)
@@ -1701,6 +1766,49 @@ void Draw_String_3D (cb_context_t *cbx, vec3_t coords, float size, const char *s
 	vulkan_globals.vk_cmd_bind_descriptor_sets (
 		cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cbx->current_pipeline.layout.handle, 0, 1, &char_texture->descriptor_set, 0, NULL);
 	vulkan_globals.vk_cmd_draw (cbx->cb, num_verts, 1, 0, 0);
+}
+
+/* A textured, alpha-blended quad in the scene (depth tested, not written):
+ * pic centred at origin with the given half extents along right and up. */
+void Draw_Pic_3D (cb_context_t *cbx, qpic_t *pic, const vec3_t origin, const vec3_t right, const vec3_t up,
+	float half_width, float half_height, float alpha)
+{
+	glpic_t		   gl;
+	VkBuffer	   buffer;
+	VkDeviceSize   buffer_offset;
+	basicvertex_t  corners[4];
+	basicvertex_t *vertices;
+	static const float st[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+	static const float side[4][2] = {{-1, 1}, {1, 1}, {1, -1}, {-1, -1}};
+	if (!pic || alpha <= 0.0f)
+		return;
+	memcpy (&gl, pic->data, sizeof (gl));
+	if (!gl.gltexture)
+		return;
+	vertices = (basicvertex_t *)R_VertexAllocate (6 * sizeof (basicvertex_t), &buffer, &buffer_offset);
+	for (int i = 0; i < 4; ++i)
+	{
+		for (int k = 0; k < 3; ++k)
+			corners[i].position[k] = origin[k] + side[i][0] * half_width * right[k] + side[i][1] * half_height * up[k];
+		corners[i].texcoord[0] = gl.sl + st[i][0] * (gl.sh - gl.sl);
+		corners[i].texcoord[1] = gl.tl + st[i][1] * (gl.th - gl.tl);
+		corners[i].color[0] = corners[i].color[1] = corners[i].color[2] = 255;
+		corners[i].color[3] = (byte)(CLAMP (0.0f, alpha, 1.0f) * 255.0f);
+	}
+	vertices[0] = corners[0];
+	vertices[1] = corners[1];
+	vertices[2] = corners[2];
+	vertices[3] = corners[2];
+	vertices[4] = corners[3];
+	vertices[5] = corners[0];
+	R_BindGraphicsPipeline (cbx, PIPELINE_COOP_NAMETAG);
+	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0,
+		sizeof (vulkan_globals.view_projection_matrix), vulkan_globals.view_projection_matrix);
+	Fog_DisableGFog (cbx);
+	vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &buffer, &buffer_offset);
+	vulkan_globals.vk_cmd_bind_descriptor_sets (cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
+		cbx->current_pipeline.layout.handle, 0, 1, &gl.gltexture->descriptor_set, 0, NULL);
+	vulkan_globals.vk_cmd_draw (cbx->cb, 6, 1, 0, 0);
 }
 
 /* Co-op name tags reuse world glyph geometry and scene projection. Their

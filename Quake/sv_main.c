@@ -175,11 +175,25 @@ int sv_protocol = PROTOCOL_RMQ; // spike -- enough maps need this now that we ca
 								// (vanilla was already broken) -- PROTOCOL_FITZQUAKE; //johnfitz
 unsigned int sv_protocol_pext1 = PEXT1_SUPPORTED_SERVER; // spike
 unsigned int sv_protocol_pext2 = PEXT2_SUPPORTED_SERVER; // spike
+/* Startup protocol (default or -protocol), restored on each game switch so
+ * one mod's quake.rc sv_protocol does not carry into the next mod. */
+static int sv_protocol_startup = PROTOCOL_RMQ;
+static unsigned int sv_protocol_pext1_startup = PEXT1_SUPPORTED_SERVER;
+static unsigned int sv_protocol_pext2_startup = PEXT2_SUPPORTED_SERVER;
+
+void SV_ResetProtocolDefaults (void)
+{
+	sv_protocol = sv_protocol_startup;
+	sv_protocol_pext1 = sv_protocol_pext1_startup;
+	sv_protocol_pext2 = sv_protocol_pext2_startup;
+}
 
 static cvar_t sv_netsort = {"sv_netsort", "1", CVAR_NONE};
 /* Rendering skyrooms is deferred; do not expand entity visibility by default. */
 static cvar_t sv_skyroom_pvs = {"sv_skyroom_pvs", "0", CVAR_NONE};
 static cvar_t sv_smoothplatformlerps = {"sv_smoothplatformlerps", "1", CVAR_NONE};
+// ms of owed command time by which a command-driven player is carried forward in what other clients are sent; 0 disables
+static cvar_t sv_playercarry = {"sv_playercarry", "60", CVAR_NONE};
 static cvar_t sv_qsvr_private = {"sv_qsvr_private", "1", CVAR_NONE};
 static cvar_t sv_private_pmove_walk = {"sv_private_pmove_walk", "1", CVAR_SERVERINFO};
 extern cvar_t sv_gameplayfix_elevators;
@@ -196,8 +210,13 @@ static cvar_t sv_weapon_collision = {"sv_weapon_collision", "-1", CVAR_NOTIFY | 
 static cvar_t sv_immersive_melee = {"sv_immersive_melee", "0", CVAR_NOTIFY | CVAR_SERVERINFO};
 cvar_t sv_voice = {"sv_voice", "1", CVAR_SERVERINFO};
 cvar_t sv_coop_shared_pickups = {"sv_coop_shared_pickups", "-1", CVAR_ARCHIVE | CVAR_NOTIFY | CVAR_SERVERINFO};
+/* A changelevel portal that resets its toucher's inventory (AD's RESETINV,
+ * jam hubs) resets every co-op player, not only the one who walked in. */
+cvar_t sv_coop_changelevel_resetinv = {"sv_coop_changelevel_resetinv", "1", CVAR_ARCHIVE};
 cvar_t sv_coop_respawn_near_player = {"sv_coop_respawn_near_player", "-1", CVAR_ARCHIVE | CVAR_NOTIFY | CVAR_SERVERINFO};
 cvar_t sv_coop_respawn_delay = {"sv_coop_respawn_delay", "10", CVAR_NOTIFY | CVAR_SERVERINFO};
+// Tell dead multiplayer clients when they can respawn (any mod, any client).
+cvar_t sv_respawn_countdown = {"sv_respawn_countdown", "1", CVAR_ARCHIVE};
 cvar_t sv_coop_respawn_keep_weapons_ammo = {"sv_coop_respawn_keep_weapons_ammo", "-1", CVAR_ARCHIVE | CVAR_NOTIFY | CVAR_SERVERINFO};
 cvar_t sv_coop_player_teleport_fallback = {"sv_coop_player_teleport_fallback", "-1", CVAR_ARCHIVE | CVAR_NOTIFY | CVAR_SERVERINFO};
 
@@ -259,6 +278,12 @@ qboolean SV_VRBonkMeleeEnabled (void)
 {
 	return SV_VRContactPolicyEnabled (&sv_immersive_melee) &&
 		SV_BonkHammerProgramLoaded ();
+}
+
+qboolean SV_VRHrotMeleeEnabled (void)
+{
+	return SV_VRContactPolicyEnabled (&sv_immersive_melee) &&
+		SV_HrotSickleProgramLoaded ();
 }
 
 extern cvar_t nomonsters;
@@ -1139,12 +1164,14 @@ void SV_CalcStats (client_t *client, int *statsi, float *statsf, const char **st
 
 	/* Preserve mod-owned inventory channels for the shared desktop/VR wheel.
 	 * Absent or invalid optional QuakeC fields leave their stats zero. */
-	SV_ReadOptionalInventoryField (ent, "weapons", &statsi[STAT_VR_WEAPONS]);
+	if (!SV_ReadOptionalInventoryField (ent, "weapons", &statsi[STAT_VR_WEAPONS]))
+		SV_ReadOptionalInventoryField (ent, "gunitems", &statsi[STAT_VR_WEAPONS]);
 	statsi[STAT_VR_ITEMS2] = items2;
 	if (!SV_ReadOptionalInventoryField (ent, "moditems", &statsi[STAT_VR_MODITEMS]) &&
 		!SV_ReadOptionalInventoryField (ent, "items_dwell", &statsi[STAT_VR_MODITEMS]))
 		SV_ReadOptionalInventoryField (ent, "items_snack", &statsi[STAT_VR_MODITEMS]);
-	SV_ReadOptionalInventoryField (ent, "weapon2", &statsi[STAT_VR_WEAPON2]);
+	if (!SV_ReadOptionalInventoryField (ent, "weapon2", &statsi[STAT_VR_WEAPON2]))
+		SV_ReadOptionalInventoryField (ent, "guninuse", &statsi[STAT_VR_WEAPON2]);
 	SV_ReadOptionalInventoryField (ent, "weapons2", &statsi[STAT_VR_WEAPONS2]);
 	SV_WriteAmmoCapacityStats (ent, statsi);
 
@@ -2668,6 +2695,84 @@ void SV_BuildEntityState (edict_t *ent, entity_state_t *state)
 #endif
 }
 
+/*
+=============
+SV_CarryPlayerOrigin
+
+A command-driven player only moves when one of its commands is run, and a
+whole number of them fits in each server frame: at 72 commands a second
+against 40 frames, some frames run one and most run two, so other clients see
+the player alternate between roughly half and full speed, and worse when its
+commands arrive unevenly. The unspent command time says how far the player is
+behind the server clock. It carries a standing reserve as well, so only the
+part above its recent minimum counts. For everyone else the player's position
+is carried forward along its velocity by that much. The player's own state,
+collision and all game logic keep the true origin.
+=============
+*/
+#define SV_PLAYERCARRY_FLOOR_RISE 10.0 // ms per second the remembered minimum creeps up, to follow a changed route
+
+static void SV_CarryPlayerOrigin (unsigned int entnum, edict_t *ent, vec3_t origin)
+{
+	static struct
+	{
+		struct qsocket_s *connection;
+		double			  time;	 // server time of the cached result
+		double			  floor; // recent minimum of the unspent command time, ms
+		qboolean		  carried;
+		vec3_t			  origin;
+	} state[MAX_SCOREBOARD], *slot;
+	client_t *owner;
+	double	  unspent, owed, elapsed;
+	vec3_t	  velocity, end;
+	trace_t	  trace;
+
+	if (sv_playercarry.value <= 0 || entnum < 1 || entnum > (unsigned int)svs.maxclients || entnum > MAX_SCOREBOARD || sv.paused)
+		return;
+	owner = &svs.clients[entnum - 1];
+	slot = &state[entnum - 1];
+	if (!owner->active || !owner->spawned || owner->edict != ent || !owner->netconnection || owner->protocol_qsvr != QSVR_PROTOCOL_PINNED ||
+		!SV_PrivateWalkTrialSelected (owner) || owner->private_move_native_frame || owner->private_input_phase != PRIVATE_INPUT_RUNNING)
+		return;
+	unspent = owner->private_pmove_credit_msec;
+	if (!isfinite (unspent) || unspent < 0)
+		return;
+	if (slot->connection == owner->netconnection && slot->time == qcvm->time)
+	{
+		if (slot->carried)
+			VectorCopy (slot->origin, origin);
+		return;
+	}
+
+	// first use this server frame: follow the minimum, then work out the carried origin once for all recipients
+	elapsed = qcvm->time - slot->time;
+	if (slot->connection != owner->netconnection || elapsed < 0 || elapsed > 0.5)
+		slot->floor = unspent;
+	else
+		slot->floor = q_min (unspent, slot->floor + elapsed * SV_PLAYERCARRY_FLOOR_RISE);
+	slot->connection = owner->netconnection;
+	slot->time = qcvm->time;
+	slot->carried = false;
+
+	if (ent->v.movetype != MOVETYPE_WALK || ent->v.health <= 0 || ent->v.deadflag != DEAD_NO || ent->v.solid != SOLID_SLIDEBOX)
+		return;
+	owed = q_min (unspent - slot->floor, (double)sv_playercarry.value) / 1000.0;
+	if (owed < 0.0005)
+		return;
+	VectorCopy (ent->v.velocity, velocity);
+	if (((int)ent->v.flags & FL_ONGROUND) && velocity[2] < 0)
+		velocity[2] = 0;
+	if (!isfinite (velocity[0]) || !isfinite (velocity[1]) || !isfinite (velocity[2]) || DotProduct (velocity, velocity) < 1)
+		return;
+	VectorMA (ent->v.origin, (float)owed, velocity, end);
+	trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, end, MOVE_NORMAL, ent);
+	if (trace.startsolid || trace.allsolid)
+		return;
+	VectorCopy (trace.endpos, slot->origin);
+	slot->carried = true;
+	VectorCopy (slot->origin, origin);
+}
+
 static qboolean SVFTE_BuildSnapshotForClient (client_t *client)
 {
 	struct qsocket_s *socket = client->netconnection;
@@ -2790,6 +2895,8 @@ static qboolean SVFTE_BuildSnapshotForClient (client_t *client)
 
 		ents[numents].num = e;
 		SV_BuildEntityState (ent, &ents[numents].state);
+		if (ent != clent && e <= (unsigned int)svs.maxclients)
+			SV_CarryPlayerOrigin (e, ent, ents[numents].state.origin);
 		if (!parent) // The mandatory owner survives an invalid attachment without mutating QC.
 			ents[numents].state.tagentity = ents[numents].state.tagindex = 0;
 		if (client->protocol_qsvr == QSVR_PROTOCOL_PINNED)
@@ -3163,6 +3270,7 @@ void SV_Init (void)
 	Cvar_RegisterVariable (&sv_netsort);
 	Cvar_RegisterVariable (&sv_skyroom_pvs);
 	Cvar_RegisterVariable (&sv_smoothplatformlerps);
+	Cvar_RegisterVariable (&sv_playercarry);
 	Cvar_RegisterVariable (&sv_qsvr_private);
 	Cvar_RegisterVariable (&sv_private_pmove_walk);
 	Cvar_RegisterVariable (&sv_gorilla);
@@ -3171,8 +3279,10 @@ void SV_Init (void)
 	Cvar_RegisterVariable (&sv_immersive_melee);
 	Cvar_RegisterVariable (&sv_voice);
 	Cvar_RegisterVariable (&sv_coop_shared_pickups);
+	Cvar_RegisterVariable (&sv_coop_changelevel_resetinv);
 	Cvar_RegisterVariable (&sv_coop_respawn_near_player);
 	Cvar_RegisterVariable (&sv_coop_respawn_delay);
+	Cvar_RegisterVariable (&sv_respawn_countdown);
 	Cvar_RegisterVariable (&sv_coop_respawn_keep_weapons_ammo);
 	Cvar_RegisterVariable (&sv_coop_player_teleport_fallback);
 	Cvar_SetCallback (&sv_coop_shared_pickups, Host_Callback_Notify);
@@ -3201,6 +3311,9 @@ void SV_Init (void)
 	i = COM_CheckParm ("-protocol");
 	if (i && i < com_argc - 1)
 		sv_protocol = atoi (com_argv[i + 1]);
+	sv_protocol_startup = sv_protocol;
+	sv_protocol_pext1_startup = sv_protocol_pext1;
+	sv_protocol_pext2_startup = sv_protocol_pext2;
 	switch (sv_protocol)
 	{
 	case PROTOCOL_NETQUAKE:
@@ -3487,6 +3600,7 @@ void SV_SendServerinfo (client_t *client)
 		client->offered_qsvr = 0;
 		client->offered_metadata = 0;
 		client->offered_pmove_policies = 0;
+		client->offered_contact_profiles = 0;
 		client->offered_pext1 = 0;
 		client->offered_pext2 = 0;
 	}
@@ -3661,7 +3775,7 @@ retry:
 	MSG_WriteString (&client->message, PR_GetString (qcvm->edicts->v.message));
 
 	// johnfitz -- only send the first 256 model and sound precaches if protocol is 15
-	for (i = 1, s = sv.model_precache + 1; *s && i < client->limit_models; s++, i++)
+	for (i = 1, s = sv.model_precache + 1; i < MAX_MODELS && i < client->limit_models && *s; s++, i++)
 		MSG_WriteString (&client->message, *s);
 	MSG_WriteByte (&client->message, 0);
 	client->signon_models = i;
@@ -3670,7 +3784,7 @@ retry:
 	if (host_client->protocol_pext2 && truncated)
 		i = 1; // we tried, it didn't fit.
 	else
-		for (i = 1, s = sv.sound_precache + 1; *s && i < client->limit_sounds; s++, i++)
+		for (i = 1, s = sv.sound_precache + 1; i < MAX_SOUNDS && i < client->limit_sounds && *s; s++, i++)
 			MSG_WriteString (&client->message, *s);
 	MSG_WriteByte (&client->message, 0);
 	client->signon_sounds = i;
@@ -3848,6 +3962,8 @@ void SV_Pext_f (void)
 				host_client->offered_pext2 = value;
 			else if (key == PROTOCOL_QSVR_PROFILE && value == QSVR_PROTOCOL_PINNED)
 				host_client->offered_qsvr = value;
+			else if (key == PROTOCOL_QSVR_CONTACT_PROFILES)
+				host_client->offered_contact_profiles = value & QSVR_CONTACT_PROFILE_CAP_HROT;
 			else if (key == PROTOCOL_QSVR_PMOVE_POLICIES)
 				host_client->offered_pmove_policies = value & QSVR_PMOVE_CAP_SUPPORTED;
 			// else some other extension that we don't know
@@ -3925,6 +4041,7 @@ void SV_ConnectClient (int clientnum)
 	client->offered_qsvr = 0;
 	client->offered_metadata = 0;
 	client->offered_pmove_policies = 0;
+	client->offered_contact_profiles = 0;
 	client->offered_pext2 = 0;
 	client->protocol_qsvr = 0;
 	client->protocol_pext2 = 0;
@@ -5271,6 +5388,12 @@ static void SV_AppendWeaponContactProtocol (client_t *client)
 		mode |= VR_WEAPON_CONTACT_CAP_MELEE | VR_WEAPON_CONTACT_CAP_BONK_HEAD;
 		profile = VR_WEAPON_CONTACT_PROFILE_BONK;
 	}
+	else if ((client->offered_contact_profiles & QSVR_CONTACT_PROFILE_CAP_HROT) &&
+		SV_VRHrotMeleeEnabled () && SV_HrotSickleWeaponSelected (client->edict))
+	{
+		mode |= VR_WEAPON_CONTACT_CAP_MELEE;
+		profile = VR_WEAPON_CONTACT_PROFILE_HROT;
+	}
 	if ((client->weapon_contact_last_mode == (int)mode &&
 		client->weapon_contact_last_profile == (int)profile) ||
 		client->message.overflowed || client->message.cursize < 0 ||
@@ -6137,6 +6260,68 @@ Grabs the current state of each client for saving across the
 transition to another level
 ================
 */
+static const char *const sv_coop_resetinv_fields[] = {
+	"items", "weapon", "ammo_shells", "ammo_nails", "ammo_rockets", "ammo_cells",
+	"currentammo", "armortype", "armorvalue", "health", "moditems", "items2"};
+#define SV_COOP_RESETINV_FIELDS ((int)countof (sv_coop_resetinv_fields))
+
+static struct
+{
+	qboolean valid;
+	int		 toucher;
+	qboolean present[SV_COOP_RESETINV_FIELDS];
+	float	 value[SV_COOP_RESETINV_FIELDS];
+} sv_coop_resetinv;
+
+static eval_t *SV_CoopResetInvField (edict_t *ent, int index)
+{
+	ddef_t *def = ED_FindField (sv_coop_resetinv_fields[index]);
+	if (!def || (def->type & ~DEF_SAVEGLOBAL) != ev_float)
+		return NULL;
+	return GetEdictFieldValue (ent, def->ofs);
+}
+
+float SV_CoopResetInvModItems (edict_t *player)
+{
+	eval_t *val = player ? SV_CoopResetInvField (player, 10) : NULL;
+	return val ? val->_float : 0.0f;
+}
+
+/* After a trigger_changelevel touch in co-op: if the mod took weapons from the
+ * toucher (an inventory reset), remember the toucher's new inventory so that
+ * SV_SaveSpawnparms gives it to everyone. */
+void SV_CoopResetInvTouch (edict_t *trigger, edict_t *player, int items_before, float moditems_before)
+{
+	const int weapons = IT_SHOTGUN | IT_SUPER_SHOTGUN | IT_NAILGUN | IT_SUPER_NAILGUN |
+		IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER | IT_LIGHTNING;
+	int lost;
+	if (!coop.value || deathmatch.value || !sv_coop_changelevel_resetinv.value ||
+		!trigger || trigger->free || !player || player->free || !trigger->v.classname ||
+		strcmp (PR_GetString (trigger->v.classname), "trigger_changelevel"))
+		return;
+	lost = items_before & ~(int)player->v.items & weapons;
+	/* AD's RESETINV portal flag (2) leaves exactly the shotgun and axe, even
+	 * when the toucher had nothing more to lose. */
+	if (!lost && !((int)moditems_before & ~(int)SV_CoopResetInvModItems (player)) &&
+		!(((int)trigger->v.spawnflags & 2) &&
+		  ((int)player->v.items & (weapons | IT_AXE)) == (IT_SHOTGUN | IT_AXE)))
+		return;
+	memset (&sv_coop_resetinv, 0, sizeof (sv_coop_resetinv));
+	sv_coop_resetinv.valid = true;
+	sv_coop_resetinv.toucher = NUM_FOR_EDICT (player);
+	for (int i = 0; i < SV_COOP_RESETINV_FIELDS; ++i)
+	{
+		eval_t *val = SV_CoopResetInvField (player, i);
+		if (val)
+		{
+			sv_coop_resetinv.present[i] = true;
+			sv_coop_resetinv.value[i] = val->_float;
+		}
+	}
+	Con_DPrintf ("Co-op: changelevel reset the inventory of %s; resetting all players\n",
+		PR_GetString (player->v.netname));
+}
+
 void SV_SaveSpawnparms (void)
 {
 	int i, j;
@@ -6150,6 +6335,14 @@ void SV_SaveSpawnparms (void)
 		if (!client->active)
 			continue;
 
+		if (sv_coop_resetinv.valid && client->edict && !client->edict->free &&
+			NUM_FOR_EDICT (client->edict) != sv_coop_resetinv.toucher)
+			for (j = 0; j < SV_COOP_RESETINV_FIELDS; ++j)
+			{
+				eval_t *val = sv_coop_resetinv.present[j] ? SV_CoopResetInvField (client->edict, j) : NULL;
+				if (val)
+					val->_float = sv_coop_resetinv.value[j];
+			}
 		// call the progs to get default spawn parms for the new client
 		if (!SV_CoopRespawnSetChangeParms (client))
 			continue;
@@ -6343,6 +6536,7 @@ void SV_SpawnServer (const char *server)
 	SCR_CenterPrintClear ();
 
 	Con_DPrintf ("SpawnServer: %s\n", server);
+	sv_coop_resetinv.valid = false;
 	svs.changelevel_issued = false; // now safe to issue another
 
 	PR_SwitchQCVM (NULL);
@@ -6395,6 +6589,11 @@ void SV_SpawnServer (const char *server)
 		sv.mapchecks.active = true;
 
 	sv.protocol = sv_protocol; // johnfitz
+	/* Some mods' quake.rc request 666 for older engines. A local game needs
+	 * 999 for the private VR protocol, which fires from the VR hand; 999
+	 * carries everything 666 does. Dedicated servers keep the mod's choice. */
+	if (!isDedicated && sv_qsvr_private.value && sv.protocol == PROTOCOL_FITZQUAKE)
+		sv.protocol = PROTOCOL_RMQ;
 
 	if (sv.protocol == PROTOCOL_RMQ)
 	{
@@ -6480,7 +6679,8 @@ void SV_SpawnServer (const char *server)
 	sv.sound_precache[0] = dummy;
 	sv.model_precache[0] = dummy;
 	sv.model_precache[1] = sv.modelname;
-	if (qcvm->worldmodel->numsubmodels > MAX_MODELS)
+	// slot 0 is reserved; the world and inline models occupy slots 1 through numsubmodels
+	if (qcvm->worldmodel->numsubmodels >= MAX_MODELS)
 	{
 		Con_Printf ("too many inline models %s\n", sv.modelname);
 		sv.active = false;

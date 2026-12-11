@@ -1271,14 +1271,14 @@ void MSG_WriteUInt64 (sizebuf_t *sb, unsigned long long c)
 { // 0* 10*,*, 110*,*,* etc, up to 0xff followed by 8 continuation bytes
 	byte			  *buf;
 	int				   b = 0;
-	unsigned long long l = 128;
-	while (c > l - 1u)
+	unsigned long long high = c;
+	while (b < 8 && high >= (0x80u >> b))
 	{ // count the extra bytes we need
 		b++;
-		l <<= 7; // each byte we add gains 8 bits, but we spend one on length.
+		high >>= 8;
 	}
 	buf = (byte *)SZ_GetSpace (sb, 1 + b);
-	*buf++ = 0xffu << (8 - b) | (c >> (b * 8));
+	*buf++ = (byte)((0xffu << (8 - b)) | high);
 	while (b-- > 0)
 		*buf++ = (c >> (b * 8)) & 0xff;
 }
@@ -1287,7 +1287,7 @@ void MSG_WriteInt64 (sizebuf_t *sb, long long c)
 	if (c < 0)
 		MSG_WriteUInt64 (sb, ((unsigned long long)(-1 - c) << 1) | 1);
 	else
-		MSG_WriteUInt64 (sb, c << 1);
+		MSG_WriteUInt64 (sb, (unsigned long long)c << 1);
 }
 
 void MSG_WriteFloat (sizebuf_t *sb, float f)
@@ -1412,72 +1412,41 @@ void MSG_BeginReading (void)
 	msg_badread = false;
 }
 
-// returns -1 and sets msg_badread if no more characters are available
-int MSG_ReadChar (void)
+// vkQuake requires a little-endian host. Copy scalars to allow unaligned input.
+static qboolean MSG_ReadScalar (void *value, int size)
 {
-	int c;
-
-	if (msg_readcount + 1 > net_message.cursize)
+	if (size > net_message.cursize - msg_readcount)
 	{
 		msg_badread = true;
-		return -1;
+		return false;
 	}
+	memcpy (value, net_message.data + msg_readcount, size);
+	msg_readcount += size;
+	return true;
+}
 
-	c = (signed char)net_message.data[msg_readcount];
-	msg_readcount++;
-
-	return c;
+int MSG_ReadChar (void)
+{
+	int8_t value;
+	return MSG_ReadScalar (&value, sizeof (value)) ? value : -1;
 }
 
 int MSG_ReadByte (void)
 {
-	int c;
-
-	if (msg_readcount + 1 > net_message.cursize)
-	{
-		msg_badread = true;
-		return -1;
-	}
-
-	c = (unsigned char)net_message.data[msg_readcount];
-	msg_readcount++;
-
-	return c;
+	uint8_t value;
+	return MSG_ReadScalar (&value, sizeof (value)) ? value : -1;
 }
 
 int MSG_ReadShort (void)
 {
-	int c;
-
-	if (msg_readcount + 2 > net_message.cursize)
-	{
-		msg_badread = true;
-		return -1;
-	}
-
-	c = (short)(net_message.data[msg_readcount] + (net_message.data[msg_readcount + 1] << 8));
-
-	msg_readcount += 2;
-
-	return c;
+	int16_t value;
+	return MSG_ReadScalar (&value, sizeof (value)) ? value : -1;
 }
 
 int MSG_ReadLong (void)
 {
-	uint32_t c;
-
-	if (msg_readcount + 4 > net_message.cursize)
-	{
-		msg_badread = true;
-		return -1;
-	}
-
-	c = (uint32_t)net_message.data[msg_readcount] + ((uint32_t)(net_message.data[msg_readcount + 1]) << 8) +
-		((uint32_t)(net_message.data[msg_readcount + 2]) << 16) + ((uint32_t)(net_message.data[msg_readcount + 3]) << 24);
-
-	msg_readcount += 4;
-
-	return c;
+	int32_t value;
+	return MSG_ReadScalar (&value, sizeof (value)) ? value : -1;
 }
 
 unsigned long long MSG_ReadUInt64 (void)
@@ -1490,9 +1459,9 @@ unsigned long long MSG_ReadUInt64 (void)
 		v -= l;
 		b++;
 	}
-	r = v << (b * 8);
+	r = v;
 	while (b-- > 0)
-		r |= MSG_ReadByte () << (b * 8);
+		r = (r << 8) | (byte)MSG_ReadByte ();
 	return r;
 }
 long long MSG_ReadInt64 (void)
@@ -1506,46 +1475,14 @@ long long MSG_ReadInt64 (void)
 
 float MSG_ReadFloat (void)
 {
-	union
-	{
-		byte  b[4];
-		float f;
-		int	  l;
-	} dat;
-
-	// Private command headers may end before the diagnostic time or angles.
-	// Keep float reads inside the message just like the integer primitives.
-	if (msg_readcount < 0 || msg_readcount > net_message.cursize || net_message.cursize - msg_readcount < 4)
-	{
-		msg_badread = true;
-		return -1;
-	}
-
-	dat.b[0] = net_message.data[msg_readcount];
-	dat.b[1] = net_message.data[msg_readcount + 1];
-	dat.b[2] = net_message.data[msg_readcount + 2];
-	dat.b[3] = net_message.data[msg_readcount + 3];
-	msg_readcount += 4;
-
-	dat.l = LittleLong (dat.l);
-
-	return dat.f;
+	float value;
+	return MSG_ReadScalar (&value, sizeof (value)) ? value : -1;
 }
-float MSG_ReadDouble (void)
+
+double MSG_ReadDouble (void)
 {
-	union
-	{
-		double	 f;
-		uint64_t l;
-	} dat;
-
-	dat.l = ((uint64_t)net_message.data[msg_readcount] << 0) | ((uint64_t)net_message.data[msg_readcount + 1] << 8) |
-			((uint64_t)net_message.data[msg_readcount + 2] << 16) | ((uint64_t)net_message.data[msg_readcount + 3] << 24) |
-			((uint64_t)net_message.data[msg_readcount + 4] << 32) | ((uint64_t)net_message.data[msg_readcount + 5] << 40) |
-			((uint64_t)net_message.data[msg_readcount + 6] << 48) | ((uint64_t)net_message.data[msg_readcount + 7] << 56);
-	msg_readcount += 8;
-
-	return dat.f;
+	double value;
+	return MSG_ReadScalar (&value, sizeof (value)) ? value : -1;
 }
 
 const char *MSG_ReadStringBuffer (char *string, size_t string_size)
@@ -3232,7 +3169,7 @@ done:
 	return valid;
 }
 
-static void COM_AddRereleaseModelPack (const char *root)
+static void COM_AddRereleaseModelPack (const char *root, qboolean quiet)
 {
 	char filename[MAX_OSPATH];
 	int handle;
@@ -3250,12 +3187,14 @@ static void COM_AddRereleaseModelPack (const char *root)
 	filesize = Sys_FileOpenRead (filename, &handle);
 	if (filesize < 0)
 	{
-		Con_Warning ("-rerelease: cannot open %s\n", filename);
+		if (!quiet)
+			Con_Warning ("-rerelease: cannot open %s\n", filename);
 		return;
 	}
 	if (!COM_VerifyRereleaseModelPack (handle, filesize))
 	{
-		Con_Warning ("-rerelease: %s is not the verified model pack\n", filename);
+		if (!quiet)
+			Con_Warning ("-rerelease: %s is not the verified model pack\n", filename);
 		Sys_FileClose (handle);
 		return;
 	}
@@ -3546,6 +3485,33 @@ qboolean COM_ModForbiddenChars (const char *p)
 	return !*p || !strcmp (p, ".") || strstr (p, "..") || strstr (p, "/") || strstr (p, "\\") || strstr (p, ":") || strstr (p, "\"") || strstr (p, ";");
 }
 
+/* Long-lived mod folder names and their Q1Tools catalogue identifiers.
+ * This is content-family equivalence, not a server or filesystem name check. */
+const char *COM_ModCanonicalName (const char *name)
+{
+	static const struct { const char *original, *canonical; } aliases[] = {
+		{"alk", "alkaline"},
+		{"bonkjam", "bonk"},
+		{"dwellv2p2", "dwell"},
+		{"quake_rooftop_jam_v2", "qrtjam"},
+		{"ravenkeep", "rk"},
+		{"snack3", "sp"},
+		{"tcj_r3", "tcj2022"},
+		{"tcj", "tcj2022"},
+	};
+
+	for (size_t i = 0; i < countof (aliases); ++i)
+		if (!q_strcasecmp (name, aliases[i].original))
+			return aliases[i].canonical;
+	return name;
+}
+
+qboolean COM_CurrentModIs (const char *name)
+{
+	return !q_strcasecmp (COM_ModCanonicalName (COM_SkipPath (com_gamedir)),
+		COM_ModCanonicalName (name));
+}
+
 qboolean COM_IsSafeGameDirName (const char *game)
 {
 	const unsigned char *p;
@@ -3649,6 +3615,17 @@ void COM_SwitchGame (const char *paths)
 
 	LOC_Load ();
 	VID_Lock ();
+	Cbuf_AddText ("unaliasall\n");
+	SV_ResetProtocolDefaults ();
+	{
+		/* Non-archived cvars that mods' quake.rc set; the next mod gets the
+		 * engine defaults unless its own quake.rc sets them again. */
+		static const char *const mod_cvars[] = {"max_edicts", "sv_maxvelocity", "temp1",
+			"scratch1", "scratch2", "scratch3", "scratch4"};
+		for (size_t i = 0; i < countof (mod_cvars); ++i)
+			if (Cvar_FindVar (mod_cvars[i]))
+				Cvar_Reset (mod_cvars[i]);
+	}
 	Cbuf_AddText ("exec quake.rc\n");
 	Cbuf_AddText ("vid_unlock\n");
 	Cmd_QueuePostConfigAfterGameChange ();
@@ -3839,26 +3816,25 @@ qboolean COM_GameDirExists (const char *dir)
 	return false;
 }
 
-/* Catalogue installation state is based on the primary pak, not merely a
- * leftover game directory. Keep this query beside the filesystem root policy. */
-qboolean COM_GameDirHasPak0 (const char *dir)
+/* Shared by local mod discovery and the archive installer's root detection. */
+qboolean COM_IsPlayableGameDir (const char *directory)
 {
+	static const char *const files[] = {"progs.dat", "csprogs.dat"};
 	char path[MAX_OSPATH];
-	int i;
+	int written;
 
-	if (!dir || COM_ModForbiddenChars (dir))
+	if (Sys_FileType (directory) != FS_ENT_DIRECTORY)
 		return false;
-
-	for (i = 0; i < com_numbasedirs; i++)
+	if (COM_FindNumberedPack (directory, 0, path, sizeof (path)))
+		return true;
+	for (size_t i = 0; i < countof (files); ++i)
 	{
-		char directory[MAX_OSPATH];
-		int written = q_snprintf (directory, sizeof (directory), "%s/%s", com_basedirs[i], dir);
-		if (written >= 0 && (size_t)written < sizeof (directory) &&
-			COM_FindNumberedPack (directory, 0, path, sizeof (path)))
+		written = q_snprintf (path, sizeof (path), "%s/%s", directory, files[i]);
+		if (written >= 0 && (size_t)written < sizeof (path) && Sys_FileType (path) == FS_ENT_FILE)
 			return true;
 	}
-
-	return false;
+	written = q_snprintf (path, sizeof (path), "%s/maps", directory);
+	return written >= 0 && (size_t)written < sizeof (path) && Sys_FileType (path) == FS_ENT_DIRECTORY;
 }
 
 /*
@@ -4611,7 +4587,12 @@ void COM_InitFilesystem (void) // johnfitz -- modified based on topaz's tutorial
 	 * companions. It must not replace maps, progs.dat or the active id1 pack. */
 	i = COM_CheckParm ("-rerelease");
 	if (i && i < com_argc - 1)
-		COM_AddRereleaseModelPack (com_argv[i + 1]);
+		COM_AddRereleaseModelPack (com_argv[i + 1], false);
+	else
+		/* An install whose own id1 is the rerelease (Steam/GOG 2021 data)
+		 * already has the Ranger skeleton that VR bodies are built from; use it
+		 * without -rerelease. Other installs are not verified and are skipped. */
+		COM_AddRereleaseModelPack (com_basedir, true);
 
 	/* this is the end of our base searchpath:
 	 * any set gamedirs, such as those from -game command line

@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // on the same machine.
 
 #include "quakedef.h"
+#include "r_player_rig.h"
 #include "miniz.h"
 #include "vr_mdl_split.h"
 #include "r_avatar.h"
@@ -73,6 +74,7 @@ struct md5_skeleton_data_s
 	size_t pose_count;
 	size_t poses_offset;
 	qboolean from_rerelease;
+	qboolean classic_donor;
 	md5_skeleton_joint_t joints[];
 };
 #ifdef _MSC_VER
@@ -233,6 +235,7 @@ qboolean Mod_GetMD5Skeleton (const qmodel_t *mod, md5_skeleton_view_t *out)
 	view.joint_count = data->joint_count;
 	view.pose_count = data->pose_count;
 	view.from_rerelease = data->from_rerelease;
+	view.classic_donor = data->classic_donor;
 	*out = view;
 	return true;
 }
@@ -244,6 +247,8 @@ cvar_t r_allow_replacement_md5models = {"r_allow_replacement_md5models", "1", CV
 cvar_t r_allow_replacement_md3models = {"r_allow_replacement_md3models", "1", CVAR_NONE};
 
 cvar_t r_enhancedmodels = {"r_enhancedmodels", "1", CVAR_ARCHIVE_GAME}; // controlled in Menu with Models: enhanced (1) / classic (0)
+// r_vrik_classic_donor 1 builds VR bodies from the classic player model even when the rerelease Ranger is installed (testing).
+cvar_t r_vrik_classic_donor = {"r_vrik_classic_donor", "0", CVAR_NONE};
 
 static byte *mod_novis;
 static int	 mod_novis_capacity;
@@ -354,6 +359,7 @@ void Mod_Init (void)
 	Cvar_RegisterVariable (&external_ents);
 	Cvar_RegisterVariable (&wad_external_textures);
 	Cvar_RegisterVariable (&mdl_external_textures);
+	Cvar_RegisterVariable (&r_vrik_classic_donor);
 	Cvar_RegisterVariable (&r_allow_replacement_md5models);
 	Cvar_RegisterVariable (&r_allow_replacement_md3models);
 	Cvar_RegisterVariable (&r_enhancedmodels);
@@ -583,35 +589,29 @@ mleaf_t *Mod_PointInLeaf (float *p, qmodel_t *model)
 Mod_DecompressVis
 ===================
 */
-byte *Mod_DecompressVis (byte *in, qmodel_t *model)
+static byte *Mod_DecompressVis (const byte *in, int numvisleafs)
 {
-	int	  c;
-	byte *out;
-	byte *outend;
-	int	  row;
-
-	row = (model->numleafs + 31) / 8;
-	if (mod_decompressed == NULL || row > mod_decompressed_capacity)
+	const int row = (numvisleafs + 7) / 8;
+	// A BSP row has one bit per world visleaf. Callers also access the last 32-bit word.
+	const int bufsize = row + 3;
+	if (bufsize > mod_decompressed_capacity)
 	{
-		mod_decompressed_capacity = row;
+		mod_decompressed_capacity = bufsize;
 		mod_decompressed = (byte *)Mem_Realloc (mod_decompressed, mod_decompressed_capacity);
 		if (!mod_decompressed)
 			Sys_Error ("Mod_DecompressVis: realloc() failed on %d bytes", mod_decompressed_capacity);
 	}
-	out = mod_decompressed;
-	outend = mod_decompressed + row;
+	byte *out = mod_decompressed;
+	byte *outend = out + row;
+	memset (outend, 0, bufsize - row);
 
 	if (!in)
 	{ // no vis info, so make all visible
-		while (row)
-		{
-			*out++ = 0xff;
-			row--;
-		}
+		memset (out, 0xff, row);
 		return mod_decompressed;
 	}
 
-	do
+	while (out < outend)
 	{
 		if (*in)
 		{
@@ -619,27 +619,11 @@ byte *Mod_DecompressVis (byte *in, qmodel_t *model)
 			continue;
 		}
 
-		c = in[1];
+		const size_t c = q_min (in[1], outend - out);
 		in += 2;
-		if (c > row - (out - mod_decompressed))
-			c = row -
-				(out -
-				 mod_decompressed); // now that we're dynamically allocating pvs buffers, we have to be more careful to avoid heap overflows with buggy maps.
-		while (c)
-		{
-			if (out == outend)
-			{
-				if (!model->viswarn)
-				{
-					model->viswarn = true;
-					Con_Warning ("Mod_DecompressVis: output overrun on model \"%s\"\n", model->name);
-				}
-				return mod_decompressed;
-			}
-			*out++ = 0;
-			c--;
-		}
-	} while (out - mod_decompressed < row);
+		memset (out, 0, c);
+		out += c;
+	}
 
 	return mod_decompressed;
 }
@@ -653,7 +637,7 @@ byte *Mod_LeafPVS (mleaf_t *leaf, qmodel_t *model)
 {
 	if (leaf == model->leafs)
 		return Mod_NoVisPVS (model);
-	return Mod_DecompressVis (leaf->compressed_vis, model);
+	return Mod_DecompressVis (leaf->compressed_vis, model->numleafs);
 }
 
 /*
@@ -1105,7 +1089,7 @@ const mod_held_melee_recipe_t *Mod_GetHeldMeleeRecipe (const char *source)
 {
 	for (size_t i = 0; source && i < countof (mod_held_melee_recipes); ++i)
 		if (!strcmp (source, mod_held_melee_recipes[i].source) &&
-			!q_strcasecmp (COM_SkipPath (com_gamedir), mod_held_melee_recipes[i].game))
+			COM_CurrentModIs (mod_held_melee_recipes[i].game))
 			return &mod_held_melee_recipes[i];
 	return NULL;
 }
@@ -1114,7 +1098,7 @@ static const mod_held_melee_recipe_t *Mod_HeldMeleeRecipeForName (const char *na
 {
 	for (size_t i = 0; name && i < countof (mod_held_melee_recipes); ++i)
 		if (!strcmp (name, mod_held_melee_recipes[i].held) &&
-			!q_strcasecmp (COM_SkipPath (com_gamedir), mod_held_melee_recipes[i].game))
+			COM_CurrentModIs (mod_held_melee_recipes[i].game))
 			return &mod_held_melee_recipes[i];
 	return NULL;
 }
@@ -2491,7 +2475,6 @@ Mod_LoadVisibility
 */
 static void Mod_LoadVisibility (qmodel_t *mod, byte *mod_base, lump_t *l)
 {
-	mod->viswarn = false;
 	if (!l->filelen)
 	{
 		mod->visdata = NULL;
@@ -3427,7 +3410,7 @@ static void Mod_CheckWaterVis (qmodel_t *mod)
 			continue; // found one of this type already
 		}
 		contentfound |= contenttype;
-		vis = Mod_DecompressVis (leaf->compressed_vis, mod);
+		vis = Mod_DecompressVis (leaf->compressed_vis, numclusters);
 		for (j = 0; j < (numclusters + 7) / 8; j++)
 		{
 			if (vis[j])
@@ -3791,6 +3774,9 @@ static void Mod_LoadSubmodels (qmodel_t *mod, byte *mod_base, lump_t *l)
 			out->headnode[j] = ReadLongUnaligned (in + offsetof (dmodel_t, headnode[j]));
 		}
 		out->visleafs = ReadLongUnaligned (in + offsetof (dmodel_t, visleafs));
+		// visible leaf counts exclude the solid leaf 0; they size PVS rows and leaf walks
+		if (out->visleafs < 0 || out->visleafs >= mod->numleafs)
+			Host_Error ("Mod_LoadSubmodels: submodel %d has an invalid visible leaf count %d (%d leafs) in %s", i, out->visleafs, mod->numleafs, mod->name);
 		out->firstface = ReadLongUnaligned (in + offsetof (dmodel_t, firstface));
 		out->numfaces = ReadLongUnaligned (in + offsetof (dmodel_t, numfaces));
 	}
@@ -5262,6 +5248,46 @@ static void Mod_CacheCopperAxeEdge (qmodel_t *mod, const byte *mod_base,
 	mod->stockaxe_edge = edge;
 }
 
+static uint32_t Mod_VerifyHrotSickleSource (const qmodel_t *mod,
+	const byte *mod_base, qfilesize_t source_size)
+{
+	const uint32_t crc = Mod_HrotSickleSourceCRC (mod);
+	if (!crc || source_size != 183764 ||
+		(uint32_t)mz_crc32 (MZ_CRC32_INIT, mod_base, (size_t)source_size) != crc)
+		return 0;
+	return crc;
+}
+
+static void Mod_CacheHrotSickleEdge (qmodel_t *mod, uint32_t crc,
+	const aliashdr_t *pheader)
+{
+	/* Frame 10 has the same blade topology in both MDLs. The start of
+	 * the outer hook (314) and its tip (301) span the visible distal blade. */
+	const int base_vertex = 314, tip_vertex = 301;
+	stockaxe_edge_t edge = {0};
+	int pose;
+
+	if (!crc || pheader->poseverttype != PV_QUAKE1 ||
+		pheader->numverts != 339 || pheader->numtris != 352 ||
+		pheader->numframes != 31 || pheader->numskins != 1 ||
+		(pheader->gltextures[0][0] && pheader->gltextures[0][0]->source_format != SRC_INDEXED))
+		return;
+	pose = pheader->frames[HROT_SICKLE_READY_FRAME].firstpose;
+	if (pheader->frames[HROT_SICKLE_READY_FRAME].numposes != 1 ||
+		pose < 0 || pose >= pheader->numposes || !poseverts[pose])
+		return;
+	for (int axis = 0; axis < 3; ++axis)
+	{
+		edge.base[axis] = poseverts[pose][base_vertex].v[axis] *
+			pheader->scale[axis] + pheader->scale_origin[axis];
+		edge.tip[axis] = poseverts[pose][tip_vertex].v[axis] *
+			pheader->scale[axis] + pheader->scale_origin[axis];
+	}
+	edge.valid = true;
+	edge.source_crc32 = crc;
+	mod->stockaxe_edge = edge;
+}
+
 /* A dominant split has no retained CPU pose stream after upload.
  * Reuse the existing two-point cache while the verified ready pose is live. */
 static void Mod_CacheHeldMeleeEdge (qmodel_t *mod, const byte *mod_base,
@@ -5422,6 +5448,8 @@ static void Mod_LoadAliasModel (qmodel_t *mod, void *buffer,
 	//
 	// load the skins
 	//
+	/* Skin flood-fill can modify the source buffer in place. */
+	const uint32_t hrot_sickle_crc = Mod_VerifyHrotSickleSource (mod, mod_base, source_size);
 	pskintype = mod_base + sizeof (mdl_t);
 	pskintype = Mod_LoadAllSkins (pheader, mod, mod_base, pheader->numskins,
 		pskintype, skin_source);
@@ -5477,6 +5505,7 @@ static void Mod_LoadAliasModel (qmodel_t *mod, void *buffer,
 	Mod_CacheStockAxeEdge (mod, mod_base, source_size, pheader);
 	Mod_CacheAlkalineAxeEdge (mod, mod_base, source_size, pheader);
 	Mod_CacheCopperAxeEdge (mod, mod_base, source_size, pheader);
+	Mod_CacheHrotSickleEdge (mod, hrot_sickle_crc, pheader);
 	Mod_CacheHeldMeleeEdge (mod, mod_base, source_size, pheader);
 	Mod_CacheQBJ3BerserkPalms (mod, mod_base, source_size, pheader);
 
@@ -5729,6 +5758,9 @@ MD5_ParseCheck
 /* Only set around the main-thread load of a rehashed local package. */
 static const custom_avatar_data_t *mod_custom_avatar_data;
 static const custom_avatar_t *mod_custom_avatar;
+/* Loading the classic stand-in for the Ranger: it has no skin and is never drawn.
+ * (Custom avatars load their skin after the mesh.) */
+static qboolean mod_loading_classic_donor;
 
 static qboolean MD5_ParseCheck (const char *s, const void **buffer)
 {
@@ -7877,7 +7909,7 @@ static qboolean Mod_LoadMD5MeshModelData (qmodel_t *mod, const void *buffer,
 			surf->numskins = (int)Mod_LoadMDXSkinsByIndex (mod, surf, NULL, m, nummeshes, MAX_SKINS, shader_name, MD5_Skin_Name);
 
 		if (surf->numskins == 0)
-			Con_Warning ("MD5: %s, no skins found for surf '%s' (%d)\n", fname, shader_name, m);
+			(mod_loading_classic_donor || mod_custom_avatar ? Con_DWarning : Con_Warning) ("MD5: %s, no skins found for surf '%s' (%d)\n", fname, shader_name, m);
 
 		MD5EXPECT ("numtris");
 		size_t mesh_numtris = MD5UINT ();
@@ -8348,10 +8380,10 @@ qmodel_t *Mod_GetAvatarBuiltinModel (int id)
 	r_avatar_rig_t rig;
 	qmodel_t *mod;
 	byte *mesh = NULL, *anim = NULL;
-	qfilesize_t mesh_size, anim_size;
-	unsigned int mesh_path_id, anim_path_id;
+	qfilesize_t mesh_size = 0, anim_size = 0;
+	unsigned int mesh_path_id = 0, anim_path_id = 0;
 	char cache_name[MAX_QPATH], anim_path[MAX_QPATH], saved_name[MAX_QPATH];
-	qboolean loaded;
+	qboolean loaded, classic_donor = false;
 
 	if (isDedicated || !profile || !profile->model_path ||
 		profile->id != id || R_AvatarProfileForModelPath (profile->model_path) != profile)
@@ -8377,27 +8409,47 @@ qmodel_t *Mod_GetAvatarBuiltinModel (int id)
 
 	COM_StripExtension (profile->model_path, anim_path, sizeof (anim_path));
 	COM_AddExtension (anim_path, ".md5anim", sizeof (anim_path));
-	mesh = Mod_LoadAvatarPackAsset (profile->model_path, &mesh_path_id, &mesh_size);
-	if (!mesh)
-		return NULL;
-	anim = Mod_LoadAvatarPackAsset (anim_path, &anim_path_id, &anim_size);
-	if (!anim || anim_path_id != mesh_path_id)
+	mesh = id == PLAYER_AVATAR_RANGER && r_vrik_classic_donor.value ? NULL :
+		Mod_LoadAvatarPackAsset (profile->model_path, &mesh_path_id, &mesh_size);
+	if (mesh)
 	{
-		free (mesh);
-		free (anim);
-		return NULL;
+		anim = Mod_LoadAvatarPackAsset (anim_path, &anim_path_id, &anim_size);
+		if (!anim || anim_path_id != mesh_path_id)
+		{
+			free (mesh);
+			free (anim);
+			return NULL;
+		}
 	}
+	else if (id == PLAYER_AVATAR_RANGER)
+	{
+		/* No rerelease Ranger: VR bodies use a donor built from the classic
+		 * player model instead. */
+		size_t donor_mesh_size, donor_anim_size;
+		if (!R_PlayerRigBuildClassicDonor (&mesh, &donor_mesh_size, &anim, &donor_anim_size))
+			return NULL;
+		classic_donor = true;
+		mesh_path_id = anim_path_id = 0;
+		mesh_size = (qfilesize_t)donor_mesh_size;
+		anim_size = (qfilesize_t)donor_anim_size;
+	}
+	else
+		return NULL;
 
 	q_strlcpy (saved_name, mod->name, sizeof (saved_name));
 	q_strlcpy (mod->name, profile->model_path, sizeof (mod->name));
 	mod->path_id = mesh_path_id;
+	mod_loading_classic_donor = classic_donor;
 	loaded = Mod_LoadMD5MeshModel (mod, mesh, profile->model_path,
 		mesh_size, anim, anim_size);
+	mod_loading_classic_donor = false;
 	q_strlcpy (mod->name, saved_name, sizeof (mod->name));
 	free (mesh);
 	free (anim);
+	if (loaded && classic_donor && mod->md5_skeleton)
+		mod->md5_skeleton->classic_donor = true;
 	if (loaded && Mod_GetMD5Skeleton (mod, &skeleton) &&
-		(id != PLAYER_AVATAR_RANGER || skeleton.from_rerelease) &&
+		(id != PLAYER_AVATAR_RANGER || skeleton.from_rerelease || skeleton.classic_donor) &&
 		R_AvatarResolveRig (profile, &skeleton, &rig))
 	{
 		mod->avatar_builtin = true;
