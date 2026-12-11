@@ -52,6 +52,7 @@ qboolean host_initialized; // true if into command execution
 
 double host_frametime;
 double host_rawframetime; // unscaled and unbounded
+double host_clamped_frametime; // real time the long-frame clamp removed from this host frame
 double realtime;		  // without any filtering or bounding
 double oldrealtime;		  // last frame run
 
@@ -963,6 +964,7 @@ qboolean Host_FilterTime (float time)
 	}
 
 	host_frametime = host_rawframetime = delta_since_last_frame;
+	host_clamped_frametime = 0;
 	oldrealtime = realtime;
 
 	if (cls.demoplayback && cls.demospeed != 1.f && cls.demospeed > 0.f)
@@ -974,7 +976,14 @@ qboolean Host_FilterTime (float time)
 	else if (host_framerate.value > 0)
 		host_frametime = host_framerate.value;
 	else if (host_maxfps.value)								  // don't allow really long or short frames
+	{
 		host_frametime = CLAMP (0.0001, host_frametime, 0.1); // johnfitz -- use CLAMP
+		/* A dedicated server runs one world frame per host frame with this
+		 * time. Clients kept producing input through the whole long frame;
+		 * private command credit needs the clamped-away part (sv_phys.c). */
+		if (isDedicated && host_rawframetime > host_frametime)
+			host_clamped_frametime = host_rawframetime - host_frametime;
+	}
 
 	return true;
 }

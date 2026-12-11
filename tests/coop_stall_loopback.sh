@@ -65,7 +65,7 @@ wait_for "$srv" "entered the game" 120 || fail "a: the client did not join the h
 sleep 2
 say "hub_portal karst_new"
 wait_for "$srv" "^terrain: seed" 90 || fail "a: no cave"
-wait_for "$srv" "entered the game" 60 2 || fail "a: the client did not follow the portal into the cave"
+wait_for "$T/clientA.log" "^probe: map drgbox signon 4" 60 || fail "a: the client did not follow the portal into the cave"
 sleep 4
 tell "+forward"
 sleep 2
@@ -82,7 +82,7 @@ say "sv_debug_stall_every $every"; say "sv_debug_stall_ms $stall"
 sleep 10
 say "sv_debug_stall_ms 0"; mark after
 sleep 5; mark end
-read -r rc rm dc dm ovfs maxw nowc nowm ph < <(window stall after | sums | awk '{r+=$2; d+=$4; o+=$5; if ($6>m) m=$6; if ($9>p) p=$9} END {print 0, r, 0, d, o, m, 0, 0, p}')
+read -r rc rm dc dm ovfs maxw nowc nowm ph < <(window stall after | sums | awk '{r+=$2; d+=$4; o+=$5; if ($6>m) m=$6; if ($9>p) p=$9} END {print 0, r+0, 0, d+0, o+0, m+0, 0, 0, p+0}')
 echo "   stall phase: frames up to ${maxw} ms apart, received ${rm} ms of commands, completed ${dm} ms, overflow lines $(sed -n '/stalltest: stall/,/stalltest: after/p' "$srv" | grep -a -c 'queue overflow'), highest input phase ${ph}"
 awk -v m="$maxw" -v s="$stall" 'BEGIN{exit !(m >= s)}' || fail "c: the injected ${stall} ms stall did not show in the frame spacing (max ${maxw} ms)"
 n_ovf="$(sed -n '/stalltest: stall/,/stalltest: after/p' "$srv" | grep -a -c 'queue overflow')"

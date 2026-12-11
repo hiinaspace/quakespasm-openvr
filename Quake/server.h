@@ -191,8 +191,15 @@ typedef struct
 } server_t;
 
 #define NUM_PING_TIMES		  16
-#define SV_PRIVATE_CMD_QUEUE_SIZE 32
-#define SV_PRIVATE_CMD_QUEUE_MAX_MSEC 250 // bound pending command history to a quarter second
+/* The queue holds what a client sends while one server frame runs, so a slow
+ * frame is caught up instead of being treated as a discontinuity. Bounds:
+ * as many commands as the client's prediction journal (cl.movecmds, 64), and
+ * the 1 s after which an arrival gap is a discontinuity anyway. Idle
+ * command-time credit stays a quarter second; queued input may raise the cap
+ * to its own length, so time that really passed can complete it (sv_phys.c). */
+#define SV_PRIVATE_CMD_QUEUE_SIZE 64
+#define SV_PRIVATE_CMD_QUEUE_MAX_MSEC 1000
+#define SV_PRIVATE_CMD_CREDIT_IDLE_MSEC 250.0
 
 typedef enum {
 	PRIVATE_INPUT_RUNNING = 0,
