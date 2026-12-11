@@ -305,6 +305,7 @@ srcs = [
     'Quake/r_terrain_tex.c',
     'Quake/sv_terrain.c',
     'Quake/sv_flight.c',
+    'Quake/sv_director.c',
     'Quake/sv_hub.c',
     'Quake/sv_terrain_lava.c',
     'Quake/sv_terrain_worm.c',

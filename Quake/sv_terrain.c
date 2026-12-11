@@ -76,6 +76,8 @@ static cvar_t terrain_monsterstep = {"terrain_monsterstep", "1", CVAR_NONE};		  
 static cvar_t terrain_jetpack_speed = {"terrain_jetpack_speed", "260", CVAR_NONE};	  // fastest climb
 static cvar_t terrain_monsterclimb = {"terrain_monsterclimb", "3", CVAR_NONE};		  // levels (32 units each) a walking monster may jump up onto a ledge
 static cvar_t terrain_pathfind = {"terrain_pathfind", "1", CVAR_NONE};				  // walking monsters follow a route through the cave
+static cvar_t terrain_roster_grunts = {"terrain_roster_grunts", "0", CVAR_NONE}; // 1: the generated caves place the shotgun grunt (monster_army) again
+static cvar_t terrain_start_clear = {"terrain_start_clear", "1400", CVAR_NONE};	// path units around a Karst start that hold no roster monster; 0 is off
 static cvar_t terrain_ice = {"terrain_ice", "1", CVAR_NONE}; // grow ice pillars and icicles in new caves; 0 is the plain worm cave
 
 #define FLARE_MODEL "progs/s_light.spr"
@@ -211,6 +213,7 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 // fills the middle of the map.
 void SV_Terrain_NewMap (void)
 {
+	SV_Director_NewMap ();
 	SV_Terrain_Clear ();
 	SV_Workshop_Clear ();
 	sv_karst_version = 0;
@@ -518,6 +521,7 @@ typedef struct
 {
 	vec3_t anchor; // where it was when it last moved 32 units
 	double since, stock_until, last_chase;
+	double stuck_since, stuck_last; // the director's reclaim: when the stuck test first fired, and last
 	float retreat_yaw;
 	qboolean retreat;
 } walk_progress_t;
@@ -879,6 +883,9 @@ int SV_Terrain_MoveToGoal (edict_t *ent, edict_t *goal, float dist)
 	}
 	if (qcvm->time > wp->since + 3.0)
 	{
+		if (!wp->stuck_since || qcvm->time > wp->stuck_last + 6.0)
+			wp->stuck_since = qcvm->time - 3.0;
+		wp->stuck_last = qcvm->time;
 		wp->stock_until = qcvm->time + 1.0;
 		wp->since = qcvm->time + 1.0;
 		wp->retreat = sv_karst_version >= TERRAIN_KARST_FULL_VERSION && WalkBackOut (ent, dist);
@@ -1914,7 +1921,43 @@ static qboolean KarstFullGround (const int center[3], int dx, int dy, qboolean a
 	return KarstFloor (point, actor, out);
 }
 
-static qboolean KarstFullEncounterSpot (const int center[3], vec3_t occupied[], int count, unsigned salt, vec3_t out)
+/*
+The start clearing. A roster monster is kept away from the players' start by (0) straight distance (past the
+crawlers' sense radius, which wakes them through rock), sight of the start room, and walking distance; the
+walking rule needs the grid and is dropped for recipe 5. Placement tries the whole rule, then without the
+walking part, then without any (the marked targets must always get a place). level is how much of it a spot
+meets: 0 all, 1 all but the walking distance, 2 neither.
+*/
+static qboolean			karst_start_known;
+static vec3_t			karst_start_pos;
+static const uint16_t  *karst_from_start;	// path cost from the start cell while the vault and glacier roster is placed
+static const terrain_nav_t *karst_start_nav;
+
+static int KarstStartLevel (const vec3_t spot, qboolean actor_floor)
+{
+	if (!karst_start_known || terrain_start_clear.value <= 0)
+		return 0;
+	vec3_t d;
+	VectorSubtract (spot, karst_start_pos, d);
+	const float straight = q_max (960.0f, 60.0f + 1.0f * 900.0f);
+	if (VectorLength (d) < straight)
+		return 2;
+	const vec3_t eye = {karst_start_pos[0], karst_start_pos[1], karst_start_pos[2] + 40.0f}, pt = {spot[0], spot[1], spot[2] + 24.0f};
+	terrain_hit_t hit;
+	if (!Terrain_TraceBox (terrain_active, eye, vec3_origin, vec3_origin, pt, &hit))
+		return 2; // a straight line through open air: seen from the start room
+	if (karst_from_start && karst_start_nav)
+	{
+		const vec3_t feet = {spot[0], spot[1], spot[2] - 16.0f};
+		const int	 cell = Terrain_NavFindStand (karst_start_nav, 0, feet, 1, 2);
+		if (cell >= 0 && karst_from_start[cell] != TERRAIN_NAV_FAR && (float)karst_from_start[cell] * 16.0f < terrain_start_clear.value)
+			return 1;
+	}
+	(void)actor_floor;
+	return 0;
+}
+
+static qboolean KarstFullEncounterSpot (const int center[3], vec3_t occupied[], int count, unsigned salt, int level, vec3_t out)
 {
 	int best = -1;
 	for (int y = -288; y <= 288; y += 48)
@@ -1923,7 +1966,7 @@ static qboolean KarstFullEncounterSpot (const int center[3], vec3_t occupied[], 
 			if (x * x + y * y > 300 * 300)
 				continue;
 			vec3_t spot;
-			if (!KarstFullGround (center, x, y, true, spot))
+			if (!KarstFullGround (center, x, y, true, spot) || KarstStartLevel (spot, true) > level)
 				continue;
 			int spacing = 320 * 320;
 			for (int i = 0; i < count; ++i)
@@ -1950,6 +1993,7 @@ typedef struct
 	vec3_t origin;
 	qboolean ground_route;
 	unsigned tie;
+	int level; // how much of the start clearing it meets (KarstStartLevel)
 } karst_vault_spot_t;
 
 #define KARST_VAULT_SPOTS 1024
@@ -1980,6 +2024,7 @@ static int KarstVaultSpawnSites (const int center[3], const vec3_t start, const 
 				karst_vault_spot_t *site = &sites[count++];
 				VectorCopy (spot, site->origin);
 				site->ground_route = cell >= 0 && dist[cell] != TERRAIN_NAV_FAR;
+				site->level = KarstStartLevel (spot, true);
 				site->tie = (unsigned)(x + 400) * 2654435761u ^ (unsigned)(y + 400) * 40503u ^ (unsigned)k * 65599u;
 				if (count == KARST_VAULT_SPOTS)
 					return count;
@@ -1989,13 +2034,13 @@ static int KarstVaultSpawnSites (const int center[3], const vec3_t start, const 
 }
 
 static qboolean KarstVaultEncounterSpot (const karst_vault_spot_t *sites, int site_count, vec3_t occupied[], int occupied_count,
-	unsigned salt, qboolean crawler, vec3_t out)
+	unsigned salt, qboolean crawler, int level, vec3_t out)
 {
 	int best = -1;
 	for (int i = 0; i < site_count; ++i)
 	{
 		const karst_vault_spot_t *site = &sites[i];
-		if (!crawler && !site->ground_route)
+		if ((!crawler && !site->ground_route) || site->level > level)
 			continue;
 		int spacing = 320 * 320;
 		for (int j = 0; j < occupied_count; ++j)
@@ -2065,6 +2110,16 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		if (!KarstAppendEntity (lump, size, supplies[i].name, spot, turn, 0, NULL))
 			return false;
 	}
+	{
+		int entry[3];
+		Terrain_KarstSlicesPoint (terrain_active, layout.point[KARST_START], entry);
+		karst_start_pos[0] = (float)(terrain_active->origin[0] + entry[0]);
+		karst_start_pos[1] = (float)(terrain_active->origin[1] + entry[1]);
+		karst_start_pos[2] = (float)(terrain_active->origin[2] + entry[2]);
+		karst_start_known = true;
+		karst_from_start = NULL;
+		karst_start_nav = NULL;
+	}
 	static const char *regular[] = {"monster_knight", "monster_army", "monster_dog", "monster_ogre", "monster_army", "monster_knight"};
 	static const int galleries[] = {KARST_LOWER, KARST_UPPER, KARST_JUNCTION};
 	karst_vault_spot_t sites[3][KARST_VAULT_SPOTS];
@@ -2091,8 +2146,20 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 			return false;
 		}
 		Terrain_NavFlood (&nav, route_cls, &hub_cell, 1, dist);
+		// the walking distance from the start, for the start clearing
+		uint16_t *from_start = (uint16_t *)malloc ((size_t)nav.count * sizeof (*from_start));
+		const int start_cell = from_start ? Terrain_NavFindStand (&nav, route_cls, start, 1, 2) : -1;
+		if (start_cell >= 0)
+		{
+			Terrain_NavFlood (&nav, route_cls, &start_cell, 1, from_start);
+			karst_from_start = from_start;
+			karst_start_nav = &nav;
+		}
 		for (int room = 0; room < 3; ++room)
 			site_counts[room] = KarstVaultSpawnSites (layout.point[galleries[room]], start, &nav, route_cls, dist, sites[room]);
+		karst_from_start = NULL;
+		karst_start_nav = NULL;
+		free (from_start);
 		free (dist);
 		Terrain_NavFree (&nav);
 	}
@@ -2109,6 +2176,8 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		const qboolean crawler = !target && (ordinary + 1) * fiends / 39 != ordinary * fiends / 39;
 		if (crawler)
 			kind = "monster_demon1";
+		else if (!target && !terrain_roster_grunts.value && !strcmp (kind, "monster_army"))
+			kind = (salt >> 20) & 1 ? "monster_dog" : "monster_knight"; // terrain_roster_grunts 1 keeps the shotgun grunt
 		if (!target)
 			++ordinary;
 		vec3_t spot = {0};
@@ -2117,14 +2186,17 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		{
 			// Keep the marked targets in their own galleries. An ordinary
 			// enemy can join another encounter if its gallery has no room.
-			for (int attempt = 0; attempt < (target ? 1 : 3) && !found; ++attempt)
-			{
-				const int gallery = (room + attempt) % 3;
-				found = KarstVaultEncounterSpot (sites[gallery], site_counts[gallery], occupied, emitted, salt, crawler, spot);
-			}
+			// (first the whole start clearing in every gallery it may use, then less of it)
+			for (int level = 0; level < 3 && !found; ++level)
+				for (int attempt = 0; attempt < (target ? 1 : 3) && !found; ++attempt)
+				{
+					const int gallery = (room + attempt) % 3;
+					found = KarstVaultEncounterSpot (sites[gallery], site_counts[gallery], occupied, emitted, salt, crawler, level, spot);
+				}
 		}
 		else
-			found = KarstFullEncounterSpot (center, occupied, emitted, salt, spot);
+			for (int level = 0; level < 3 && !found; ++level)
+				found = KarstFullEncounterSpot (center, occupied, emitted, salt, level, spot);
 		if (!found)
 			return false;
 		if (!KarstAppendEntity (lump, size, kind, spot, ((int)(salt % 4) * 90 + turn) % 360, 1, target))
@@ -2136,10 +2208,38 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 	return true;
 }
 
+// The plain cave's monsters come from the map's own entity text: the shotgun grunts become knights there.
+static const char *PlainCaveNoGrunts (const char *original)
+{
+	static char *text;
+	if (terrain_roster_grunts.value || !original || strncmp (sv.name, "drg", 3) || !strncmp (sv.name, "drgarena", 8) || !strstr (original, "\"monster_army\""))
+		return original;
+	const size_t size = strlen (original) * 2 + 64;
+	free (text);
+	text = (char *)malloc (size);
+	if (!text)
+		return original;
+	size_t used = 0;
+	int	   n = 0;
+	for (const char *c = original; *c && used + 24 < size;)
+	{
+		if (!strncmp (c, "\"monster_army\"", 14))
+		{
+			const char *with = (n++ & 1) ? "\"monster_dog\"" : "\"monster_knight\"";
+			used += q_strlcpy (text + used, with, size - used);
+			c += 14;
+		}
+		else
+			text[used++] = *c++;
+	}
+	text[used] = 0;
+	return text;
+}
+
 const char *SV_Terrain_MapEntities (const char *original)
 {
 	if (!sv_karst_version)
-		return original;
+		return PlainCaveNoGrunts (original);
 
 	static char lump[16384];
 	q_strlcpy (lump, "{\"classname\" \"worldspawn\" \"message\" \"Under the Workshop: Karst Survey\"}\n", sizeof (lump));
@@ -2170,7 +2270,8 @@ const char *SV_Terrain_MapEntities (const char *original)
 	for (size_t i = 0; i < count; ++i)
 	{
 		const karst_spawn_t *entry = &roster[i];
-		const qboolean actor = !strncmp (entry->classname, "monster_", 8);
+		const char *classname = !terrain_roster_grunts.value && !strcmp (entry->classname, "monster_army") ? (i & 1 ? "monster_dog" : "monster_knight") : entry->classname;
+		const qboolean actor = !strncmp (classname, "monster_", 8);
 		int point[3];
 		vec3_t spot;
 		int angle = entry->angle;
@@ -2192,7 +2293,7 @@ const char *SV_Terrain_MapEntities (const char *original)
 		char text[256];
 		q_snprintf (
 			text, sizeof (text), "{\"classname\" \"%s\" \"origin\" \"%.2f %.2f %.2f\" \"angle\" \"%d\" \"spawnflags\" \"%d\" \"targetname\" \"%s\"}\n",
-			entry->classname, spot[0], spot[1], spot[2], angle, entry->flags, entry->target ? entry->target : "");
+			classname, spot[0], spot[1], spot[2], angle, entry->flags, entry->target ? entry->target : "");
 		if (q_strlcat (lump, text, sizeof (lump)) >= sizeof (lump))
 		{
 			Host_Error ("Karst entity list overflow");
@@ -2358,6 +2459,7 @@ void SV_Terrain_PlaceEntities (void)
 		if (SV_Ruins_Place (NULL))
 			WalkReset (); // the walking grid closes the buildings' cells when it is next built
 		WalkNavUpdate ();
+		SV_Director_MapLoad ();
 		return;
 	}
 	uint32_t		 rng = t->seed * 747796405u + 2891336453u;
@@ -3078,6 +3180,75 @@ static void SV_Terrain_ClearMonsters_f (void)
 	PR_SwitchQCVM (NULL);
 }
 
+/*
+Support for the spawn director (sv_director.c). All read-only views of state kept here, plus the two
+places the director has to touch the crawlers and the stuck test.
+*/
+terrain_nav_t *SV_Terrain_DirectorNav (unsigned *version)
+{
+	if (!WalkNavUpdate ())
+		return NULL;
+	if (version)
+		*version = walk_nav_version;
+	return &walk_nav;
+}
+
+// The Karst mission: the glacier etc. version (0: not a mission), the mask of defeated targets, the two
+// targets' and the beacon's edict numbers; returns the version.
+int SV_Terrain_KarstState (unsigned *dead, int targets[2], int *beacon)
+{
+	if (dead)
+		*dead = karst_dead;
+	if (targets)
+	{
+		targets[0] = karst_targets[0];
+		targets[1] = karst_targets[1];
+	}
+	if (beacon)
+		*beacon = karst_beacon;
+	return sv_karst_version >= TERRAIN_KARST_FULL_VERSION && karst_beacon ? sv_karst_version : 0;
+}
+
+// Seconds the engine's stuck test (SV_Terrain_MoveToGoal) has been finding this walker stuck; 0 when it is not.
+double SV_Terrain_StuckFor (const edict_t *ent)
+{
+	const int num = NUM_FOR_EDICT ((edict_t *)ent);
+	if (!walk_progress || num >= walk_progress_cap)
+		return 0.0;
+	const walk_progress_t *wp = &walk_progress[num];
+	if (!wp->stuck_since || qcvm->time > wp->stuck_last + 6.0)
+		return 0.0;
+	return qcvm->time - wp->stuck_since;
+}
+
+void SV_Terrain_StuckClear (const edict_t *ent)
+{
+	const int num = NUM_FOR_EDICT ((edict_t *)ent);
+	if (walk_progress && num < walk_progress_cap)
+		walk_progress[num].stuck_since = walk_progress[num].stuck_last = 0.0;
+}
+
+// A surface crawler's seconds without headway toward its enemy (0 when it is not one).
+double SV_Terrain_CrawlerStall (edict_t *ent)
+{
+	terrain_crawler_t *c = sv_terrain_num_crawlers ? CrawlerFind (ent) : NULL;
+	return c && c->attached && c->sized ? q_max (0.0, qcvm->time - c->stall_since) : 0.0;
+}
+
+// Makes a monster_demon1 the director just spawned a surface crawler, with the Karst fiends' settings.
+void SV_Terrain_KarstFiend (edict_t *ent)
+{
+	if (sv_karst_version >= TERRAIN_KARST_FULL_VERSION && !CrawlerFind (ent))
+		CrawlerRegister (ent, 1.0f, CLAMP (1.0f, karst_fiend_health.value, 300.0f), CLAMP (0.1f, karst_fiend_speed.value, 2.0f));
+}
+
+void SV_Terrain_CrawlerForget (edict_t *ent)
+{
+	terrain_crawler_t *c = sv_terrain_num_crawlers ? CrawlerFind (ent) : NULL;
+	if (c)
+		*c = sv_terrain_crawlers[--sv_terrain_num_crawlers];
+}
+
 void SV_Terrain_Init (void)
 {
 	Cvar_RegisterVariable (&terrain_seed);
@@ -3099,6 +3270,8 @@ void SV_Terrain_Init (void)
 	Cvar_RegisterVariable (&terrain_jetpack_thrust);
 	Cvar_RegisterVariable (&terrain_jetpack_speed);
 	Cvar_RegisterVariable (&terrain_ice);
+	Cvar_RegisterVariable (&terrain_roster_grunts);
+	Cvar_RegisterVariable (&terrain_start_clear);
 	Cvar_RegisterVariable (&terrain_flare_burn);
 	Cvar_RegisterVariable (&terrain_blast);
 	Cvar_RegisterVariable (&terrain_slope);
@@ -3131,6 +3304,7 @@ void SV_Terrain_Init (void)
 	SV_Festive_Init ();
 	SV_Ruins_Init ();
 	SV_Flight_Init ();
+	SV_Director_Init ();
 	Cmd_AddCommand ("terrain_spawnenemy", SV_Terrain_SpawnEnemy_f);
 	Cmd_AddCommand ("terrain_clearmonsters", SV_Terrain_ClearMonsters_f);
 }

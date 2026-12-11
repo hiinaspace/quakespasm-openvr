@@ -4539,6 +4539,7 @@ void SV_WriteDamageToMessage (edict_t *ent, sizebuf_t *msg)
 	if (ent->v.dmg_take || ent->v.dmg_save)
 	{
 		SV_Flight_Damage (ent); // before the values are cleared below
+		SV_Director_Damage (ent);
 		other = PROG_TO_EDICT (ent->v.dmg_inflictor);
 		MSG_WriteByte (msg, svc_damage);
 		// damages are only 1 byte, clamp their vavlue

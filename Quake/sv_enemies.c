@@ -714,6 +714,21 @@ void SV_Enemies_Frame (void)
 			continue;
 		}
 		const int frame = (int)ent->v.frame;
+		if (e->kind != KIND_SAUCER && ent->v.health <= 0)
+		{
+			// a dead yeti or robot keeps its slot a while (its corpse still wears the look), then lets go:
+			// the spawn director makes many over a mission and the table is small
+			if (!e->dead)
+			{
+				e->dead = 1;
+				e->dead_at = qcvm->time;
+			}
+			else if (qcvm->time > e->dead_at + 20.0)
+			{
+				*e = enemies[--num_enemies];
+				continue;
+			}
+		}
 		if (e->kind == KIND_SAUCER)
 		{
 			if (ent->v.health <= 0 && !e->dead)

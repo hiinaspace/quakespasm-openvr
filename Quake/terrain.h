@@ -432,4 +432,20 @@ void	   SV_Flight_PreThink (struct edict_s *ent); // before PlayerPreThink: read
 qboolean   SV_Flight_TargetLabel (int index, vec3_t origin, const char **label); // the vote's shootable targets, for the renderer
 void	   SV_Flight_Damage (struct edict_s *ent);	 // the player's dmg_take/dmg_save/dmg_inflictor, just before the engine clears them
 
+/* The spawn director (sv_director.c, docs/director.md): paced waves in Karst missions. Every hook returns
+ * at once when no mission runs or terrain_director is 0. */
+void SV_Director_Init (void);
+void SV_Director_NewMap (void);	 // a map is about to load: ends the mission's telemetry
+void SV_Director_MapLoad (void); // a Karst mission's entities exist: arms the director
+void SV_Director_Frame (void);	 // once a server frame, after the entities have run
+void SV_Director_Damage (struct edict_s *ent); // the player's dmg_take/dmg_save/dmg_inflictor, just before the engine clears them
+/* sv_terrain.c: what the director reads and the few things it touches */
+terrain_nav_t *SV_Terrain_DirectorNav (unsigned *version);
+int	   SV_Terrain_KarstState (unsigned *dead, int targets[2], int *beacon);
+double SV_Terrain_StuckFor (const struct edict_s *ent);
+void   SV_Terrain_StuckClear (const struct edict_s *ent);
+double SV_Terrain_CrawlerStall (struct edict_s *ent);
+void   SV_Terrain_KarstFiend (struct edict_s *ent);
+void   SV_Terrain_CrawlerForget (struct edict_s *ent);
+
 #endif

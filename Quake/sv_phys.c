@@ -12951,6 +12951,7 @@ void SV_Physics (void)
 		SV_Ruins_Frame ();	  // a loaded game's buildings
 		SV_Festive_Frame ();  // elves' costumes, the seal's barks
 		SV_Flight_Frame ();	  // the tasting flight, when one runs
+		SV_Director_Frame (); // the Karst mission's spawn director
 	}
 
 	if (!(sv_freezenonclients.value && qcvm == &sv.qcvm))
