@@ -199,23 +199,27 @@ static void test_queue_overflow (void)
 	terminal_owner = false;
 	realtime = 20;
 	client.lastmovetime = realtime;
-	/* 15 ms commands: sixteen fit in the 250 ms window. */
-	for (sequence = 101; sequence <= 116; ++sequence)
+	/* 15 ms commands fill the queue to its command or time bound. */
+	const unsigned int fit = q_min (SV_PRIVATE_CMD_QUEUE_SIZE, SV_PRIVATE_CMD_QUEUE_MAX_MSEC / 15);
+	const unsigned int overflow = 101 + fit;
+	for (sequence = 101; sequence < overflow; ++sequence)
 		assert (send_move (sequence, 0, 0));
-	assert (client.private_cmd_queue_count == 16 &&
+	assert (client.private_cmd_queue_count == fit &&
 		client.private_input_phase == PRIVATE_INPUT_RUNNING);
 	allow_sys_printf = true;
 	sys_prints = 0;
-	assert (send_move (117, 1, 7));
+	assert (send_move (overflow, 1, 7));
 	allow_sys_printf = false;
 	assert (sys_prints == 1 && client.private_input_phase == PRIVATE_INPUT_AWAIT_MARKER &&
 		client.private_move_discontinuity_epoch == 1 &&
 		client.private_move_discontinuity_reason == MOVEACK_DISCONTINUITY_GAP &&
 		!client.private_cmd_queue_count && !client.private_cmd_queue_msec &&
-		client.lastmovemessage == 117 && client.private_completed_move == 100);
-	assert (SV_HandlePrivateResumeMarker ("qsvr_resume 1 118") &&
+		client.lastmovemessage == (int)overflow && client.private_completed_move == 100);
+	char marker[32];
+	q_snprintf (marker, sizeof (marker), "qsvr_resume 1 %u", overflow + 1);
+	assert (SV_HandlePrivateResumeMarker (marker) &&
 		client.private_input_phase == PRIVATE_INPUT_AWAIT_COMPLETION);
-	assert (send_move (118, 0, 0) && client.private_cmd_queue_count == 1);
+	assert (send_move (overflow + 1, 0, 0) && client.private_cmd_queue_count == 1);
 	puts ("Private selected queue overflow: fence instead of disconnect passed");
 }
 

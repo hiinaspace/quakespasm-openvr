@@ -10188,6 +10188,19 @@ typedef struct
 /* Only input that this world pass can execute may enter unaware QC. This
  * bounded observation reserves no state: receipt/retirement keep ownership.
  * A second impulse or button transition needs a later QC lifecycle. */
+/* Command-time credit one world frame adds: its duration plus any real time
+ * the host's long-frame clamp removed, so input sent during a slow frame can
+ * complete rather than stay queued as permanent extra delay. */
+static double SV_PrivateCreditFrameMsec (double world_frametime)
+{
+	return (world_frametime + host_clamped_frametime) * 1000.0;
+}
+
+static double SV_PrivateCreditCapMsec (const client_t *client)
+{
+	return fmax (SV_PRIVATE_CMD_CREDIT_IDLE_MSEC, client->private_cmd_queue_msec);
+}
+
 static unsigned SV_PrivateWalkTrialExecutablePrefix (client_t *client,
 	double world_frametime)
 {
@@ -10201,8 +10214,8 @@ static unsigned SV_PrivateWalkTrialExecutablePrefix (client_t *client,
 		client->private_cmd_queue_count > SV_PRIVATE_CMD_QUEUE_SIZE ||
 		client->private_cmd_queue_msec > SV_PRIVATE_CMD_QUEUE_MAX_MSEC)
 		return 0; // the existing owner reports malformed queue/clock state
-	credit = fmin (250.0, client->private_pmove_credit_msec +
-		(sv.paused ? 0 : world_frametime * 1000.0));
+	credit = fmin (SV_PrivateCreditCapMsec (client), client->private_pmove_credit_msec +
+		(sv.paused ? 0 : SV_PrivateCreditFrameMsec (world_frametime)));
 	while (count < client->private_cmd_queue_count && count < 8)
 	{
 		const usercmd_t *cmd = &client->private_cmd_queue[
@@ -10429,10 +10442,10 @@ static qboolean SV_Physics_ClientPrivateWalkTrial (edict_t *ent, client_t *clien
 		goto cleanup;
 	}
 	if (accrue_credit && !sv.paused)
-		client->private_pmove_credit_msec = fmin (250.0,
-			client->private_pmove_credit_msec + host_frametime * 1000.0);
-	if (client->private_pmove_credit_msec > 250.0)
-		client->private_pmove_credit_msec = 250.0;
+		client->private_pmove_credit_msec = fmin (SV_PrivateCreditCapMsec (client),
+			client->private_pmove_credit_msec + SV_PrivateCreditFrameMsec (host_frametime));
+	if (client->private_pmove_credit_msec > SV_PrivateCreditCapMsec (client))
+		client->private_pmove_credit_msec = SV_PrivateCreditCapMsec (client);
 
 	if (client->private_cmd_queue_count > SV_PRIVATE_CMD_QUEUE_SIZE ||
 		client->private_cmd_queue_head >= SV_PRIVATE_CMD_QUEUE_SIZE ||

@@ -47,6 +47,26 @@ static usercmd_t cmd;
 cvar_t sv_idealpitchscale = {"sv_idealpitchscale", "0.8", CVAR_NONE};
 cvar_t sv_altnoclip = {"sv_altnoclip", "1", CVAR_ARCHIVE_GAME}; // johnfitz
 cvar_t vr_movement_instant_stop = {"vr_movement_instant_stop", "0", CVAR_ARCHIVE};
+/* Once a second per selected client: commands received and completed, queue
+ * depth, server frame spacing and why a frame left work queued. */
+cvar_t sv_private_queue_debug = {"sv_private_queue_debug", "0", CVAR_NONE};
+
+typedef struct
+{
+	unsigned recv_cmds, recv_msec, done_cmds, done_msec, overflows;
+	unsigned frames, stop_limit, stop_credit, stop_split, frame_done_max;
+	unsigned max_count, max_msec, frame_done;
+	double	 max_wall_ms, sum_wall_ms, sum_frametime_ms, last_frame, window_start;
+} sv_private_queue_debug_t;
+static sv_private_queue_debug_t sv_private_queue_dbg[MAX_SCOREBOARD];
+
+static sv_private_queue_debug_t *SV_PrivateQueueDebug (const client_t *client)
+{
+	int slot = (int)(client - svs.clients);
+	if (!sv_private_queue_debug.value || slot < 0 || slot >= MAX_SCOREBOARD)
+		return NULL;
+	return &sv_private_queue_dbg[slot];
+}
 
 qboolean SV_ClientInstantStopEnabled (const client_t *client)
 {
@@ -1271,6 +1291,14 @@ static qboolean SV_QueuePrivateCommand (client_t *client, const usercmd_t *comma
 			 * stale queue and resynchronise through the pause/gap fence. */
 			Sys_Printf ("%s: private WALK trial command queue overflow; resynchronising\n",
 				client->name);
+			if (SV_PrivateQueueDebug (client))
+			{
+				SV_PrivateQueueDebug (client)->overflows++;
+				Con_Printf ("pqdebug: %s overflow count %u msec %u +%u credit %.1f completed %d last %d\n",
+					client->name, client->private_cmd_queue_count, client->private_cmd_queue_msec,
+					duration, client->private_pmove_credit_msec, client->private_completed_move,
+					client->lastmovemessage);
+			}
 			SV_PrivateClearTransientInput (client);
 			SV_PrivatePublishRecoveryFence (client);
 			return true;
@@ -1288,6 +1316,11 @@ static qboolean SV_QueuePrivateCommand (client_t *client, const usercmd_t *comma
 	queued->vr_contact_received = received_at;
 	client->private_cmd_queue_count++;
 	client->private_cmd_queue_msec += duration;
+	if (SV_PrivateQueueDebug (client))
+	{
+		SV_PrivateQueueDebug (client)->recv_cmds++;
+		SV_PrivateQueueDebug (client)->recv_msec += duration;
+	}
 	return true;
 }
 
@@ -1301,6 +1334,12 @@ static void SV_RetirePrivateCommandsThrough (client_t *client, int completed_seq
 		usercmd_t *command = &client->private_cmd_queue[client->private_cmd_queue_head];
 		if ((int)command->sequence > completed_sequence)
 			break;
+		if (SV_PrivateQueueDebug (client))
+		{
+			SV_PrivateQueueDebug (client)->done_cmds++;
+			SV_PrivateQueueDebug (client)->done_msec += command->msec;
+			SV_PrivateQueueDebug (client)->frame_done++;
+		}
 		if (client->private_cmd_queue_msec >= command->msec)
 			client->private_cmd_queue_msec -= command->msec;
 		else
@@ -1634,6 +1673,58 @@ static qboolean SV_ClearPrivateInput (client_t *client)
 	return true;
 }
 
+static void SV_PrivateQueueDebugFrame (client_t *client)
+{
+	sv_private_queue_debug_t *d = SV_PrivateQueueDebug (client);
+	double now = Sys_DoubleTime (), wall_ms;
+	if (!d)
+		return;
+	wall_ms = d->last_frame > 0 ? (now - d->last_frame) * 1000.0 : 0;
+	d->last_frame = now;
+	if (d->window_start <= 0 || now < d->window_start)
+	{
+		memset (d, 0, sizeof (*d));
+		d->window_start = d->last_frame = now;
+		return;
+	}
+	d->frames++;
+	d->sum_wall_ms += wall_ms;
+	d->sum_frametime_ms += host_frametime * 1000.0;
+	if (wall_ms > d->max_wall_ms)
+		d->max_wall_ms = wall_ms;
+	if (d->frame_done > d->frame_done_max)
+		d->frame_done_max = d->frame_done;
+	if (client->private_cmd_queue_count)
+	{
+		const usercmd_t *head = &client->private_cmd_queue[client->private_cmd_queue_head];
+		if (client->private_pmove_credit_msec < head->msec)
+			d->stop_credit++;
+		else if (d->frame_done >= 8)
+			d->stop_limit++;
+		else
+			d->stop_split++;
+	}
+	d->frame_done = 0;
+	if (client->private_cmd_queue_count > d->max_count)
+		d->max_count = client->private_cmd_queue_count;
+	if (client->private_cmd_queue_msec > d->max_msec)
+		d->max_msec = client->private_cmd_queue_msec;
+	if (now - d->window_start >= 1.0)
+	{
+		Con_Printf ("pqdebug: %s recv %u/%ums done %u/%ums ovf %u frames %u wall avg %.1f max %.1f "
+			"frametime %.0fms drained/frame max %u stops limit %u credit %u split %u "
+			"queue max %u/%ums now %u/%ums credit %.1f phase %d selected %d\n",
+			client->name, d->recv_cmds, d->recv_msec, d->done_cmds, d->done_msec, d->overflows,
+			d->frames, d->frames ? d->sum_wall_ms / d->frames : 0, d->max_wall_ms,
+			d->sum_frametime_ms, d->frame_done_max, d->stop_limit, d->stop_credit, d->stop_split,
+			d->max_count, d->max_msec, client->private_cmd_queue_count,
+			client->private_cmd_queue_msec, client->private_pmove_credit_msec,
+			(int)client->private_input_phase, SV_PrivateWalkTrialSelected (client) ? 1 : 0);
+		memset (d, 0, sizeof (*d));
+		d->window_start = d->last_frame = now;
+	}
+}
+
 /* Called after SV_Physics: retire only through each owner's completed cursor,
  * then release one-frame latches. Public clients keep their existing lifetime. */
 void SV_FinishPrivateUsercmds (void)
@@ -1646,6 +1737,7 @@ void SV_FinishPrivateUsercmds (void)
 			client->protocol_qsvr != QSVR_PROTOCOL_PINNED)
 			continue;
 		SV_RetirePrivateCommandsThrough (client, client->private_completed_move);
+		SV_PrivateQueueDebugFrame (client);
 		if (SV_PrivateWalkTrialSelected (client))
 		{
 			if (client->private_pmove_last_cmd_valid)

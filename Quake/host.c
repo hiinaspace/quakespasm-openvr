@@ -52,6 +52,7 @@ qboolean host_initialized; // true if into command execution
 
 double host_frametime;
 double host_rawframetime; // unscaled and unbounded
+double host_clamped_frametime; // real time the long-frame clamp removed from this host frame
 double realtime;		  // without any filtering or bounding
 double oldrealtime;		  // last frame run
 
@@ -67,6 +68,8 @@ byte  *host_colormap;
 float  host_netinterval = 1.0 / HOST_NETITERVAL_FREQ;
 cvar_t host_framerate = {"host_framerate", "0", CVAR_NONE}; // set for slow motion
 cvar_t host_speeds = {"host_speeds", "0", CVAR_NONE};		// set for running times
+cvar_t sv_debug_stall_ms = {"sv_debug_stall_ms", "0", CVAR_NONE}; // test aid: extra server frame time
+cvar_t sv_debug_stall_every = {"sv_debug_stall_every", "1", CVAR_NONE}; // ...on every Nth server frame
 cvar_t sv_speeds = {"sv_speeds", "0", CVAR_NONE};			// print per-tick server cost, split by section
 cvar_t host_maxfps = {"host_maxfps", "200", CVAR_ARCHIVE};	// johnfitz
 
@@ -413,6 +416,8 @@ void Host_InitLocal (void)
 	Cvar_RegisterVariable (&host_framerate);
 	Cvar_RegisterVariable (&host_speeds);
 	Cvar_RegisterVariable (&sv_speeds);
+	Cvar_RegisterVariable (&sv_debug_stall_ms);
+	Cvar_RegisterVariable (&sv_debug_stall_every);
 	Cvar_RegisterVariable (&host_maxfps); // johnfitz
 	Cvar_SetCallback (&host_maxfps, Max_Fps_f);
 	Cvar_RegisterVariable (&host_phys_max_ticrate); // vso
@@ -959,6 +964,7 @@ qboolean Host_FilterTime (float time)
 	}
 
 	host_frametime = host_rawframetime = delta_since_last_frame;
+	host_clamped_frametime = 0;
 	oldrealtime = realtime;
 
 	if (cls.demoplayback && cls.demospeed != 1.f && cls.demospeed > 0.f)
@@ -970,7 +976,14 @@ qboolean Host_FilterTime (float time)
 	else if (host_framerate.value > 0)
 		host_frametime = host_framerate.value;
 	else if (host_maxfps.value)								  // don't allow really long or short frames
+	{
 		host_frametime = CLAMP (0.0001, host_frametime, 0.1); // johnfitz -- use CLAMP
+		/* A dedicated server runs one world frame per host frame with this
+		 * time. Clients kept producing input through the whole long frame;
+		 * private command credit needs the clamped-away part (sv_phys.c). */
+		if (isDedicated && host_rawframetime > host_frametime)
+			host_clamped_frametime = host_rawframetime - host_frametime;
+	}
 
 	return true;
 }
@@ -1011,7 +1024,15 @@ void Host_ServerFrame (void)
 	static double clients_ms, physics_ms, stats_ms, send_ms, interval_start;
 	static int	  ticks;
 
+	extern cvar_t sv_private_queue_debug;
+	const qboolean slow_debug = sv_private_queue_debug.value != 0;
+	double s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+	extern double sv_speeds_think_ms, sv_speeds_pusher_ms, sv_speeds_build_ms;
+	const double think0 = sv_speeds_think_ms, build0 = sv_speeds_build_ms;
+
 	SV_CoopFriendlyFireReset ();
+	if (slow_debug)
+		s0 = Sys_DoubleTime ();
 	if (sv_speeds.value)
 		t0 = Sys_DoubleTime ();
 
@@ -1026,6 +1047,8 @@ void Host_ServerFrame (void)
 
 	// read client messages
 	SV_RunClients ();
+	if (slow_debug)
+		s1 = Sys_DoubleTime ();
 
 	if (sv_speeds.value)
 		t1 = Sys_DoubleTime ();
@@ -1035,11 +1058,25 @@ void Host_ServerFrame (void)
 	if (!sv.paused && (svs.maxclients > 1 || key_dest == key_game))
 	{
 		SV_Physics ();
+		if (slow_debug)
+			s2 = Sys_DoubleTime ();
 		SV_FinishPrivateUsercmds ();
 		Host_AutosaveFrame ();
 	}
+	if (slow_debug && !s2)
+		s2 = Sys_DoubleTime ();
+	if (slow_debug)
+		s3 = Sys_DoubleTime ();
 
 	SV_Hub_Frame (); // also while a finished Karst Survey has the world frozen
+
+	if (sv_debug_stall_ms.value > 0)
+	{
+		static unsigned stall_frame;
+		const unsigned every = sv_debug_stall_every.value >= 1 ? (unsigned)sv_debug_stall_every.value : 1;
+		if (++stall_frame % every == 0)
+			SDL_Delay ((Uint32)q_min (sv_debug_stall_ms.value, 2000.0f));
+	}
 
 	if (sv_speeds.value)
 		t2 = Sys_DoubleTime ();
@@ -1066,8 +1103,16 @@ void Host_ServerFrame (void)
 
 	// send all messages to the clients
 	SV_SendClientMessages ();
+	if (slow_debug)
+	{
+		s4 = Sys_DoubleTime ();
+		if ((s4 - s0) * 1000.0 >= sv_private_queue_debug.value * 50.0)
+			Con_Printf ("slowframe: %.1f ms | clients %.1f | physics %.1f (thinks %.1f build %.1f, needs sv_speeds) | autosave/finish %.1f | rest+send %.1f | %d edicts\n",
+				(s4 - s0) * 1000.0, (s1 - s0) * 1000.0, (s2 - s1) * 1000.0,
+				sv_speeds.value ? sv_speeds_think_ms - think0 : 0, sv_speeds.value ? sv_speeds_build_ms - build0 : 0,
+				(s3 - s2) * 1000.0, (s4 - s3) * 1000.0, qcvm->num_edicts);
+	}
 
-	extern double sv_speeds_think_ms, sv_speeds_pusher_ms, sv_speeds_build_ms;
 	extern int	  sv_speeds_thinks, sv_speeds_pushers, sv_speeds_pushables, sv_speeds_grid_entries;
 
 	if (!sv_speeds.value && interval_start != 0)

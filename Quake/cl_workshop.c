@@ -26,10 +26,18 @@ int		  Key_StringToKeynum (const char *str); // keys.c
 
 static cvar_t vr_workshop_holsters = {"vr_workshop_holsters", "1", CVAR_ARCHIVE};		  // VR wrist flares and the hip grapple
 static cvar_t vr_workshop_throw_scale = {"vr_workshop_throw_scale", "2.5", CVAR_ARCHIVE}; // hand speed to flare speed
+static cvar_t vr_workshop_holster_scale = {"vr_workshop_holster_scale", "0.5", CVAR_ARCHIVE};	  // size of the holstered grapple
+static cvar_t vr_workshop_holster_radius = {"vr_workshop_holster_radius", "0.22", CVAR_ARCHIVE}; // metres: how close the hand must be to draw
+static cvar_t vr_workshop_holster_down = {"vr_workshop_holster_down", "0.62", CVAR_ARCHIVE};	  // metres under the eyes
+static cvar_t vr_workshop_holster_right = {"vr_workshop_holster_right", "0.2", CVAR_ARCHIVE};	  // metres to the weapon-hand side
+static cvar_t vr_workshop_holster_forward = {"vr_workshop_holster_forward", "0.05", CVAR_ARCHIVE}; // metres ahead of the body
+static cvar_t vr_workshop_holster_mode = {"vr_workshop_holster_mode", "0", CVAR_ARCHIVE};		  // 0 hold to keep it out, 1 toggle
+static cvar_t vr_workshop_holster_debug = {"vr_workshop_holster_debug", "0", CVAR_NONE};		  // print grip and distance once a second
 static cvar_t cl_workshop_lights = {"cl_workshop_lights", "1", CVAR_ARCHIVE};			  // draw the grapple line as lights
 
 static int		cl_workshop_flares = -1; // flares the server says the wrist carries; -1: no workshop here
-static qboolean holding_flare, holding_grapple, offhand_grip_was, mainhand_grip_was;
+static qboolean holding_flare, holding_grapple, offhand_grip_was, mainhand_grip_was, holster_in_zone_was;
+static double	holster_debug_time;
 static struct
 {
 	vec3_t pos;
@@ -207,7 +215,7 @@ static qboolean HandGrip (const vrxr_frame_t *frame, int hand)
 	return frame && hand >= 0 && hand < 2 && frame->hands[hand].active && frame->hands[hand].grip > 0.6f;
 }
 
-static void AddModelAt (const char *name, const vec3_t origin, const vec3_t angles, int skin)
+static void AddModelAtScaled (const char *name, const vec3_t origin, const vec3_t angles, int skin, float scale, qboolean centre)
 {
 	qmodel_t *model = WS_ClientModel (name);
 	entity_t *ent = model ? CL_NewTempEntity () : NULL;
@@ -217,6 +225,25 @@ static void AddModelAt (const char *name, const vec3_t origin, const vec3_t angl
 	VectorCopy (origin, ent->origin);
 	VectorCopy (angles, ent->angles);
 	ent->skinnum = skin;
+	if (scale != 1.0f)
+		ent->netstate.scale = ENTSCALE_ENCODE (scale);
+	if (centre)
+	{
+		// move the model so the middle of its bounds, not its origin, sits at `origin`. The renderer
+		// turns a model by yaw, minus pitch and roll (R_RotateForEntity); local y is left.
+		const float s = ENTSCALE_DECODE (ent->netstate.scale);
+		vec3_t		mid, fwd, right, up, a = {-angles[0], angles[1], angles[2]};
+		for (int k = 0; k < 3; ++k)
+			mid[k] = (model->mins[k] + model->maxs[k]) * 0.5f * s;
+		AngleVectors (a, fwd, right, up);
+		for (int k = 0; k < 3; ++k)
+			ent->origin[k] -= fwd[k] * mid[0] - right[k] * mid[1] + up[k] * mid[2];
+	}
+}
+
+static void AddModelAt (const char *name, const vec3_t origin, const vec3_t angles, int skin)
+{
+	AddModelAtScaled (name, origin, angles, skin, 1.0f, false);
 }
 
 // The wrist sits a hand's length back along the weapon hand's forearm (VRG: 21 cm), a little up.
@@ -232,16 +259,16 @@ static qboolean WristPose (int hand, vec3_t wrist, vec3_t angles, vec3_t right)
 	return true;
 }
 
-// The grapple's holster: on the right hip, half a metre or so under the eyes, facing down.
-static void HolsterPose (vec3_t hip, vec3_t angles)
+// The grapple's holster: on the weapon-hand hip, under the eyes (cvars, in metres), facing down.
+static void HolsterPose (vec3_t hip, vec3_t angles, int side)
 {
 	const float m = V_VRUnitsPerMetre ();
 	vec3_t		yaw_only = {0, r_refdef.viewangles[YAW], 0}, forward, right, up;
 	AngleVectors (yaw_only, forward, right, up);
 	VectorCopy (r_refdef.vieworg, hip);
-	hip[2] -= 0.62f * m;
-	VectorMA (hip, 0.2f * m, right, hip);
-	VectorMA (hip, 0.05f * m, forward, hip);
+	hip[2] -= vr_workshop_holster_down.value * m;
+	VectorMA (hip, (float)side * vr_workshop_holster_right.value * m, right, hip);
+	VectorMA (hip, vr_workshop_holster_forward.value * m, forward, hip);
 	angles[0] = 80.0f; // muzzle down
 	angles[1] = r_refdef.viewangles[YAW];
 	angles[2] = 0.0f;
@@ -324,25 +351,39 @@ static void VRHolsters (void)
 	if (holding_flare)
 		AddModelAt (FLARE_MODEL, off_pos, off_angles, 0);
 
-	// the grapple: drawn from the hip holster by the weapon hand's grip, put back by letting go
+	// the grapple: drawn from the hip holster by the weapon hand's grip. Mode 0: put back by letting
+	// go. Mode 1: put back by the next grip press in the zone.
 	vec3_t hip, hip_angles;
-	HolsterPose (hip, hip_angles);
+	HolsterPose (hip, hip_angles, main ? 1 : -1); // physical hand 1 is the right
 	const qboolean main_grip = HandGrip (frame, main);
+	const qboolean toggle = vr_workshop_holster_mode.value != 0.0f;
 	VectorSubtract (main_pos, hip, gap);
-	if (main_grip && !mainhand_grip_was && !holding_grapple && VectorLength (gap) < 0.16f * m)
+	const float	   dist = VectorLength (gap);
+	const qboolean in_zone = dist < vr_workshop_holster_radius.value * m;
+	if (in_zone && !holster_in_zone_was && !holding_grapple)
+		VRXR_Haptic (main, 0.02f, 0.25f); // a light tick: the hand is on the holster
+	holster_in_zone_was = in_zone;
+	if (vr_workshop_holster_debug.value && realtime - holster_debug_time >= 1.0)
+	{
+		holster_debug_time = realtime;
+		Con_Printf ("holster: hand %d grip %.2f dist %.3f m radius %.3f m %s%s\n", main, frame->hands[main].grip, dist / m, vr_workshop_holster_radius.value,
+					in_zone ? "IN ZONE" : "outside", holding_grapple ? " (drawn)" : "");
+	}
+	const qboolean press = main_grip && !mainhand_grip_was;
+	if (press && !holding_grapple && in_zone)
 	{
 		holding_grapple = true;
-		VRXR_Haptic (main, 0.05f, 0.8f);
+		VRXR_Haptic (main, 0.08f, 0.9f);
 		Cbuf_AddText ("cmd workshop_tool grapple\n");
 	}
-	else if (!main_grip && holding_grapple)
+	else if (holding_grapple && (toggle ? (press && in_zone) : !main_grip))
 	{
 		holding_grapple = false;
 		Cbuf_AddText ("cmd workshop_tool off\n");
 	}
 	mainhand_grip_was = main_grip;
 	if (!holding_grapple)
-		AddModelAt (GRAPPLE_MODEL, hip, hip_angles, 0);
+		AddModelAtScaled (GRAPPLE_MODEL, hip, hip_angles, 0, CLAMP (0.05f, vr_workshop_holster_scale.value, 4.0f), true);
 }
 
 // Once a frame, with the other temporary entities (cl_tent.c).
@@ -356,6 +397,13 @@ void CL_Workshop_Init (void)
 {
 	Cvar_RegisterVariable (&vr_workshop_holsters);
 	Cvar_RegisterVariable (&vr_workshop_throw_scale);
+	Cvar_RegisterVariable (&vr_workshop_holster_scale);
+	Cvar_RegisterVariable (&vr_workshop_holster_radius);
+	Cvar_RegisterVariable (&vr_workshop_holster_down);
+	Cvar_RegisterVariable (&vr_workshop_holster_right);
+	Cvar_RegisterVariable (&vr_workshop_holster_forward);
+	Cvar_RegisterVariable (&vr_workshop_holster_mode);
+	Cvar_RegisterVariable (&vr_workshop_holster_debug);
 	Cvar_RegisterVariable (&cl_workshop_lights);
 	Cvar_RegisterVariable (&cl_workshop_binds);
 	Cmd_AddCommand_ServerCommand ("workshop_flarecount", CL_Workshop_Flares_f);
