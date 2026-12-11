@@ -56,8 +56,34 @@ static void startup_order (void)
 	assert (!strcmp (keybindings[K_VR_LTRIGGER], "+jump"));
 }
 
+/* default.cfg ends with vr_defaultbindings. With the XR session already running at startup it used to fill at
+ * once and mark the fill done; the saved config.cfg ("unbindall" first) then erased the fill for good. */
+static void default_cfg_in_chain (void)
+{
+	vrxr_frame_t frame;
+	memset (&frame, 0, sizeof (frame));
+	frame.sample_id = 1;
+	memset (keybindings, 0, sizeof (keybindings));
+	vr_default_bindings_phase = VR_DEFAULT_BINDINGS_STARTUP_PENDING;
+	fixture_vr_active = true;
+	VR_InputConfigsPending ();
+	VR_InputDefaultBindings_f (); /* default.cfg */
+	memset (keybindings, 0, sizeof (keybindings)); /* config.cfg: unbindall */
+	VR_InputConfigsExecuted_f ();
+	VR_InputFillPendingDefaults (&frame);
+	assert (!strcmp (keybindings[K_VR_RTRIGGER], "+attack"));
+	assert (!strcmp (keybindings[K_VR_LTRIGGER], "+jump"));
+	fixture_vr_active = false;
+}
+
 int main (void)
 {
+	default_cfg_in_chain ();
+	/* later checks run after startup: the chain is done */
+	memset (keybindings, 0, sizeof (keybindings));
+	vr_default_bindings_phase = VR_DEFAULT_BINDINGS_STARTUP_PENDING;
+	vr_default_bindings_configs_ready = true;
+	fixture_bind_count = 0;
 	keybindings[K_VR_RTRIGGER] = "+custom_attack";
 	keybindings[K_RTRIGGER] = "+desktop_attack";
 	keybindings[K_RTHUMB] = "+desktop_wheel";

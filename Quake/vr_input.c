@@ -4440,6 +4440,11 @@ static void VR_InputConfigsExecuted_f (void)
 static void VR_InputDefaultBindings_f (void)
 {
 	vr_default_bindings_excluded = 0;
+	/* default.cfg ends with this command, so during the startup chain it runs before config.cfg. A saved
+	 * config begins with "unbindall" (cfg_unbindall), which would erase what a fill made here, and the
+	 * fill is then marked done and never repeated. Leave it to the first sample after the chain. */
+	if (!vr_default_bindings_configs_ready)
+		return;
 	if (!V_TrackedSessionActive ())
 	{
 		if (vr_default_bindings_phase != VR_DEFAULT_BINDINGS_STARTUP_PENDING)
