@@ -144,7 +144,9 @@ static int Hub_MissionsLeft (void)
 // The label of a portal: the Titan's depends on how many missions are left.
 static const char *Hub_Label (int entry)
 {
-	static char text[128];
+	static char text[192];
+	if (hub_table[entry].action == Hub_KarstNew) // one line for the director's pacing level
+		return va ("%s\nDifficulty: %s (terrain_director_difficulty)", hub_table[entry].label, SV_Director_DifficultyName ());
 	if (hub_table[entry].action != Hub_Titan)
 		return hub_table[entry].label;
 	const int left = Hub_MissionsLeft ();

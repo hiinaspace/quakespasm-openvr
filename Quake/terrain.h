@@ -435,6 +435,7 @@ void	   SV_Flight_Damage (struct edict_s *ent);	 // the player's dmg_take/dmg_sa
 /* The spawn director (sv_director.c, docs/director.md): paced waves in Karst missions. Every hook returns
  * at once when no mission runs or terrain_director is 0. */
 void SV_Director_Init (void);
+const char *SV_Director_DifficultyName (void); // terrain_director_difficulty: "normal" or "hard"
 void SV_Director_NewMap (void);	 // a map is about to load: ends the mission's telemetry
 void SV_Director_MapLoad (void); // a Karst mission's entities exist: arms the director
 void SV_Director_Frame (void);	 // once a server frame, after the entities have run

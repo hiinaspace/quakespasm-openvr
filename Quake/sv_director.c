@@ -26,7 +26,10 @@ static cvar_t director_rate = {"terrain_director_rate", "3", CVAR_NONE};			   //
 static cvar_t director_quiet = {"terrain_director_quiet", "20", CVAR_NONE};		   // seconds at the start of a mission with no spawns
 static qboolean walk_isolated; // the party's walking region is smaller than the spawn ring (a start platform reached by jetpack)
 static cvar_t director_trace = {"terrain_director_trace", "0", CVAR_NONE};			   // 1: a position line a second per director monster in the telemetry
-static cvar_t director_near = {"terrain_director_near", "450", CVAR_NONE};		   // straight-line distance no spawn is closer than to a player
+static cvar_t director_near = {"terrain_director_near", "450", CVAR_NONE};
+static void Director_Difficulty_cb (cvar_t *var);
+// pacing level: normal (0, the default) or hard (1, the numbers of the 2026-12-11 pacing round); see Difficulty
+static cvar_t director_difficulty = {"terrain_director_difficulty", "normal", CVAR_NONE};		   // straight-line distance no spawn is closer than to a player
 
 enum
 {
@@ -1258,10 +1261,48 @@ static float SkillFactor (void)
 	return 0.7f + 0.3f * (float)s; // skill 1 is 1.0
 }
 
+/*
+Difficulty. Hard is the pacing round's numbers, which S found "a good hard mode" over 13 missions: the cvars
+above unchanged. Normal scales three of them, for a lighter mission of the same shape:
+- the threat target x0.7: the director stops adding groups about a hell knight's worth (solo) sooner;
+- RELAX x1.6 (25 s -> 40 s): longer breathers to pick up supplies and dig between peaks;
+- beats (swarm, wave, return leg, chase) x0.75 on top of the lower target, so about half the hard burst:
+  a solo swarm is 3 groups instead of 5, the first wave 2 instead of 3.
+Spawn rules, types, tiers, the quiet start and the swarm clock are the same at both levels.
+*/
+static const struct
+{
+	const char *name;
+	float		target, relax, burst;
+} difficulties[] = {
+	{"normal", 0.7f, 1.6f, 0.75f},
+	{"hard", 1.0f, 1.0f, 1.0f},
+};
+
+static int Difficulty (void)
+{
+	const char *s = director_difficulty.string;
+	if (!q_strcasecmp (s, "hard") || !strcmp (s, "1"))
+		return 1;
+	return 0; // "normal", "0" and anything else
+}
+
+const char *SV_Director_DifficultyName (void)
+{
+	return difficulties[Difficulty ()].name;
+}
+
+static void Director_Difficulty_cb (cvar_t *var)
+{
+	(void)var;
+	Con_Printf ("director: difficulty %s (threat target x%.2f, relax x%.2f, bursts x%.2f)\n", difficulties[Difficulty ()].name,
+		difficulties[Difficulty ()].target, difficulties[Difficulty ()].relax, difficulties[Difficulty ()].burst);
+}
+
 static float TargetThreat (void)
 {
 	const int n = q_max (1, LivePlayers ());
-	return q_max (director_budget.value, 0.0f) * SkillFactor () * (55.0f + 28.0f * (float)(n - 1));
+	return q_max (director_budget.value, 0.0f) * difficulties[Difficulty ()].target * SkillFactor () * (55.0f + 28.0f * (float)(n - 1));
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -1291,7 +1332,7 @@ static void SetPhase (int phase, const char *why)
 	if (phase == PH_PEAK)
 		dir.peak_end = qcvm->time + director_peak.value;
 	if (phase == PH_RELAX)
-		dir.relax_end = qcvm->time + director_relax.value;
+		dir.relax_end = qcvm->time + director_relax.value * difficulties[Difficulty ()].relax;
 }
 
 static void AddBurst (const char *reason, float cost, int side)
@@ -1300,6 +1341,7 @@ static void AddBurst (const char *reason, float cost, int side)
 		return;
 	burst_t *b = &dir.bursts[dir.nbursts++];
 	memset (b, 0, sizeof (*b));
+	cost *= difficulties[Difficulty ()].burst;
 	q_strlcpy (b->reason, reason, sizeof (b->reason));
 	b->groups_left = q_max (2, (int)ceilf (cost / 30.0f));
 	b->side = side;
@@ -1915,6 +1957,7 @@ static void Begin (void)
 	J_Int ("from_save", dir.from_save);
 	J_Int ("dead_at_start", (long)dir.dead_seen);
 	J_Str ("date", stamp);
+	J_Str ("difficulty", difficulties[Difficulty ()].name);
 	J_Add (",\"cvars\":{\"min\":%g,\"max\":%g,\"behind\":%g,\"relax\":%g,\"peak\":%g,\"swarm\":%g,\"reclaim\":%g,\"max_live\":%g,\"budget\":%g,\"tokens\":%g,\"rate\":%g,\"quiet\":%g,\"near\":%g}",
 		director_min.value, director_max.value, director_behind.value, director_relax.value, director_peak.value, director_swarm.value,
 		director_reclaim.value, director_max_live.value, director_budget.value, director_tokens.value, director_rate.value, director_quiet.value,
@@ -2322,7 +2365,7 @@ static void Director_Status_f (void)
 		Con_Printf ("director: not armed (needs a Karst mission and terrain_director 1)\n");
 		return;
 	}
-	Con_Printf ("director: mission time %.1f s\n", dir.active ? MissionTime () : 0.0);
+	Con_Printf ("director: mission time %.1f s, difficulty %s\n", dir.active ? MissionTime () : 0.0, difficulties[Difficulty ()].name);
 	Con_Printf ("director: %s, phase %s for %.1f s, cycle %d, pressure %.1f, target %.1f, threat %.1f\n", dir.active ? (dir.ended ? "ended" : "running") : "waiting",
 		phase_names[dir.phase], sv.qcvm.time - dir.phase_t, dir.cycles, dir.pressure, dir.target, dir.threat);
 	Con_Printf ("director: live %d of %d, spawned", dir.live, (int)director_max_live.value);
@@ -2603,6 +2646,8 @@ void SV_Director_Init (void)
 	Cvar_RegisterVariable (&director_rate);
 	Cvar_RegisterVariable (&director_quiet);
 	Cvar_RegisterVariable (&director_near);
+	Cvar_RegisterVariable (&director_difficulty);
+	Cvar_SetCallback (&director_difficulty, Director_Difficulty_cb);
 	Cvar_RegisterVariable (&director_trace);
 	Cvar_RegisterVariable (&snd_steps);
 	Cvar_RegisterVariable (&snd_steps_volume);

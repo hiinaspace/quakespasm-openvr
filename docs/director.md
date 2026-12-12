@@ -39,6 +39,25 @@ Scripted beats, each a burst of groups bought from the threat target:
 
 No spawns in the first `terrain_director_quiet` seconds (20).
 
+## Difficulty
+
+`terrain_director_difficulty` is `normal` (the default) or `hard` (also `0` and `1`); set it on the server
+console, for example `terrain_director_difficulty hard`. The hub's Karst portal label shows the level in force.
+Hard is the pacing round's numbers above, which S called a good hard mode after 13 missions. Normal keeps the
+same shape and is lighter in three ways (`difficulties[]` in `sv_director.c`):
+
+| | normal | hard |
+|---|---|---|
+| threat target | x0.7 | x1 |
+| RELAX | x1.6 (40 s) | x1 (25 s) |
+| beats (swarm, wave, return, chase) | x0.75 on top of the lower target | x1 |
+
+Why these: a solo hard target is 55 threat, so normal's 38.5 is about one hell knight less before the director
+stops building; the longer RELAX gives time to pick up supplies and dig between peaks; and with the lower target
+the bursts come out at about half (a solo swarm 3 groups instead of 5, the first wave 2 instead of 3). Spawn
+rules, types, tiers, the quiet start and the swarm clock do not change. The director's header line records the
+level (`"difficulty"`), and `director_status` prints it.
+
 ## Types
 
 | name | class | habitat | cost | group | tier | weight | max live |
@@ -94,6 +113,7 @@ Arrival means the monster came within 350 units of a player (a straight measure;
 | terrain_director_reclaim | 8 | seconds stuck or lost before silent reclaim |
 | terrain_director_max_live | 24 | live director monsters cap |
 | terrain_director_budget | 1 | threat target multiplier |
+| terrain_director_difficulty | normal | `normal` or `hard` pacing (see Difficulty) |
 | terrain_director_tokens | 0 | attack tokens (see below) |
 | terrain_director_rate | 3 | spawns per second at most |
 | terrain_director_quiet | 20 | seconds with no spawns after load |

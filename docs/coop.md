@@ -44,7 +44,8 @@ for. The names live in one table, `hub_table` in `Quake/sv_hub.c`.
 | `titan` | The Glacier Titan (`giant_glacier`, see `docs/glacier-titan.md`). Locked until `terrain_hub_boss_after` missions (default 2) have been completed in this server session. While locked, touching it only prints (console and a centerprint to every player) how many missions remain. Unlocked, it changelevels everyone to the Titan map as a hub run. See "The Titan". |
 
 Labels: when a player is within about 96 units of a portal's volume, the engine centerprints its
-label (again every 3 seconds while they stay). The hub map has no text art.
+label (again every 3 seconds while they stay). The Karst portal's label ends with the director's difficulty
+(`terrain_director_difficulty`, see `docs/director.md`). The hub map has no text art.
 
 `hub_portal <name>` on the server console does what touching that portal does (for tests). The hub map has the Titan portal on a pedestal at the north wall, behind and between the other two.
 
