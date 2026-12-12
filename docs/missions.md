@@ -92,3 +92,25 @@ worm hunt.
   Titan portal opens.
 - `DIRECTOR_MISSION=vaults|holdout tests/director_mission.sh SEEDS`: the director gate on a variant.
 - `tools/session/topdown.py CAVE.glb OUT.png [name:x,y,z ...]`: a top-down and side view of a cave mesh.
+
+## Measured (sayu, 2026-12-12)
+
+- Generation on the server: Vault Run 170-210 ms (drgbox, recipe 6), Drill Holdout 620-1370 ms (drgbig, recipe 7;
+  seed 20 is the slow one), Worm Hunt 515-550 ms (drgbig, plain). A dedicated server process from start to the
+  map loaded took 0.1-0.6 s longer than the bare hub for the survey and the vault run, 0.6-2.1 s for the holdout,
+  about 0.5 s for the worm hunt. From `hub_portal` to both loopback clients showing the server's hash: 1.8 s
+  (vaults), 2.3-4.1 s (holdout), 2.0 s (worm; one run read 8.1 s because the worm's digs kept moving the hash the
+  test compares, while the clients had the cave within a probe).
+- `tests/coop_variants_loopback.sh` passes for all three; Karst Survey hashes for fixed seeds are unchanged.
+- `DIRECTOR_MISSION=vaults tests/director_mission.sh 1 20 42` passes the director gate on all three seeds.
+- `DIRECTOR_MISSION=holdout` completes the mission on seeds 1, 20 and 42, but the gate fails by design on its
+  survey-shaped checks (no `wave1` after objective 1, no `return` after objective 2: the holdout has neither), and
+  seed 1's arrival rate was 57-60% against a 60% floor (13-15 reclaims in the bigger cave).
+
+## Known gaps
+
+- The director does not run in the worm hunt (its threat is the worm and the map's own monsters).
+- The variant state is not saved. Loading a save made during a variant (the coop autosaves are loaded only by hand)
+  gives a plain Karst survey, and a Vault Run's warded guardian stays frozen in it.
+- Vault Run: when the two guardians stand close together the key breaks the ward the moment it is taken.
+- Ice traps: a remote client sees a falling icicle vanish and reappear where it lands (as all falling ice).
