@@ -211,6 +211,34 @@ needs no QuakeC change, but it is lightly tested; default off.
 - `tests/karst_roster.sh [seeds]`: lists every roster monster's class and path distance from the start at load.
   `ROSTER_ARGS="+terrain_roster_grunts 1 +terrain_start_clear 0"` gives the old numbers.
 
+## Pacing round results (2026-12-11, sayu)
+
+`tests/director_mission.sh 1 20 53`, run twice each on `utw-instrument` 6b1547fb (before; seed 53 once) and on
+`utw-pacing` (after). Numbers from `tools/director/pacing_report.py`. The test player has 1000 health and only
+"kills" director monsters (`director_kill`), so roster monsters that reach it keep attacking: damage taken and
+the pressure are inflated, and the threat stays over the target at nearly every phase change in both versions
+(after: threat alone over target at 48 of 55 changes in the first run). The handover's effect on how much the
+director spawns therefore does not show here; it needs a run where the roster gets killed (a playtest).
+
+| | before | after |
+|---|---|---|
+| roster | 41 (12 fiends) | 14 (4 fiends) |
+| director spawns per mission | 34, 42, 33; 53, 43 | 28, 43, 36; 41, 36, 42 |
+| arrival | 68, 95, 79%; 66, 98% | 43, 79, 89%; 71, 92, 88% |
+| fiends in the mission (roster + director) | 19 to 23% | 7 to 11% |
+| phase seconds build/peak/relax (seed 1) | 56/49/140 | 54/50/145 |
+| gate | PASS 1, 20 (twice); 53 FAIL (ended at 100 s) | first run FAIL 1 (arrival 43%), FAIL 20 (2 knights stuck in sight), PASS 53; second run PASS all |
+| kill drops (engine) | none | 14 to 24 a mission, 1500 to 2900 damage of ammunition |
+| director sounds a second (steps + idles) | none | 2.2 to 3.3; cues 11 to 16 a mission |
+| svc_sound a second, server sent / client parsed | not counted | 3.5 to 6.9 / the same within 0.02 |
+
+Economy (ammunition damage over monster health, the corpus measure: shell 24, nail 9, rocket 100): placed ammo
+4720 -> 6120. Over the roster alone the old layout was 1.28 to 1.62 (1.72 to 1.83 with ogre drops); over a whole
+mission (roster plus the director's spawns, 5300 to 6600 health) 0.72 to 0.89 (0.84 to 1.06 with ogre drops).
+After, a whole mission (4150 to 5630 health) is 1.09 to 1.47 placed, and 1.72, 1.77 and 2.07 (mean 1.85) when
+every monster is killed and drops at the expected rate (`terrain_drop_ratio` 0.5, chance 0.5, the bounds above;
+ogres 2 rockets). Longer missions drift down toward the drops' own rate, about 0.6 to 0.75.
+
 ## Known gaps
 
 Robots, yeti and some saucers often fail to arrive (stuck at spawn); see the measured numbers in the commit
