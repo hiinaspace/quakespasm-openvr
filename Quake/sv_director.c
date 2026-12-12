@@ -1412,6 +1412,16 @@ static qboolean RangedClass (const char *cls)
 		   !strcmp (cls, "monster_hell_knight") || !strcmp (cls, "monster_shambler") || !strcmp (cls, "monster_shalrath");
 }
 
+// A monster that walks on the grid (gets nudges): a director walker, or a roster monster that neither crawls nor flies.
+static qboolean Walker (const mon_t *m, edict_t *ed)
+{
+	if (m->managed)
+		return dtypes[m->type].habitat == HAB_WALK || dtypes[m->type].habitat == HAB_WIDE;
+	const char *kind = SV_Enemies_KindName (ed);
+	const char *cls = PR_GetString (ed->v.classname);
+	return !SV_Terrain_IsCrawlerEnt (ed) && !(kind && !strcmp (kind, "saucer")) && strcmp (cls, "monster_wizard") && strcmp (cls, "monster_fish");
+}
+
 static const char *const stop_names[12] = {"", "lost_enemy", "off_grid", "no_field", "no_route", "at_goal_cell", "blocked_by_monster", "ledge_drop", "ledge_climb", "wedged", "route_idle",
 	"crawler"};
 
@@ -1640,7 +1650,7 @@ static void ScanMonsters (terrain_nav_t *nav)
 				++dir.stop_count[m->type][sc];
 		}
 		const qboolean seen = Exposed (ed->v.origin, ed->v.mins, ed->v.maxs);
-		if (want_stuck && m->managed && (dtypes[m->type].habitat == HAB_WALK || dtypes[m->type].habitat == HAB_WIDE) && qcvm->time >= m->nudge_at + 2.5 &&
+		if (want_stuck && Walker (m, ed) && qcvm->time >= m->nudge_at + 2.5 &&
 			m->nudges < (seen ? 8 : 2) && !(seen && RangedClass (PR_GetString (ed->v.classname)) && npd < 1500.0f))
 		{
 			// a hop toward the next route cell before anything is given up on
