@@ -1,6 +1,6 @@
 # Coop hub
 
-A lobby map with three portals, for a coop server that runs one cave after another without anyone
+A lobby map with portals (one per mission variant, the tasting flight and the Titan), for a coop server that runs one cave after another without anyone
 reconnecting. Everything is engine side (`Quake/sv_hub.c`) plus one map; the game uses the stock
 `progs.dat`.
 
@@ -39,6 +39,7 @@ for. The names live in one table, `hub_table` in `Quake/sv_hub.c`.
 | Name | Does |
 | --- | --- |
 | `karst_new` | Picks a new seed (1 to 80, never the one before; the cave recipe was audited only for 1 to 80, see `docs/karst-seed-audit.md`, so the range stays), sets the settings of the Karst menu's default cave (glacier, all features), keeps maxplayers and coop, and changelevels everyone to the cave map (`terrain_hub_cave`, default `drgbox`). The seed is printed to the server console. Skill and `terrain_karst_fiends` stay as the server has them. |
+| `vaults_new`, `holdout_new`, `worm_new` | The mission variants: a Vault Run (key loop with a return ambush, recipe 6 on `drgbox`), a Drill Holdout (recipe 7 at a larger size on `drgbig`) and a Worm Hunt (the sphere-carved cave on `drgbig`). New seed as for `karst_new`; each counts toward the Titan. See `docs/missions.md`. Every player needs `drgbig.bsp`. |
 | `flight_first` | Starts the tasting flight named by `terrain_hub_flight` (default `first`). On a one-slot server this is the solo flight. On a coop server (several slots, `coop 1`) it starts a coop flight for everyone connected, with the hub as the return map; see `docs/flight.md`, "Coop flights". On a server without `coop 1` it says the flight needs a coop server. The function is `Hub_FlightFirst`. |
 
 | `titan` | The Glacier Titan (`giant_glacier`, see `docs/glacier-titan.md`). Locked until `terrain_hub_boss_after` missions (default 2) have been completed in this server session. While locked, touching it only prints (console and a centerprint to every player) how many missions remain. Unlocked, it changelevels everyone to the Titan map as a hub run. See "The Titan". |
