@@ -2095,7 +2095,14 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		{KARST_LOWER,-60,0,"item_health"}, {KARST_LOWER,0,60,"item_shells"},
 		{KARST_JUNCTION,0,0,"item_health"}, {KARST_JUNCTION,60,0,"item_shells"},
 		{KARST_JUNCTION,-60,0,"item_spikes"}, {KARST_JUNCTION,0,60,"item_health"},
+		// the pacing round's supply (docs/director.md, "Supply"): nails, a rocket box and health toward the stock
+		// maps' amounts per monster HP. These are optional: a spot that does not fit is skipped, not fatal.
+		{KARST_SUPPLY,-60,60,"item_spikes"}, {KARST_SUPPLY,60,60,"item_health"},
+		{KARST_UPPER,60,-60,"item_spikes"}, {KARST_UPPER,-60,-60,"item_health"},
+		{KARST_LOWER,60,-60,"item_spikes"}, {KARST_LOWER,-60,60,"item_rockets"},
+		{KARST_JUNCTION,-60,-60,"item_spikes"}, {KARST_APPROACH,50,-40,"item_health"},
 	};
+	const size_t required_supplies = 24; // the rows before the pacing round's
 	for (size_t i = 0; i < sizeof (supplies) / sizeof (*supplies); ++i)
 	{
 		const int *center = layout.point[supplies[i].where];
@@ -2108,7 +2115,11 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 			int point[3], local[] = {center[0] + supplies[i].x, center[1] + supplies[i].y, center[2]};
 			Terrain_KarstSlicesPoint (terrain_active, local, point);
 			if (!KarstNearbyFloor (point, false, NULL, 0, spot))
+			{
+				if (i >= required_supplies)
+					continue;
 				return false;
+			}
 		}
 		if (!KarstAppendEntity (lump, size, supplies[i].name, spot, turn, 0, NULL))
 			return false;

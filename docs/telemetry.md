@@ -73,7 +73,7 @@ that player looks. `sessionlib.expand_monsters` turns this back into the full st
 | `join`, `leave` | a player spawned in / left |
 | `shot` | a player's ammunition went down: slot, weapon, ammo type, n. A workshop tool's charge going down is a shot with ammo `tool`. The axe uses none and is not counted |
 | `damage` | `dir` `taken` (a player, from the engine's damage message: amount, armor, by, by_slot, inflictor classname, weapon when a player did it) or `dealt` (a monster's health went down; the attacker is taken to be its enemy right after the hit, which the progs set to whoever hurt it: by, by_slot, weapon) |
-| `pickup` | a trigger touch that gave something or was taken: item classname, model, source (`map` for items there at map start, `backpack`, else `drop`), what it gave |
+| `pickup` | a trigger touch that gave something or was taken: item classname, model, source (`map` for items there at map start, `drop` for a backpack the director dropped for a kill, `backpack` for any other backpack (a dead player's, an ogre's), else `other`), what it gave. Before the pacing round map items counted as `drop`: they were looked for by solid, which the progs set a moment after the map starts |
 | `death` | a monster died: class, director, killer (its last attacker), weapon, lived, position |
 | `player_death` | killer (the last damage within 3 s, else unknown), inflictor, weapon, weapon held, position |
 | `respawn` | a dead player is alive again |

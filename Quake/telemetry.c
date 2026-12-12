@@ -368,7 +368,7 @@ static struct
 	int		 touch_items;
 	char	 touch_class[48], touch_model[64];
 	int		 touch_num;
-	qboolean touch_map;
+	qboolean touch_map, touch_drop;
 	tel_json_t ev, tick;
 } svt;
 
@@ -799,7 +799,8 @@ void Tel_SvMapStart (void)
 	for (int e = svs.maxclients + 1; e < qcvm->num_edicts && e < svt.map_items_cap; ++e)
 	{
 		edict_t *ed = EDICT_NUM (e);
-		if (!ed->free && ed->v.touch && ed->v.solid == SOLID_TRIGGER && ed->v.classname &&
+		// (not by solid: the progs' items turn into triggers a moment after the map starts, in PlaceItem)
+		if (!ed->free && ed->v.classname &&
 			(!strncmp (PR_GetString (ed->v.classname), "item_", 5) || !strncmp (PR_GetString (ed->v.classname), "weapon_", 7)))
 			svt.map_item[e] = 1;
 	}
@@ -870,6 +871,7 @@ void Tel_SvTouchBegin (edict_t *touch, edict_t *ent)
 	q_strlcpy (svt.touch_class, touch->v.classname ? PR_GetString (touch->v.classname) : "", sizeof (svt.touch_class));
 	q_strlcpy (svt.touch_model, ModelName (touch), sizeof (svt.touch_model));
 	svt.touch_map = svt.map_item && svt.touch_num < svt.map_items_cap && svt.map_item[svt.touch_num];
+	svt.touch_drop = SV_Director_IsKillDrop (touch); // a backpack the director dropped for a kill
 }
 
 void Tel_SvTouchEnd (edict_t *touch, edict_t *ent)
@@ -888,7 +890,7 @@ void Tel_SvTouchEnd (edict_t *touch, edict_t *ent)
 		return; // a trigger, a teleporter or an item the player could not use
 	if (!gain && strncmp (svt.touch_class, "item_", 5) && strncmp (svt.touch_class, "weapon_", 7) && !strstr (svt.touch_model, "backpack"))
 		return; // something removed on touch that gave nothing: not a pickup
-	const char *source = strstr (svt.touch_model, "backpack") ? "backpack" : svt.touch_map ? "map" : "drop";
+	const char *source = svt.touch_drop ? "drop" : strstr (svt.touch_model, "backpack") ? "backpack" : svt.touch_map ? "map" : "other";
 	tel_json_t *j = Tel_SvEventBegin ("pickup");
 	TJ_Int (j, "slot", SlotOf (ent));
 	TJ_Str (j, "item", svt.touch_class);

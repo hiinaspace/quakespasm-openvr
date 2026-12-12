@@ -101,6 +101,8 @@ Arrival means the monster came within 350 units of a player (a straight measure;
 | terrain_roster_grunts | 0 | 1 restores monster_army in generated caves |
 | terrain_karst_roster | 14 | monsters the full Karst recipes place, targets included (2 to 41) |
 | terrain_karst_fiends | 4 | crawling fiends among them |
+| terrain_drop_chance | 0.5 | share of kills that leave a backpack (0 is off) |
+| terrain_drop_ratio | 0.5 | ammo damage a kill gives back per point of the monster's health, on average |
 | terrain_start_clear | 1400 | path units around the start with no roster monster (0 = off) |
 
 ## Console commands
@@ -118,6 +120,23 @@ and hell knight targets, 4 fiends and about 4 knights, 2.7 ogres and 1.3 dogs. T
 and `tests/play-karst.sh` (`KARST_FIENDS`) default to 4 as well. `terrain_karst_roster 41 +terrain_karst_fiends
 12` gives the old roster.
 
+## Supply and kill drops (pacing round)
+
+Recipes 5 to 7 place 4 more `item_spikes` (supply room, upper and lower galleries, junction), 1 more
+`item_rockets` (lower gallery) and 3 more `item_health` (supply room, upper gallery, approach). They are optional
+rows: a spot that does not fit is skipped instead of failing the map.
+
+A monster that dies (director or roster) leaves a backpack with chance `terrain_drop_chance` (0.5). It is built
+the way the progs' `DropBackpack` does it (`progs/backpack.mdl`, `BackpackTouch`, `SUB_Remove` after 120 s,
+tossed up), with one kind of ammunition: one the killer's weapons use (shells always; nails with a nailgun,
+rockets with a launcher, cells with the Thunderbolt), the emptier the likelier. The amount averages
+`terrain_drop_ratio` (0.5) x the monster's health in damage (a shell 24, a nail 9, a rocket 100, a cell 30) over
+the kills that drop, kept within 3-20 shells, 6-40 nails, 1-5 rockets or 3-15 cells. The grunt and the ogre are
+left out: the progs' own death functions drop their shells and rockets. The backpack's classname is
+`item_backpack`, which is not an ammo classname, so coop's 30 s ammo respawn (`SV_IsCoopAmmoRespawnCandidate`,
+`world.c`) never refills it. The director's file records each as a `drop` (class, health, ammo, n) and the footer
+totals them; the session telemetry's pickups give them source `drop`.
+
 ## Roster changes (separate commit)
 
 `monster_army` no longer appears in the generated roster, in any Karst recipe or the plain `drg*` caves
@@ -133,10 +152,11 @@ exclusion at all.
 `<gamedir>/flight/director-<seed>-<stamp>.jsonl`, one JSON object per line, `t` is mission seconds.
 Types: header (cvars, type table), phase, spawn (id, kind, path, side, exposed, reason, group, pos, live), burst,
 objective, swarm_warn, swarm, return_leg, arrive, death, reclaim (why, alive, exposed), stuck_visible, dmg,
-player_death, footer (duration, cycles, per-type counts, phase_secs, reclaim totals,
+player_death, drop, footer (duration, cycles, per-type counts, phase_secs, reclaim totals, drops,
 frame_ms_mean and _max).
 `tools/director/pacing_report.py TESTDIR...` (with `uv run --with mcap`) prints one JSON line per seed of a
-`tests/director_mission.sh` scratch folder: phases, spawns, roster, fiend share, damage and pickups by source.
+`tests/director_mission.sh` scratch folder: phases, spawns, roster, fiend share, damage, pickups by source, kill
+drops.
 Summarise with `python3 -I tools/director/summary.py FILE...`.
 
 ## Attack tokens

@@ -95,6 +95,7 @@ typedef struct
 	double	 trace_at, nudge_at, stuck_first;
 	int		 nudges;
 	char	 stop[24];
+	qboolean dropped; // its death was looked at for a kill drop
 } mon_t;
 
 typedef struct
@@ -673,6 +674,170 @@ static qboolean FindAnchor (terrain_nav_t *nav, const dtype_t *ty, int side, flo
 }
 
 /* ---------------------------------------------------------------------------------------------
+ * Kill drops: a backpack built the way the progs' DropBackpack builds one (BackpackTouch, removed after two
+ * minutes), with a little of the ammunition the killer's weapons use. Not a map item, so the coop ammo
+ * respawn (world.c, item_* ammo classnames only) never refills it. Telemetry calls these pickups "drop".
+ * ------------------------------------------------------------------------------------------ */
+
+static cvar_t drop_chance = {"terrain_drop_chance", "0.5", CVAR_NONE}; // share of kills that leave a backpack (0 is off)
+static cvar_t drop_ratio = {"terrain_drop_ratio", "0.5", CVAR_NONE};	 // ammo damage a kill gives back per point of the monster's health, on average
+
+#define MAX_DROPS 64
+static struct
+{
+	int	  edict;
+	float nextthink; // the removal time it was given: a reused edict does not match
+} drops[MAX_DROPS];
+static int		drops_next, drops_made, drops_units[4];
+static uint32_t drop_rng;
+
+static float DropRand (void)
+{
+	drop_rng ^= drop_rng << 13;
+	drop_rng ^= drop_rng >> 17;
+	drop_rng ^= drop_rng << 5;
+	return (float)(drop_rng & 0xffffff) / (float)0x1000000;
+}
+
+// Telemetry: true when ent is a backpack this file dropped for a kill.
+qboolean SV_Director_IsKillDrop (const edict_t *ent)
+{
+	const int e = NUM_FOR_EDICT ((edict_t *)ent);
+	for (int i = 0; i < MAX_DROPS; ++i)
+		if (drops[i].edict == e && drops[i].nextthink == ent->v.nextthink)
+			return true;
+	return false;
+}
+
+static qboolean SelfDropper (const char *cls)
+{
+	// the progs' own death functions already drop these (shells for the grunt, rockets for the ogre)
+	return !strcmp (cls, "monster_army") || !strcmp (cls, "monster_ogre") || !strcmp (cls, "monster_ogre_marksman");
+}
+
+static void KillDrop (mon_t *m, edict_t *ed)
+{
+	const float chance = CLAMP (0.0f, drop_chance.value, 1.0f), ratio = q_max (drop_ratio.value, 0.0f);
+	if (chance <= 0.0f || ratio <= 0.0f || m->health0 <= 0.0f || SelfDropper (PR_GetString (ed->v.classname)))
+		return;
+	if (DropRand () >= chance)
+		return;
+	static dfunction_t *touch, *remove;
+	static int			model_index;
+	static void		   *funcs_of;
+	if (funcs_of != qcvm->functions)
+	{
+		funcs_of = qcvm->functions;
+		touch = ED_FindFunction ("BackpackTouch");
+		remove = ED_FindFunction ("SUB_Remove");
+		model_index = 0;
+		for (int i = 1; i < MAX_MODELS && sv.model_precache[i]; ++i)
+			if (!strcmp (sv.model_precache[i], "progs/backpack.mdl"))
+				model_index = i;
+	}
+	if (!touch || !remove || !model_index)
+		return;
+	// who it is for: the killer (the progs make the attacker the enemy), else the nearest player
+	edict_t *pl = PROG_TO_EDICT (ed->v.enemy);
+	if (pl == qcvm->edicts || pl->free || !((int)pl->v.flags & FL_CLIENT))
+	{
+		pl = NULL;
+		float best = 1e30f;
+		for (int i = 0; i < dir.nplayers; ++i)
+		{
+			vec3_t d;
+			VectorSubtract (dir.pl[i].ent->v.origin, ed->v.origin, d);
+			if (dir.pl[i].alive && VectorLength (d) < best)
+			{
+				best = VectorLength (d);
+				pl = dir.pl[i].ent;
+			}
+		}
+		if (!pl)
+			return;
+	}
+	// which ammunition: one the player's weapons use, the emptier the likelier
+	static const float per_unit[4] = {24.0f, 9.0f, 100.0f, 30.0f}, full[4] = {100.0f, 200.0f, 100.0f, 100.0f}, base[4] = {1.0f, 1.0f, 0.6f, 0.6f};
+	static const int   lo[4] = {3, 6, 1, 3}, hi[4] = {20, 40, 5, 15};
+	const int		   items = (int)pl->v.items;
+	const qboolean	   has[4] = {true, (items & (IT_NAILGUN | IT_SUPER_NAILGUN)) != 0, (items & (IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER)) != 0, (items & IT_LIGHTNING) != 0};
+	const float		   have[4] = {pl->v.ammo_shells, pl->v.ammo_nails, pl->v.ammo_rockets, pl->v.ammo_cells};
+	float			   w[4], total = 0.0f;
+	for (int i = 0; i < 4; ++i)
+	{
+		w[i] = has[i] ? base[i] * (0.15f + q_max (0.0f, 1.0f - have[i] / full[i])) : 0.0f;
+		total += w[i];
+	}
+	int	  kind = 0;
+	float r = DropRand () * total;
+	for (int i = 0; i < 4; ++i)
+	{
+		if (r < w[i])
+		{
+			kind = i;
+			break;
+		}
+		r -= w[i];
+	}
+	// how much: on average ratio x its health in damage, over the kills that drop
+	const float want = ratio * m->health0 / chance / per_unit[kind];
+	int			units = (int)want + (DropRand () < want - floorf (want) ? 1 : 0);
+	units = CLAMP (lo[kind], units, hi[kind]);
+
+	edict_t		 *item = ED_Alloc ();
+	const vec3_t  mins = {-16, -16, 0}, maxs = {16, 16, 56};
+	vec3_t		  at;
+	VectorCopy (ed->v.origin, at);
+	at[2] -= 24.0f; // DropBackpack's place: the feet of a standing monster
+	for (int k = 0; k < 4; ++k)
+	{
+		vec3_t p = {ed->v.origin[0], ed->v.origin[1], ed->v.origin[2] - 24.0f + 24.0f * (float)k};
+		if (!terrain_active || !Terrain_BoxOverlaps (terrain_active, p, mins, maxs))
+		{
+			VectorCopy (p, at);
+			break;
+		}
+	}
+	item->v.classname = PR_SetEngineString ("item_backpack");
+	VectorCopy (at, item->v.origin);
+	item->v.ammo_shells = kind == 0 ? (float)units : 0.0f;
+	item->v.ammo_nails = kind == 1 ? (float)units : 0.0f;
+	item->v.ammo_rockets = kind == 2 ? (float)units : 0.0f;
+	item->v.ammo_cells = kind == 3 ? (float)units : 0.0f;
+	item->v.items = 0; // no weapon in it: BackpackTouch keeps the player's
+	item->v.velocity[0] = -100.0f + DropRand () * 200.0f;
+	item->v.velocity[1] = -100.0f + DropRand () * 200.0f;
+	item->v.velocity[2] = 300.0f;
+	item->v.flags = FL_ITEM;
+	item->v.solid = SOLID_TRIGGER;
+	item->v.movetype = MOVETYPE_TOSS;
+	item->v.model = PR_SetEngineString ("progs/backpack.mdl");
+	item->v.modelindex = model_index;
+	VectorCopy (mins, item->v.mins);
+	VectorCopy (maxs, item->v.maxs);
+	VectorSubtract (maxs, mins, item->v.size);
+	item->v.touch = touch - qcvm->functions;
+	item->v.think = remove - qcvm->functions;
+	item->v.nextthink = (float)qcvm->time + 120.0f;
+	SV_LinkEdict (item, false);
+	drops[drops_next].edict = NUM_FOR_EDICT (item);
+	drops[drops_next].nextthink = item->v.nextthink;
+	drops_next = (drops_next + 1) % MAX_DROPS;
+	++drops_made;
+	drops_units[kind] += units;
+	static const char *const ammo_names[4] = {"shells", "nails", "rockets", "cells"};
+	J_Begin ("drop");
+	J_Int ("id", m->managed ? m->id : 0);
+	J_Str ("class", MonsterClass (ed));
+	J_Int ("director", m->managed);
+	J_Num ("hp", m->health0, 0);
+	J_Str ("ammo", ammo_names[kind]);
+	J_Int ("n", units);
+	J_Int ("edict", NUM_FOR_EDICT (item));
+	J_End ();
+}
+
+/* ---------------------------------------------------------------------------------------------
  * Spawning
  * ------------------------------------------------------------------------------------------ */
 
@@ -1145,6 +1310,13 @@ static void ScanMonsters (terrain_nav_t *nav)
 				Wake (m); // the progs never set its flag: wake it anyway
 		}
 		const qboolean dead = ed->v.health <= 0;
+		if (dead && !m->dropped)
+		{
+			m->dropped = true;
+			KillDrop (m, ed);
+		}
+		else if (!dead && !m->managed && ed->v.health > m->health0)
+			m->health0 = ed->v.health; // a roster monster's health as first seen (a corpse seen first, e.g. after a reload, drops nothing)
 		if (m->managed && dead)
 		{
 			if (!m->dead_logged)
@@ -1493,6 +1665,7 @@ static void Finish (const char *reason)
 		J_Add ("}");
 	}
 	J_Add ("}");
+	J_Add (",\"drops\":{\"n\":%d,\"shells\":%d,\"nails\":%d,\"rockets\":%d,\"cells\":%d}", drops_made, drops_units[0], drops_units[1], drops_units[2], drops_units[3]);
 	J_Add (",\"damage_by\":{");
 	for (int i = 0; i < dir.ndmg_cls; ++i)
 		J_Add ("%s\"%s\":%.0f", i ? "," : "", dir.dmg_cls[i].cls, dir.dmg_cls[i].take);
@@ -1853,6 +2026,9 @@ void SV_Director_NewMap (void)
 	mons_cap = 0;
 	memset (&dir, 0, sizeof (dir));
 	warn_sound = NULL;
+	memset (drops, 0, sizeof (drops));
+	drops_next = drops_made = 0;
+	memset (drops_units, 0, sizeof (drops_units));
 }
 
 // While the mission's entities spawn: the monsters the director may need are made once and removed, so their
@@ -1864,6 +2040,11 @@ void SV_Director_MapLoad (void)
 		return;
 	dir.armed = true;
 	dir.obj_key = -1;
+	drop_rng = (terrain_active->seed ^ 0x5bd1e995u) * 2246822519u + 1u;
+	if (!drop_rng)
+		drop_rng = 1;
+	if (!ModelPrecached ("progs/backpack.mdl") && COM_FileExists ("progs/backpack.mdl", NULL))
+		SV_Precache_Model ("progs/backpack.mdl"); // the progs' worldspawn has it already
 	for (int i = 0; i < NUM_TYPES; ++i)
 	{
 		const dtype_t *ty = &dtypes[i];
@@ -2232,6 +2413,8 @@ void SV_Director_Init (void)
 	Cvar_RegisterVariable (&director_quiet);
 	Cvar_RegisterVariable (&director_near);
 	Cvar_RegisterVariable (&director_trace);
+	Cvar_RegisterVariable (&drop_chance);
+	Cvar_RegisterVariable (&drop_ratio);
 	Cmd_AddCommand ("director_walk", Director_Walk_f);
 	Cmd_AddCommand ("director_status", Director_Status_f);
 	Cmd_AddCommand ("director_swarm", Director_Swarm_f);

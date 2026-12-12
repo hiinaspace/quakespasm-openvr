@@ -441,6 +441,7 @@ void SV_Director_Frame (void);	 // once a server frame, after the entities have 
 void SV_Director_Damage (struct edict_s *ent); // the player's dmg_take/dmg_save/dmg_inflictor, just before the engine clears them
 void SV_Director_LoadingSave (void); // a saved game is being loaded over this map: targets already down are not news
 const char *SV_Director_MonsterKind (const struct edict_s *ent); // telemetry: the director type of a monster it spawned, else NULL
+qboolean	SV_Director_IsKillDrop (const struct edict_s *ent);  // telemetry: a backpack the director dropped for a kill
 int SV_Director_TelState (const char **phase, int *live, float *pressure, float *target, double *mission_t); // telemetry; 0 when idle
 /* sv_terrain.c: what the director reads and the few things it touches */
 terrain_nav_t *SV_Terrain_DirectorNav (unsigned *version);
