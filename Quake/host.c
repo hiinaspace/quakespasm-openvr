@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // host.c -- coordinates spawning and killing of local servers
 
 #include "quakedef.h"
+#include "telemetry.h"
 #include "sv_hub.h"
 #include "terrain.h"
 #include "addon_catalog.h"
@@ -828,6 +829,7 @@ void Host_ShutdownServer (qboolean crash)
 	if (!sv.active)
 		return;
 
+	Tel_SvMapEnd (crash ? "crash" : "shutdown");
 	sv.active = false;
 
 	// stop all client sounds immediately
@@ -1043,8 +1045,7 @@ void Host_ServerFrame (void)
 	const double think0 = sv_speeds_think_ms, build0 = sv_speeds_build_ms;
 
 	SV_CoopFriendlyFireReset ();
-	if (slow_debug)
-		s0 = Sys_DoubleTime ();
+	s0 = Sys_DoubleTime (); // the split is also telemetry's (/server/perf) and sv_framestats
 	if (sv_speeds.value)
 		t0 = Sys_DoubleTime ();
 
@@ -1059,8 +1060,7 @@ void Host_ServerFrame (void)
 
 	// read client messages
 	SV_RunClients ();
-	if (slow_debug)
-		s1 = Sys_DoubleTime ();
+	s1 = Sys_DoubleTime ();
 
 	if (sv_speeds.value)
 		t1 = Sys_DoubleTime ();
@@ -1070,15 +1070,13 @@ void Host_ServerFrame (void)
 	if (!sv.paused && (svs.maxclients > 1 || key_dest == key_game))
 	{
 		SV_Physics ();
-		if (slow_debug)
-			s2 = Sys_DoubleTime ();
+		s2 = Sys_DoubleTime ();
 		SV_FinishPrivateUsercmds ();
 		Host_AutosaveFrame ();
 	}
-	if (slow_debug && !s2)
+	if (!s2)
 		s2 = Sys_DoubleTime ();
-	if (slow_debug)
-		s3 = Sys_DoubleTime ();
+	s3 = Sys_DoubleTime ();
 
 	SV_Hub_Frame (); // also while a finished Karst Survey has the world frozen
 
@@ -1115,9 +1113,13 @@ void Host_ServerFrame (void)
 
 	// send all messages to the clients
 	SV_SendClientMessages ();
+	s4 = Sys_DoubleTime ();
+	{
+		const double split[5] = {(s4 - s0) * 1000.0, (s1 - s0) * 1000.0, (s2 - s1) * 1000.0, (s3 - s2) * 1000.0, (s4 - s3) * 1000.0};
+		Tel_SvFrame (split);
+	}
 	if (slow_debug)
 	{
-		s4 = Sys_DoubleTime ();
 		if ((s4 - s0) * 1000.0 >= sv_private_queue_debug.value * 50.0)
 			Con_Printf ("slowframe: %.1f ms | clients %.1f | physics %.1f (thinks %.1f build %.1f, needs sv_speeds) | autosave/finish %.1f | rest+send %.1f | %d edicts\n",
 				(s4 - s0) * 1000.0, (s1 - s0) * 1000.0, (s2 - s1) * 1000.0,
@@ -1499,6 +1501,8 @@ static void _Host_Frame (double time)
 		Con_Printf ("%5.2f tot %5.2f server %5.2f gfx %5.2f snd\n", pass1 + pass2 + pass3, pass1, pass2, pass3);
 	}
 
+	if (!isDedicated)
+		Tel_ClFrame ();
 	host_framecount++;
 }
 
@@ -1731,6 +1735,7 @@ void Host_Shutdown (void)
 	}
 	isdown = true;
 	Host_SavegameDrain ();
+	Tel_Shutdown (); // close the telemetry files cleanly
 
 	// keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;

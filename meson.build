@@ -306,6 +306,8 @@ srcs = [
     'Quake/sv_terrain.c',
     'Quake/sv_flight.c',
     'Quake/sv_director.c',
+    'Quake/telemetry.c',
+    'Quake/telemetry_mcap.c',
     'Quake/sv_hub.c',
     'Quake/sv_terrain_lava.c',
     'Quake/sv_terrain_worm.c',

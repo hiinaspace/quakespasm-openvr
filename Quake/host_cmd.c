@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
+#include "telemetry.h"
 #include "sv_hub.h"
 #include "terrain.h"
 extern cvar_t sv_autosave, sv_autosave_interval;
@@ -1826,6 +1827,7 @@ static void Host_Reconnect_f (void)
 	if (cls.demoplayback) // cross-map demo playback fix from Baker
 		return;
 
+	Tel_ClReconnect (); // the next level's demo (tel_demo) and a level_change event
 	if (key_dest == key_game)
 		IN_Activate ();
 	SCR_BeginLoadingPlaque ();
@@ -3669,6 +3671,7 @@ static void Host_Loadgame_f (void)
 		SV_SpawnServer (mapname);
 	SV_Workshop_LoadingSave (); // the saved edicts replace whatever the workshop tools were tracking
 	SV_Enemies_LoadingSave ();	// and whatever the cave's enemies were
+	SV_Director_LoadingSave (); // the mission's targets already down are not news to the director
 	SV_Ruins_LoadingSave ();	// and where the buildings stand
 	SV_Festive_LoadingSave (); // and which models the festive dressing uses
 

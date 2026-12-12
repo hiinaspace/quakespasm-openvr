@@ -439,6 +439,9 @@ void SV_Director_NewMap (void);	 // a map is about to load: ends the mission's t
 void SV_Director_MapLoad (void); // a Karst mission's entities exist: arms the director
 void SV_Director_Frame (void);	 // once a server frame, after the entities have run
 void SV_Director_Damage (struct edict_s *ent); // the player's dmg_take/dmg_save/dmg_inflictor, just before the engine clears them
+void SV_Director_LoadingSave (void); // a saved game is being loaded over this map: targets already down are not news
+const char *SV_Director_MonsterKind (const struct edict_s *ent); // telemetry: the director type of a monster it spawned, else NULL
+int SV_Director_TelState (const char **phase, int *live, float *pressure, float *target, double *mission_t); // telemetry; 0 when idle
 /* sv_terrain.c: what the director reads and the few things it touches */
 terrain_nav_t *SV_Terrain_DirectorNav (unsigned *version);
 int	   SV_Terrain_KarstState (unsigned *dead, int targets[2], int *beacon);

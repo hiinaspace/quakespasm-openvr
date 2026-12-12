@@ -47,6 +47,17 @@ static int receivedDuplicateCount = 0;
 static int shortPacketCount = 0;
 static int droppedDatagrams;
 
+// telemetry.c: the counters above (sent, resent, received, duplicates, dropped, short)
+void Datagram_Stats (int out[6])
+{
+	out[0] = packetsSent;
+	out[1] = packetsReSent;
+	out[2] = packetsReceived;
+	out[3] = receivedDuplicateCount;
+	out[4] = droppedDatagrams;
+	out[5] = shortPacketCount;
+}
+
 // cvars controlling dpmaster support:
 // our servers might as well claim to be 'FTE-Quake' servers. this means FTE can see us, we can see FTE (when its pretending to be nq).
 // we additionally look for 'DarkPlaces-Quake' servers too, because we can, but most of those servers will be using dpp7 and will (safely) not respond to our

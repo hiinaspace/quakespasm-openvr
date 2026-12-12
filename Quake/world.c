@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "pmove.h"
 #include "terrain.h"
+#include "telemetry.h"
 #include "coop_inventory_policy.h"
 /* world.c defines its own legacy VectorNegate macro below. */
 #undef VectorNegate
@@ -3131,6 +3132,7 @@ static void SV_TouchLinks (edict_t *ent)
 		const int resetinv_items = (int)ent->v.items;
 		const float resetinv_moditems = SV_CoopResetInvModItems (ent);
 		VectorCopy (ent->v.origin, origin_before);
+		Tel_SvTouchBegin (touch, ent); // pickups: what the touch gave (telemetry.c)
 		if (coop_inventory_client)
 		{
 			sv_coop_boots_touch_t boots_before;
@@ -3141,6 +3143,7 @@ static void SV_TouchLinks (edict_t *ent)
 		}
 		else
 			PR_ExecuteProgram (touch->v.touch);
+		Tel_SvTouchEnd (touch, ent);
 		SV_CoopResetInvTouch (touch, ent, resetinv_items, resetinv_moditems);
 		SV_RecordRecentTeleportTrigger (touch, ent, origin_before,
 			executed_teleport);

@@ -78,6 +78,7 @@ void Spatial_ResetSelf(void);
 int Spatial_ReplaceRoom(sa_geometry_t *geometry);
 void Spatial_ClearWorld(void);
 void Spatial_RoomStats(sa_room_stats_t *stats);
+int Spatial_GetStats(sa_stats_t *stats); /* telemetry: renderer counters, 0 when inactive */
 
 #else
 

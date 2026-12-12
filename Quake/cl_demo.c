@@ -757,6 +757,34 @@ void CL_Record_f (void)
 
 /*
 ====================
+CL_Demo_Open
+
+Starts recording to <gamedir>/<relname>.dem from the next message on, without the signon replay of
+"record" (telemetry.c calls it before a connection or a level's signon starts, so the file begins with
+the server's own signon). Returns false when the file cannot be made.
+====================
+*/
+qboolean CL_Demo_Open (const char *relname)
+{
+	char name[MAX_OSPATH];
+	if (cls.demoplayback || cls.demorecording)
+		return false;
+	q_snprintf (name, sizeof (name), "%s/%s.dem", com_gamedir, relname);
+	cls.demofile = Sys_fopen (name, "wb");
+	if (!cls.demofile)
+	{
+		Con_Printf ("ERROR: couldn't create %s\n", name);
+		return false;
+	}
+	cls.forcetrack = -1;
+	fprintf (cls.demofile, "%i\n", cls.forcetrack);
+	cls.demorecording = true;
+	Con_Printf ("Recording to %s.dem\n", relname);
+	return true;
+}
+
+/*
+====================
 CL_Resume_Record
 
 Keep recording demo after loading a savegame

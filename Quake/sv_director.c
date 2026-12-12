@@ -8,6 +8,7 @@
  */
 #include "quakedef.h"
 #include "terrain.h"
+#include "telemetry.h"
 #include <time.h>
 
 static cvar_t terrain_director = {"terrain_director", "1", CVAR_NONE};			   // master switch
@@ -124,6 +125,7 @@ static struct
 	double	 next_swarm, warn_at;
 	qboolean warned;
 	unsigned dead_seen;
+	qboolean from_save; // the map was loaded from a saved game (SV_Director_LoadingSave)
 	qboolean return_leg;
 	double	 spawn_second_t;
 	int		 spawn_second_n;
@@ -261,11 +263,15 @@ static void J_Num (const char *key, double v, int digits)
 
 static void J_End (void)
 {
-	if (dir.file && jlen > 0)
+	if (jlen > 0)
 	{
 		jbuf[jlen] = 0;
-		fprintf (dir.file, "%s}\n", jbuf);
-		fflush (dir.file);
+		if (dir.file)
+		{
+			fprintf (dir.file, "%s}\n", jbuf);
+			fflush (dir.file);
+		}
+		Tel_SvDirectorRecord (jbuf); // the same record in the session's MCAP (telemetry.c), when one is open
 	}
 	jlen = 0;
 }
@@ -1491,6 +1497,14 @@ static void Begin (void)
 	dir.next_swarm = director_swarm.value > 0 ? qcvm->time + q_max (director_swarm.value, 40.0f) : 0.0;
 	dir.warned = false;
 	dir.dead_seen = 0;
+	if (dir.from_save)
+	{
+		// a reloaded save: the targets already down are not news, so their waves are not bought again
+		unsigned dead = 0;
+		SV_Terrain_KarstState (&dead, NULL, NULL);
+		dir.dead_seen = dead;
+		dir.return_leg = (dead & 3) == 3;
+	}
 	dir.rng = (terrain_active ? terrain_active->seed : 1u) * 2654435761u + 0x9e3779b9u;
 	if (!dir.rng)
 		dir.rng = 1;
@@ -1512,6 +1526,8 @@ static void Begin (void)
 	J_Int ("recipe", SV_Terrain_KarstState (NULL, NULL, NULL));
 	J_Int ("skill", (int)skill.value);
 	J_Int ("players", dir.nplayers);
+	J_Int ("from_save", dir.from_save);
+	J_Int ("dead_at_start", (long)dir.dead_seen);
 	J_Str ("date", stamp);
 	J_Add (",\"cvars\":{\"min\":%g,\"max\":%g,\"behind\":%g,\"relax\":%g,\"peak\":%g,\"swarm\":%g,\"reclaim\":%g,\"max_live\":%g,\"budget\":%g,\"tokens\":%g,\"rate\":%g,\"quiet\":%g,\"near\":%g}",
 		director_min.value, director_max.value, director_behind.value, director_relax.value, director_peak.value, director_swarm.value,
@@ -1535,6 +1551,7 @@ static void Tick (void)
 	if (!nav)
 		return;
 	Players (nav);
+	PlayersWatch (); // before the return below: a solo player's death leaves no live player, and must still be seen
 	if (!LivePlayers ())
 		return;
 	if (!dir.active)
@@ -1547,7 +1564,6 @@ static void Tick (void)
 	dir.last_tick = qcvm->time;
 	FieldsRefresh (nav, version, false);
 	ObjectiveRefresh (nav, false);
-	PlayersWatch ();
 	ScanMonsters (nav);
 	DamageFlush ();
 	if (dt > 0 && dt < 5.0)
@@ -1866,6 +1882,35 @@ void SV_Director_MapLoad (void)
 	for (int i = 0; i < NUM_TYPES; ++i)
 		n += dir.avail[i];
 	Con_Printf ("director: armed, %d of %d types available\n", n, NUM_TYPES);
+}
+
+// A saved game is being loaded over this map (Host_Loadgame_f, after the map spawned): the mission's
+// targets may already be down, which Begin must not take as news.
+void SV_Director_LoadingSave (void)
+{
+	dir.from_save = true;
+}
+
+// Telemetry (telemetry.c): the director's type name for a monster it spawned, NULL for any other edict.
+const char *SV_Director_MonsterKind (const edict_t *ent)
+{
+	const int e = NUM_FOR_EDICT ((edict_t *)ent);
+	if (e < mons_cap && mons[e].ent == ent && mons[e].managed)
+		return dtypes[mons[e].type].name;
+	return NULL;
+}
+
+// Telemetry: the director's state, 0 when no mission runs.
+int SV_Director_TelState (const char **phase, int *live, float *pressure, float *target, double *mission_t)
+{
+	if (!dir.active)
+		return 0;
+	*phase = dir.ended ? "ended" : phase_names[dir.phase];
+	*live = dir.live;
+	*pressure = dir.pressure;
+	*target = dir.target;
+	*mission_t = MissionTime ();
+	return 1;
 }
 
 /* ---------------------------------------------------------------------------------------------

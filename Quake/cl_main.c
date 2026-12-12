@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "terrain.h"
+#include "telemetry.h"
 #include "addon_catalog.h"
 #include "snd_spatial_world.h"
 #include "bgmusic.h"
@@ -539,6 +540,7 @@ void CL_Disconnect (void)
 		CL_StopPlayback ();
 	else if (cls.state == ca_connected)
 	{
+		Tel_ClDisconnect ();
 		if (cls.demorecording)
 			CL_Stop_f ();
 
@@ -1433,6 +1435,7 @@ void CL_EstablishConnection (const char *host, unsigned int legacy_qsvr)
 	}
 
 	CL_Disconnect ();
+	Tel_ClConnecting (); // with tel_demo 1, the first map's demo starts before the connection
 	/* Normal host frames own input/XR and progress. Do not freeze them for retries. */
 	SCR_EndStartupLoadingPlaque ();
 	SCR_EndLoadingPlaque ();
@@ -1882,6 +1885,7 @@ void CL_SignonReply (void)
 	case 4:
 		SCR_EndLoadingPlaque (); // allow normal screen updates
 		M_CloseMainMenuForGame ();
+		Tel_ClSignon ();
 		break;
 	}
 }

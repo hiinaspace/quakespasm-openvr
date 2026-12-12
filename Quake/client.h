@@ -599,6 +599,7 @@ int	 CL_GetMessage (void);
 void CL_Seek_f (void);
 
 void CL_Stop_f (void);
+qboolean CL_Demo_Open (const char *relname); // telemetry.c: start a demo file without the mid-map signon replay
 void CL_Record_f (void);
 void CL_PlayDemo_f (void);
 void CL_TimeDemo_f (void);

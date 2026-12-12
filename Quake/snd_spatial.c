@@ -999,6 +999,16 @@ void Spatial_ClearWorld(void)
 	SA_DestroyRoom(detached);
 }
 
+int Spatial_GetStats(sa_stats_t *stats)
+{
+	if (!spatial_renderer)
+		return 0;
+	SNDDMA_LockBuffer();
+	SA_GetStats(spatial_renderer, stats);
+	SNDDMA_Submit();
+	return 1;
+}
+
 void Spatial_RoomStats(sa_room_stats_t *stats)
 {
 	if (!stats)

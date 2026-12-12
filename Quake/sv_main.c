@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <errno.h>
 #include "quakedef.h"
+#include "telemetry.h"
 #include "sv_hub.h"
 #include "terrain.h"
 #include "skyroom_metadata.h"
@@ -3229,6 +3230,7 @@ void SV_Init (void)
 
 	SV_Terrain_Init ();
 	SV_Hub_Init ();
+	Tel_Init ();
 	SV_Giant_Init ();
 
 	// FTE optimized world geometry checks
@@ -4659,6 +4661,7 @@ void SV_WriteDamageToMessage (edict_t *ent, sizebuf_t *msg)
 	{
 		SV_Flight_Damage (ent); // before the values are cleared below
 		SV_Director_Damage (ent);
+		Tel_SvPlayerDamage (ent);
 		other = PROG_TO_EDICT (ent->v.dmg_inflictor);
 		MSG_WriteByte (msg, svc_damage);
 		// damages are only 1 byte, clamp their vavlue
@@ -6536,6 +6539,7 @@ void SV_SpawnServer (const char *server)
 	SCR_CenterPrintClear ();
 
 	Con_DPrintf ("SpawnServer: %s\n", server);
+	Tel_SvMapEnd ("map_change"); // the old map's telemetry, while its state is still there
 	sv_coop_resetinv.valid = false;
 	svs.changelevel_issued = false; // now safe to issue another
 
@@ -6761,6 +6765,7 @@ void SV_SpawnServer (const char *server)
 	}
 
 	Con_DPrintf ("Server spawned.\n");
+	Tel_SvMapStart (); // the new map's telemetry file (docs/telemetry.md)
 
 	if (sv.mapchecks.active)
 		SV_PrintMapChecklist ();
