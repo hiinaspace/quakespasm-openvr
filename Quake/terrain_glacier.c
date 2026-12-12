@@ -860,6 +860,7 @@ typedef struct
 	bool	 shape, braids, decor, windows, rift_galleries, terraces, nooks, formations;
 	double	 half[3]; // region half extents in the layout frame
 	int		 turn;
+	bool	 big; // a region wider than drgbox's (the drgbig shell): one more gallery, larger and taller rooms
 } gparams_t;
 
 static int AddNode (gmission_t *m, int role, int arche, int tier)
@@ -1044,6 +1045,8 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		gnode_t *n = &m->nodes[i];
 		n->R = Rr (R, glacier_arch[n->arche].r0, glacier_arch[n->arche].r1);
 		n->ax = glacier_arch[n->arche].ax, n->ay = glacier_arch[n->arche].ay, n->H = glacier_arch[n->arche].H;
+		if (P->big && n->role == R_GALLERY)
+			n->R *= 1.35, n->H *= 1.25;
 		n->reff = n->R * Maxd (n->ax, n->ay);
 		n->z0 = -n->tier * TIER_DZ;
 		if (n->role == R_HUB)
@@ -4171,6 +4174,10 @@ static void Params (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], un
 	P->turn = (int)((t->seed - 1u) & 3);
 	for (int a = 0; a < 3; ++a)
 		P->half[a] = t->size[a] * TERRAIN_CHUNK_UNITS / 2.0;
+	// Only a region wider than drgbox's 7 chunks (the holdout's drgbig shell) changes: drgbox caves stay as they were.
+	P->big = t->size[0] > 7 || t->size[1] > 7;
+	if (P->big)
+		P->galleries = 4;
 	if (P->turn & 1)
 	{
 		const double h = P->half[0];
