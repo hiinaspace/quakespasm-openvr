@@ -403,6 +403,7 @@ With `developer 1` the seal props print where they stand.
 | `vr_workshop_holster_down`, `_right`, `_forward` | 0.62, 0.2, 0.05 | client side: where the holster sits, metres under the eyes, to the weapon-hand side (the left hip when left-handed) and ahead of the body |
 | `vr_workshop_holster_mode`, `vr_workshop_holster_debug` | 0, 0 | client side: 0 hold the grip to keep the grapple out, 1 toggle (grip in the zone draws, the next grip in the zone puts it back); debug 1 prints grip, distance and zone once a second |
 | `r_terrain_ambient`, `r_terrain_lamp`, `r_terrain_dlights`, `r_terrain_biome` | | look |
+| `terrain_toss_unstick` | 1 | grenades and other thrown things: the trace's surface test and the safety net (see "Thrown things"); 0 the old behaviour |
 
 Debug commands: `terrain_probe`, `terrain_ents`, `terrain_wake`, `terrain_dig`, `terrain_fill`,
 `terrain_spawn`, `terrain_bench`, `terrain_clhash`.
@@ -434,6 +435,28 @@ See `docs/flight.md`. Start one with `tests/flight-desktop.sh`.
   `festive_arena.gdb` puts a grunt, an enforcer, an ogre and the three robots down in the arena
   and photographs them, then fires the seal (the weapon model printed is `v_seal.mdl`) and lets
   them fight (the laser count shows the robots' bursts).
+
+## Thrown things
+
+Grenades, backpacks and gibs used to stick in the terrain: a grenade the collision mesh stopped just in front of
+a wall read as inside the field on the next frame (the mesh's triangles sit up to a few units off the field's zero
+surface), its trace started solid with no plane, and it hung there for good. Three changes, all behind
+`terrain_toss_unstick` (1):
+
+- `Terrain_TraceBox` and `Terrain_BoxOverlaps` (`terrain.c`) decide a centre that reads only shallowly inside
+  (less than 8 units) by the mesh: the box is swept in from just outside along the field's gradient, and only a
+  triangle in the way makes it solid. Deeper readings are solid as before. Generation and the op log do not
+  use it, so cave hashes are unchanged; players and monsters get the same test.
+- `sv_terrain_toss.c` remembers where each toss entity was last free; a move that ends inside the terrain
+  pushes it out along the gradient, else puts it back there with its speed taken away (after quakevr's
+  `keepInWorld`), at most 8 times in a row.
+- A toss entity resting on the world falls again when the terrain under it is dug away.
+
+`terrain_toss_test spawn <n> [seed] | mark | report | clear` throws test grenades (no touch, no explosion) at
+the walls and reports how many stopped inside, in mid-air or held still with speed; `tests/terrain_toss_check.sh
+[n] [seeds]` runs it on a dedicated server with the setting off and on. `terrain_look_find` and
+`terrain_flare_ahead` place the camera and a flare for `tests/terrain_look.gdb`, which renders before/after
+stills of the look changes.
 
 ## Known gaps
 

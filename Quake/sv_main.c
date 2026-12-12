@@ -3230,6 +3230,7 @@ void SV_Init (void)
 
 	SV_Terrain_Init ();
 	SV_Hub_Init ();
+	SV_Terrain_TossInit ();
 	Tel_Init ();
 	SV_Giant_Init ();
 
@@ -6727,6 +6728,7 @@ void SV_SpawnServer (const char *server)
 	ED_LoadFromFile (SV_Terrain_MapEntities (qcvm->worldmodel->entities));
 	SV_Terrain_PlaceEntities ();
 	SV_Hub_NewMap ();
+	SV_Terrain_TossNewMap ();
 	SV_Giant_PlaceEntities ();
 
 	sv.active = true;

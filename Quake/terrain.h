@@ -221,6 +221,11 @@ typedef struct
 int Terrain_TraceBox (const terrain_t *t, const float start[3], const float mins[3], const float maxs[3], const float end[3], terrain_hit_t *hit);
 int Terrain_BoxOverlaps (const terrain_t *t, const float origin[3], const float mins[3], const float maxs[3]);
 int Terrain_PointSolid (const terrain_t *t, const float p[3]);
+extern int terrain_trace_surface_test; // 1: shallow start-solid readings are decided by the collision mesh (terrain.c)
+void	   SV_Terrain_TossInit (void);
+void	   SV_Terrain_TossNewMap (void);
+int		   SV_Terrain_TossFrame (struct edict_s *ent, int startsolid); // sv_terrain_toss.c: the safety net after a toss move
+int		   SV_Terrain_TossGroundGone (struct edict_s *ent);		   // a resting toss entity's terrain floor was dug away
 
 // The one terrain region the running game collides with, or NULL. Owned by the client module for now.
 // Walking navigation grid over a region (see terrain.c). Cells are TERRAIN_NAV_CELL units.

@@ -12900,7 +12900,7 @@ static void SV_Physics_Toss (edict_t *ent, qboolean think_already_ran)
 	// Release toss entities whose recorded support is no longer valid.
 	if ((int)ent->v.flags & FL_ONGROUND)
 	{
-		if (SV_TossGroundIsValid (ent))
+		if (SV_TossGroundIsValid (ent) && !SV_Terrain_TossGroundGone (ent)) // (a dug-away terrain floor: fall again)
 			return;
 		ent->v.flags = (int)ent->v.flags & ~FL_ONGROUND;
 		ent->v.groundentity = 0;
@@ -12922,6 +12922,10 @@ static void SV_Physics_Toss (edict_t *ent, qboolean think_already_ran)
 	trace = SV_PushEntityTo (ent, end, true);
 
 	if (ent->free)
+		return;
+
+	// the terrain's safety net: remembers where the entity was last free, frees it when it ends up inside
+	if (SV_Terrain_TossFrame (ent, trace.startsolid || trace.allsolid))
 		return;
 
 	if (trace.fraction == 1)

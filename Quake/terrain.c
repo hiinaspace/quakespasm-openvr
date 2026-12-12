@@ -2016,6 +2016,60 @@ int Terrain_PointSolid (const terrain_t *t, const float p[3])
 	return Terrain_SampleWorld (t, p) < 0.0f;
 }
 
+/*
+The surface test the traces start with. The field's sign alone disagrees with the collision mesh near the
+surface: the mesh's triangles join averaged edge crossings and sit up to a few units off the trilinear zero
+set, so a box the mesh stopped 1/32 unit in front of a triangle can read inside on the next frame. Its trace
+then started solid, with no plane, and a grenade or a backpack never moved again. With this on, a centre that
+reads only shallowly inside is decided by the mesh itself: the box is swept in from a point just outside along
+the field's gradient; if a triangle stops it before it reaches the centre, the centre is behind the mesh
+(inside), else it is in front of it (free). Deeper readings stay solid. Generation and the op log do not use it.
+*/
+int terrain_trace_surface_test = 1;
+#define TRACE_SURFACE_DEPTH 8.0f // readings shallower than this are decided by the mesh
+
+static int SweepTriangle (void *ctx, const float *a, const float *b, const float *c);
+static int ForEachTriangle (const terrain_t *t, const float bmin[3], const float bmax[3], trace_grid_t *g, trace_tri_fn fn, void *ctx);
+
+static int Terrain_StartSolid (const terrain_t *t, const float center[3], const float half[3])
+{
+	const float d = Terrain_SampleWorld (t, center);
+	if (d >= 0.0f)
+		return 0;
+	if (!terrain_trace_surface_test || d <= -TRACE_SURFACE_DEPTH)
+		return 1;
+	float g[3];
+	for (int a = 0; a < 3; ++a)
+	{
+		float p[3] = {center[0], center[1], center[2]}, q[3] = {center[0], center[1], center[2]};
+		p[a] += 2.0f;
+		q[a] -= 2.0f;
+		g[a] = Terrain_SampleWorld (t, p) - Terrain_SampleWorld (t, q);
+	}
+	const float len = sqrtf (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+	if (len < 1e-6f)
+		return 1;
+	static _Thread_local trace_grid_t grid;
+	sweep_t							  sw;
+	float							  bmin[3], bmax[3];
+	const float						  out = -d + 4.0f;
+	for (int a = 0; a < 3; ++a)
+	{
+		sw.half[a] = half[a];
+		sw.center[a] = center[a] + g[a] / len * out;
+		sw.move[a] = center[a] - sw.center[a];
+		bmin[a] = (sw.center[a] < center[a] ? sw.center[a] : center[a]) - half[a] - 1.0f;
+		bmax[a] = (sw.center[a] > center[a] ? sw.center[a] : center[a]) + half[a] + 1.0f;
+	}
+	if (Terrain_SampleWorld (t, sw.center) <= 0.0f)
+		return 1;
+	sw.best = 2.0f;
+	sw.hit = 0;
+	if (ForEachTriangle (t, bmin, bmax, &grid, SweepTriangle, &sw) < 0)
+		return 1;
+	return sw.hit && sw.best < 1.0f;
+}
+
 int Terrain_BoxOverlaps (const terrain_t *t, const float origin[3], const float mins[3], const float maxs[3])
 {
 	static _Thread_local trace_grid_t grid;
@@ -2028,7 +2082,7 @@ int Terrain_BoxOverlaps (const terrain_t *t, const float origin[3], const float 
 		bmin[i] = sw.center[i] - sw.half[i];
 		bmax[i] = sw.center[i] + sw.half[i];
 	}
-	if (Terrain_PointSolid (t, sw.center))
+	if (Terrain_StartSolid (t, sw.center, sw.half))
 		return 1;
 	return ForEachTriangle (t, bmin, bmax, &grid, OverlapTriangle, &sw) != 0;
 }
@@ -2046,7 +2100,7 @@ int Terrain_TraceBox (const terrain_t *t, const float start[3], const float mins
 		center[i] = start[i] + (maxs[i] + mins[i]) * 0.5f;
 		delta[i] = end[i] - start[i];
 	}
-	if (Terrain_PointSolid (t, center))
+	if (Terrain_StartSolid (t, center, sw.half))
 	{
 		hit->startsolid = 2;
 		hit->fraction = 0.0f;
