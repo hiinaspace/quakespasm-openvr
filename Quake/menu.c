@@ -1243,7 +1243,7 @@ static const struct { const char *label, *cvar; int min, max, step, initial; uns
 	[KM_RANDOM] = {"Randomize seed"},
 	[KM_SKILL] = {"Difficulty", "skill", 0, 3, 1, 1},
 	[KM_PLAYERS] = {"Players", NULL, 1, 4, 1, 1},
-	[KM_FIENDS] = {"Crawling fiends", "terrain_karst_fiends", 0, 24, 1, 12},
+	[KM_FIENDS] = {"Crawling fiends", "terrain_karst_fiends", 0, 24, 1, 4},
 	[KM_SHAPE] = {"Cave shape >"},
 	[KM_ICE] = {"Ice and floors >"},
 	[KM_RESET] = {"Restore defaults"},

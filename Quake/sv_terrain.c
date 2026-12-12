@@ -28,7 +28,8 @@ static cvar_t sv_relief_cvars[RELIEF_PARAM_COUNT] = {
 static int sv_relief[RELIEF_PARAM_COUNT];
 static cvar_t karst_features = {"terrain_karst_features", "63", CVAR_NONE};
 static cvar_t karst_finale = {"terrain_karst_finale", "1", CVAR_NONE};
-static cvar_t karst_fiends = {"terrain_karst_fiends", "12", CVAR_NONE};
+static cvar_t karst_fiends = {"terrain_karst_fiends", "4", CVAR_NONE};
+static cvar_t karst_roster_cap = {"terrain_karst_roster", "14", CVAR_NONE}; // monsters the full Karst recipes place (the two targets included); the director brings the rest
 static cvar_t karst_fiend_health = {"terrain_karst_fiend_health", "65", CVAR_NONE};
 static cvar_t karst_fiend_speed = {"terrain_karst_fiend_speed", "0.42", CVAR_NONE};
 static cvar_t karst_ground_normal = {"terrain_karst_ground_normal", "0.74", CVAR_NONE};
@@ -2122,7 +2123,9 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		karst_from_start = NULL;
 		karst_start_nav = NULL;
 	}
-	static const char *regular[] = {"monster_knight", "monster_army", "monster_dog", "monster_ogre", "monster_army", "monster_knight"};
+	// The roster's ordinary draw: knights, ogres and a few dogs (the shotgun grunt slot is a knight with
+	// terrain_roster_grunts 0). The director spawns the rest of a mission's monsters (docs/director.md).
+	static const char *regular[] = {"monster_knight", "monster_army", "monster_ogre", "monster_dog", "monster_ogre", "monster_knight"};
 	static const int galleries[] = {KARST_LOWER, KARST_UPPER, KARST_JUNCTION};
 	karst_vault_spot_t sites[3][KARST_VAULT_SPOTS];
 	int site_counts[3] = {0};
@@ -2167,19 +2170,22 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 	}
 	vec3_t occupied[41];
 	int ordinary = 0, emitted = 0;
-	const int fiends = isfinite (karst_fiends.value) ? (int)CLAMP (0.0f, karst_fiends.value, 24.0f) : 12;
-	for (int i = 0; i < 41; ++i)
+	// terrain_karst_roster caps the placed monsters (41 before the director took over the pacing)
+	const int roster = isfinite (karst_roster_cap.value) ? (int)CLAMP (2.0f, karst_roster_cap.value, 41.0f) : 14;
+	const int regulars = roster - 2;
+	const int fiends = q_min (regulars, isfinite (karst_fiends.value) ? (int)CLAMP (0.0f, karst_fiends.value, 24.0f) : 4);
+	for (int i = 0; i < roster; ++i)
 	{
 		const int room = i % 3;
 		const int *center = layout.point[galleries[room]];
 		const unsigned salt = terrain_active->seed * 1812433253u + (unsigned)i * 2246822519u;
 		const char *target = i == 0 ? "karst_lower_target" : i == 1 ? "karst_upper_target" : NULL;
 		const char *kind = i == 0 ? "monster_ogre" : i == 1 ? "monster_hell_knight" : regular[(salt >> 16) % (sizeof (regular) / sizeof (*regular))];
-		const qboolean crawler = !target && (ordinary + 1) * fiends / 39 != ordinary * fiends / 39;
+		const qboolean crawler = !target && regulars > 0 && (ordinary + 1) * fiends / regulars != ordinary * fiends / regulars;
 		if (crawler)
 			kind = "monster_demon1";
 		else if (!target && !terrain_roster_grunts.value && !strcmp (kind, "monster_army"))
-			kind = (salt >> 20) & 1 ? "monster_dog" : "monster_knight"; // terrain_roster_grunts 1 keeps the shotgun grunt
+			kind = "monster_knight"; // terrain_roster_grunts 1 keeps the shotgun grunt
 		if (!target)
 			++ordinary;
 		vec3_t spot = {0};
@@ -2206,7 +2212,7 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		VectorCopy (spot, occupied[emitted]);
 		++emitted;
 	}
-	Con_Printf ("Karst galleries: graph %d, feature mask %u, %d monsters (%d crawling fiends)\n", layout.graph, sv_karst_features, emitted, fiends);
+	Con_Printf ("Karst galleries: graph %d, feature mask %u, %d monsters (%d crawling fiends, terrain_karst_roster %d)\n", layout.graph, sv_karst_features, emitted, fiends, roster);
 	return true;
 }
 
@@ -3352,6 +3358,7 @@ void SV_Terrain_Init (void)
 	Cvar_RegisterVariable (&karst_finale);
 	Cvar_RegisterVariable (&karst_features);
 	Cvar_RegisterVariable (&karst_fiends);
+	Cvar_RegisterVariable (&karst_roster_cap);
 	Cvar_RegisterVariable (&karst_fiend_health);
 	Cvar_RegisterVariable (&karst_fiend_speed);
 	Cvar_RegisterVariable (&karst_ground_climb);

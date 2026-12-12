@@ -39,7 +39,7 @@ if (( recipe >= 4 )); then
 fi
 if (( recipe >= 5 )); then
     features="${KARST_FEATURES:-63}"
-    fiends="${KARST_FIENDS:-12}"
+    fiends="${KARST_FIENDS:-4}"
     if [[ ! "$features" =~ ^(0|[1-9][0-9]?)$ ]] || (( features > 63 )); then
         printf 'KARST_FEATURES needs an integer from 0 to 63\n' >&2
         exit 2

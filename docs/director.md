@@ -26,6 +26,12 @@ units. When pressure is under the target the director builds up to PEAK (`terrai
 adding groups), then RELAX (`terrain_director_relax` seconds of nothing new) and starts over. The target is
 `terrain_director_budget` x skill factor (0.7 + 0.3 x skill) x (55 + 28 x (players - 1)).
 
+An awake monster's threat is its type's cost from the table below, for roster monsters as well as the director's
+own (an adopted robot, saucer or yeti by its type, the rest by classname). Monsters the director never spawns
+have their own prices: ogre 30, grunt 8, enforcer 12, plain scrag 12, zombie 8; anything unknown 20. Before the
+pacing round every awake roster monster counted a flat 20, so three of them filled a solo target and the director
+hardly spawned (S's first plays: over target at 51 of 54 phase changes, 25 spawns in 5 runs).
+
 Scripted beats, each a burst of groups bought from the threat target:
 - swarm every `terrain_director_swarm` seconds (180), warned about 6 s before by a centerprint and a sound;
 - wave from behind when the first survey target dies (wave1);
@@ -37,18 +43,23 @@ No spawns in the first `terrain_director_quiet` seconds (20).
 
 | name | class | habitat | cost | group | tier | weight | max live |
 |---|---|---|---|---|---|---|---|
-| dog | monster_dog | walk | 6 | 3-5 | 0 | 30 | 12 |
-| knight | monster_knight | walk | 10 | 2-3 | 0 | 26 | 8 |
-| fiend | monster_demon1 | crawl | 8 | 2-4 | 0 | 18 | 8 |
-| hellknight | monster_hell_knight | walk | 70 | 1 | 1 | 8 | 3 |
-| saucer | monster_wizard (adopt 0) | fly | 30 | 1-2 | 1 | 10 | 4 |
-| robot2 | monster_enforcer (adopt 4) | walk | 40 | 1-2 | 1 | 8 | 4 |
-| robot0 | monster_enforcer (adopt 2) | walk | 75 | 1 | 2 | 5 | 3 |
+| dog | monster_dog | walk | 6 | 3-4 | 0 | 16 | 12 |
+| knight | monster_knight | walk | 10 | 2-3 | 0 | 18 | 8 |
+| fiend | monster_demon1 | crawl | 14 | 2-3 | 0 | 2 | 4 |
+| hellknight | monster_hell_knight | walk | 70 | 1 | 1 | 10 | 3 |
+| saucer | monster_wizard (adopt 0) | fly | 30 | 1-2 | 1 | 12 | 4 |
+| robot2 | monster_enforcer (adopt 4) | walk | 40 | 1-2 | 1 | 16 | 4 |
+| robot0 | monster_enforcer (adopt 2) | walk | 75 | 1 | 2 | 6 | 3 |
 | robot1 | monster_enforcer (adopt 3) | wide | 110 | 1 | 2 | 3 | 2 |
 | yeti | monster_shambler (adopt 1) | wide | 145 | 1 | 2 | 2 | 1 |
 
 Tier 0 is available at once, tier 1 after 75 s of mission and tier 2 after 150 s (halved for swarms and waves).
 The shotgun grunt (`monster_army`) is not in the table; see the roster section.
+
+The pacing round (2026-12-11) moved the weights away from dogs, knights and fiends (30, 26, 18 before) toward the
+ranged middle tier (hell knight, saucer, hover-disc elf), raised the fiend's cost from 8 to 14 and cut its group
+to 2-3 and its live cap to 4. The aim is a mission whose fiends, roster and director together, are near 10% of
+its monsters (the stock maps' median is 1%, their 95th percentile 11%; `reports/quake-encounter-economy`).
 
 ## Players on a platform nothing walks to
 
@@ -88,12 +99,24 @@ Arrival means the monster came within 350 units of a player (a straight measure;
 | terrain_director_quiet | 20 | seconds with no spawns after load |
 | terrain_director_near | 450 | no spawn closer than this straight distance to a player |
 | terrain_roster_grunts | 0 | 1 restores monster_army in generated caves |
+| terrain_karst_roster | 14 | monsters the full Karst recipes place, targets included (2 to 41) |
+| terrain_karst_fiends | 4 | crawling fiends among them |
 | terrain_start_clear | 1400 | path units around the start with no roster monster (0 = off) |
 
 ## Console commands
 
 `director_status`, `director_swarm` (force a swarm now), and for tests: `director_test` (tops health up),
 `director_goto <start|target0|target1|beacon>`, `director_kill <n|target0|target1>`, `director_roster`.
+
+## Roster handover (pacing round)
+
+The full Karst recipes (5 to 7) place `terrain_karst_roster` monsters (14; it was a fixed 41), the two survey
+targets included, and the director brings the rest of a mission's monsters through its pacing.
+`terrain_karst_fiends` (4, was 12) of the ordinary ones are crawling fiends. The ordinary draw is knight, ogre,
+ogre, dog, knight and the old grunt slot (a knight unless `terrain_roster_grunts 1`), so a 14 roster is the ogre
+and hell knight targets, 4 fiends and about 4 knights, 2.7 ogres and 1.3 dogs. The menu's "Crawling fiends" row
+and `tests/play-karst.sh` (`KARST_FIENDS`) default to 4 as well. `terrain_karst_roster 41 +terrain_karst_fiends
+12` gives the old roster.
 
 ## Roster changes (separate commit)
 
@@ -110,7 +133,10 @@ exclusion at all.
 `<gamedir>/flight/director-<seed>-<stamp>.jsonl`, one JSON object per line, `t` is mission seconds.
 Types: header (cvars, type table), phase, spawn (id, kind, path, side, exposed, reason, group, pos, live), burst,
 objective, swarm_warn, swarm, return_leg, arrive, death, reclaim (why, alive, exposed), stuck_visible, dmg,
-player_death, footer (duration, cycles, per-type counts, phase_secs, reclaim totals, frame_ms_mean and _max).
+player_death, footer (duration, cycles, per-type counts, phase_secs, reclaim totals,
+frame_ms_mean and _max).
+`tools/director/pacing_report.py TESTDIR...` (with `uv run --with mcap`) prints one JSON line per seed of a
+`tests/director_mission.sh` scratch folder: phases, spawns, roster, fiend share, damage and pickups by source.
 Summarise with `python3 -I tools/director/summary.py FILE...`.
 
 ## Attack tokens

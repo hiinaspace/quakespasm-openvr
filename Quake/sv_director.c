@@ -62,13 +62,14 @@ typedef struct
 
 static const dtype_t dtypes[] = {
 	// name      class                 model                 adopt habitat    cost grp  tier weight live  box
-	{"dog",		"monster_dog",		  "progs/dog.mdl",		 -1, HAB_WALK,	6,	3, 5, 0, 30, 12, {-32, -32, -24}, {32, 32, 40}},
-	{"knight",	"monster_knight",	  "progs/knight.mdl",	 -1, HAB_WALK,	10, 2, 3, 0, 26, 8,	 {-16, -16, -24}, {16, 16, 40}},
-	{"fiend",	"monster_demon1",	  "progs/demon.mdl",	 -1, HAB_CRAWL, 8,	2, 4, 0, 18, 8,	 {-32, -32, -24}, {32, 32, 64}},
-	{"hellknight", "monster_hell_knight", "progs/hknight.mdl", -1, HAB_WALK, 70, 1, 1, 1, 8, 3,	 {-16, -16, -24}, {16, 16, 40}},
-	{"saucer",	"monster_wizard",	  "progs/wizard.mdl",	 0,	 HAB_FLY,	30, 1, 2, 1, 10, 4,	 {-30, -30, -12}, {30, 30, 14}},
-	{"robot2",	"monster_enforcer",	  "progs/enforcer.mdl",	 4,	 HAB_WALK, 40, 1, 2, 1, 8, 4,	 {-16, -16, -24}, {16, 16, 40}},
-	{"robot0",	"monster_enforcer",	  "progs/enforcer.mdl",	 2,	 HAB_WALK, 75, 1, 1, 2, 5, 3,	 {-16, -16, -24}, {16, 16, 64}},
+	// pacing round (2026-12-11): fewer dogs, knights and fiends, more of the ranged mid tier; fiends cost 14
+	{"dog",		"monster_dog",		  "progs/dog.mdl",		 -1, HAB_WALK,	6,	3, 4, 0, 16, 12, {-32, -32, -24}, {32, 32, 40}},
+	{"knight",	"monster_knight",	  "progs/knight.mdl",	 -1, HAB_WALK,	10, 2, 3, 0, 18, 8,	 {-16, -16, -24}, {16, 16, 40}},
+	{"fiend",	"monster_demon1",	  "progs/demon.mdl",	 -1, HAB_CRAWL, 14, 2, 3, 0, 2,	 4,	 {-32, -32, -24}, {32, 32, 64}},
+	{"hellknight", "monster_hell_knight", "progs/hknight.mdl", -1, HAB_WALK, 70, 1, 1, 1, 10, 3,	 {-16, -16, -24}, {16, 16, 40}},
+	{"saucer",	"monster_wizard",	  "progs/wizard.mdl",	 0,	 HAB_FLY,	30, 1, 2, 1, 12, 4,	 {-30, -30, -12}, {30, 30, 14}},
+	{"robot2",	"monster_enforcer",	  "progs/enforcer.mdl",	 4,	 HAB_WALK, 40, 1, 2, 1, 16, 4,	 {-16, -16, -24}, {16, 16, 40}},
+	{"robot0",	"monster_enforcer",	  "progs/enforcer.mdl",	 2,	 HAB_WALK, 75, 1, 1, 2, 6, 3,	 {-16, -16, -24}, {16, 16, 64}},
 	{"robot1",	"monster_enforcer",	  "progs/enforcer.mdl",	 3,	 HAB_WIDE, 110, 1, 1, 2, 3, 2,	 {-32, -32, -24}, {32, 32, 64}},
 	{"yeti",	"monster_shambler",	  "progs/shambler.mdl",	 1,	 HAB_WIDE, 145, 1, 1, 2, 2, 1,	 {-32, -32, -24}, {32, 32, 64}},
 };
@@ -463,6 +464,30 @@ static qboolean IsElf (const dtype_t *ty)
 	// enforcer the engine took over) is not one
 	return ty->adopt < 2 && (!strcmp (ty->classname, "monster_army") || !strcmp (ty->classname, "monster_ogre") ||
 							 !strcmp (ty->classname, "monster_enforcer"));
+}
+
+/*
+The threat an awake monster adds. A director monster carries its type's cost; a roster (or any other)
+monster is priced by the same table, through its type name (an adopted robot, saucer or yeti) or its
+classname, plus the progs' monsters the director never spawns (the ogre and the other elves).
+*/
+static float ThreatCost (const mon_t *m, edict_t *ed)
+{
+	if (m->managed)
+		return m->cost;
+	const char *kind = SV_Enemies_KindName (ed);
+	const char *cls = PR_GetString (ed->v.classname);
+	for (int i = 0; i < NUM_TYPES; ++i)
+		if (kind ? !strcmp (kind, dtypes[i].name) : (dtypes[i].adopt < 0 && !strcmp (cls, dtypes[i].classname)))
+			return (float)dtypes[i].cost;
+	static const struct { const char *classname; int cost; } others[] = {
+		{"monster_ogre", 30}, {"monster_ogre_marksman", 30}, {"monster_army", 8}, {"monster_enforcer", 12}, {"monster_wizard", 12},
+		{"monster_zombie", 8}, {"monster_shambler", 145}, {"monster_shalrath", 60}, {"monster_tarbaby", 20}, {"monster_fish", 4},
+	};
+	for (size_t i = 0; i < sizeof (others) / sizeof (*others); ++i)
+		if (!strcmp (cls, others[i].classname))
+			return (float)others[i].cost;
+	return 20.0f; // anything else: the flat price every roster monster had before
 }
 
 static qboolean IsObjective (edict_t *ent)
@@ -909,6 +934,7 @@ static void SetPhase (int phase, const char *why)
 	J_Str ("to", phase_names[phase]);
 	J_Str ("why", why);
 	J_Num ("pressure", dir.pressure, 1);
+	J_Num ("threat", dir.threat, 1); // the awake monsters' part of the pressure (the rest is recent damage)
 	J_Num ("target", dir.target, 1);
 	J_Int ("live", dir.live);
 	J_End ();
@@ -1199,7 +1225,7 @@ static void ScanMonsters (terrain_nav_t *nav)
 			J_End ();
 		}
 		if (awake && (path >= 0.0f ? path : npd * 1.4f) <= DIR_THREAT_RING)
-			threat += m->managed ? m->cost : 20.0f;
+			threat += ThreatCost (m, ed);
 		if (awake && nranged < 64 && ed->v.health > 0 && RangedClass (PR_GetString (ed->v.classname)) && npd < 1600.0f)
 		{
 			ranged[nranged] = ed;

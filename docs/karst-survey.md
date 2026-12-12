@@ -34,7 +34,8 @@ from cave brushes. Seeds select the gallery connections, shift the tunnel mouths
 vary the gallery shapes, bends, and side routes. The two marked targets still
 gate extraction. Reaching it ends the run and opens the intermission with
 elapsed time and monsters defeated. The entry and supply hub have no enemies. At normal skill
-there are 41 monsters, including 12 lighter crawling fiends by default.
+there are 14 monsters (`terrain_karst_roster`), including 4 lighter crawling fiends by default; the spawn
+director (`docs/director.md`) brings the rest.
 
 Press **F** for a flare, **F8** to rebuild the current seed with the current
 console settings, and **F9** to go to the next seed. The axe digs. On default
