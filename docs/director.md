@@ -211,14 +211,6 @@ needs no QuakeC change, but it is lightly tested; default off.
 - `tests/karst_roster.sh [seeds]`: lists every roster monster's class and path distance from the start at load.
   `ROSTER_ARGS="+terrain_roster_grunts 1 +terrain_start_clear 0"` gives the old numbers.
 
-## Visible stalls (pacing round)
-
-Roster monsters that walk (not crawlers, not flyers) now get the same hops toward their next route cell as the
-director's walkers when they are stuck (`SV_Terrain_WalkNudge`; at most 8 while seen, 2 unseen; shooters that
-can see a player are left alone). Before, only director walkers were nudged. Stuck crawlers are still not
-nudged; out of sight they are reclaimed as before. The director's own `stuck_visible` record still needs two
-nudges, so it never lists a crawler; the session telemetry's `stuck_visible` event does.
-
 ## Known gaps
 
 Robots, yeti and some saucers often fail to arrive (stuck at spawn); see the measured numbers in the commit
