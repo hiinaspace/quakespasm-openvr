@@ -8,7 +8,7 @@
 #   c  the client fires for two seconds, bookmarks ("bookmark first mark"), the server logs bookmark 1
 #   d  the player is killed (tel_hurt, as the nearest monster; solo: no live player is left); the director's
 #      jsonl has a player_death; the client respawns
-#   e  karst_finish: the results screen counts down and returns everyone to the hub; no "queue overflow" line
+#   e  karst_finish: the results screen (game time stands still on it; events keep their wall-clock log time) counts down and returns everyone to the hub; no "queue overflow" line
 #      in the server log after "Karst Survey complete"; the countdown text is in the client's cave demo
 #   f  back on the hub the client bookmarks again, then is killed with SIGKILL; the server quits cleanly
 #   g  tests/telemetry_check.py reads every file (server ones closed, the client one not), checks the topics
@@ -87,7 +87,7 @@ jsonl="$(grep -a 'director: mission started' "$srv" | tail -1 | sed -E 's/.*tele
 n=0; while [ $n -lt 100 ] && ! grep -q '"type":"player_death"' "$jsonl" 2>/dev/null; do sleep 0.2; n=$((n + 1)); done
 grep -q '"type":"player_death"' "$jsonl" || fail "d: no player_death in $jsonl after a solo suicide"
 sleep 3
-for i in 1 2 3 4 5; do tell "+jump"; sleep 0.5; tell "-jump"; sleep 0.5; done
+for i in 1 2 3 4 5; do tell "+attack"; sleep 0.5; tell "-attack"; sleep 0.5; done
 echo "ok d: solo death in the director's jsonl ($(grep -c '"type":"player_death"' "$jsonl"))"
 
 say "karst_finish"
