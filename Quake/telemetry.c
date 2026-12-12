@@ -24,6 +24,7 @@
 #include "telemetry.h"
 #include "telemetry_mcap.h"
 #include "sv_hub.h"
+#include "sv_mission.h"
 #include <time.h>
 #include <ctype.h>
 #include "arch_def.h"
@@ -809,6 +810,7 @@ void Tel_SvMapStart (void)
 	TJ_Int (j, "seed", terrain_active ? (long)terrain_active->seed : 0);
 	TJ_Int (j, "recipe", SV_Terrain_KarstState (NULL, NULL, NULL));
 	TJ_Int (j, "hub_run", SV_Hub_RunActive ());
+	TJ_Str (j, "mission", SV_Mission_Name ());
 	TJ_Int (j, "total_monsters", (long)pr_global_struct->total_monsters);
 	TJ_Str (j, "file", COM_SkipPath (svt.path));
 	Tel_SvEventEnd (j);

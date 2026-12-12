@@ -2289,6 +2289,35 @@ void SV_Director_LoadingSave (void)
 	dir.from_save = true;
 }
 
+// Mission variants (sv_mission.c): is a mission's director running?
+qboolean SV_Director_Active (void)
+{
+	return dir.active && !dir.ended;
+}
+
+// Mission variants: a scripted beat, bought from the threat target like the waves above (side 0 ahead of the party
+// toward the objective, 1 behind it, 2 alternating). It is a wave in the footer's count.
+void SV_Director_Beat (const char *reason, float target_mult, int side)
+{
+	if (!dir.active || dir.ended || target_mult <= 0)
+		return;
+	++dir.waves;
+	AddBurst (reason, target_mult * q_max (dir.target, TargetThreat ()), side);
+}
+
+// Mission variants: a "mission" record (variant, phase, detail) in the director's file and the session telemetry.
+void SV_Director_MissionNote (const char *variant, const char *phase, const char *detail)
+{
+	if (!dir.active || dir.ended)
+		return;
+	J_Begin ("mission");
+	J_Str ("variant", variant);
+	J_Str ("phase", phase);
+	if (detail)
+		J_Str ("detail", detail);
+	J_End ();
+}
+
 // Telemetry (telemetry.c): the director's type name for a monster it spawned, NULL for any other edict.
 const char *SV_Director_MonsterKind (const edict_t *ent)
 {

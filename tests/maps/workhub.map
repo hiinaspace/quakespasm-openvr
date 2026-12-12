@@ -1,6 +1,9 @@
-// The coop hub ("Workshop hub"): a lobby with two portals. Stock entities only; the portals are
+// The coop hub ("Workshop hub"): a lobby with portals. Stock entities only; the portals are
 // trigger_changelevel volumes whose "map" is a name the engine reserves (Quake/sv_hub.c):
 //   karst_new     a new Karst Survey cave with a fresh seed
+//   vaults_new    the Vault Run (key loop with a return ambush), west wall
+//   holdout_new   the Drill Holdout in a larger glacier, east wall
+//   worm_new      the Worm Hunt in a large sphere-carved cave, south-east corner
 //   flight_first  the tasting flight (single player today)
 //   titan         the Glacier Titan finale, once enough missions are done (north wall)
 // Build (ericw-tools; textures come from the stock pak, see tests/maps/pak-textures-to-wad.py):
@@ -126,6 +129,102 @@
 ( 0 0 160 ) ( 1 0 160 ) ( 0 1 160 ) wbrick1_5 0 0 0 1 1
 ( 0 0 176 ) ( 0 1 176 ) ( 1 0 176 ) wbrick1_5 0 0 0 1 1
 }
+{
+( -480 0 0 ) ( -480 1 0 ) ( -480 0 1 ) metal5_1 0 0 0 1 1
+( -288 0 0 ) ( -288 0 1 ) ( -288 1 0 ) metal5_1 0 0 0 1 1
+( 0 -160 0 ) ( 0 -160 1 ) ( 1 -160 0 ) metal5_1 0 0 0 1 1
+( 0 32 0 ) ( 1 32 0 ) ( 0 32 1 ) metal5_1 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) metal5_1 0 0 0 1 1
+( 0 0 8 ) ( 0 1 8 ) ( 1 0 8 ) metal5_4 0 0 0 1 1
+}
+{
+( -496 0 0 ) ( -496 1 0 ) ( -496 0 1 ) wbrick1_5 0 0 0 1 1
+( -480 0 0 ) ( -480 0 1 ) ( -480 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 -176 0 ) ( 0 -176 1 ) ( 1 -176 0 ) wbrick1_5 0 0 0 1 1
+( 0 -160 0 ) ( 1 -160 0 ) ( 0 -160 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 0 1 160 ) ( 1 0 160 ) wbrick1_5 0 0 0 1 1
+}
+{
+( -496 0 0 ) ( -496 1 0 ) ( -496 0 1 ) wbrick1_5 0 0 0 1 1
+( -480 0 0 ) ( -480 0 1 ) ( -480 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 32 0 ) ( 0 32 1 ) ( 1 32 0 ) wbrick1_5 0 0 0 1 1
+( 0 48 0 ) ( 1 48 0 ) ( 0 48 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 0 1 160 ) ( 1 0 160 ) wbrick1_5 0 0 0 1 1
+}
+{
+( -496 0 0 ) ( -496 1 0 ) ( -496 0 1 ) wbrick1_5 0 0 0 1 1
+( -480 0 0 ) ( -480 0 1 ) ( -480 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 -176 0 ) ( 0 -176 1 ) ( 1 -176 0 ) wbrick1_5 0 0 0 1 1
+( 0 48 0 ) ( 1 48 0 ) ( 0 48 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 1 0 160 ) ( 0 1 160 ) wbrick1_5 0 0 0 1 1
+( 0 0 176 ) ( 0 1 176 ) ( 1 0 176 ) wbrick1_5 0 0 0 1 1
+}
+{
+( 288 0 0 ) ( 288 1 0 ) ( 288 0 1 ) metal5_1 0 0 0 1 1
+( 480 0 0 ) ( 480 0 1 ) ( 480 1 0 ) metal5_1 0 0 0 1 1
+( 0 -160 0 ) ( 0 -160 1 ) ( 1 -160 0 ) metal5_1 0 0 0 1 1
+( 0 32 0 ) ( 1 32 0 ) ( 0 32 1 ) metal5_1 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) metal5_1 0 0 0 1 1
+( 0 0 8 ) ( 0 1 8 ) ( 1 0 8 ) city4_6 0 0 0 1 1
+}
+{
+( 480 0 0 ) ( 480 1 0 ) ( 480 0 1 ) wbrick1_5 0 0 0 1 1
+( 496 0 0 ) ( 496 0 1 ) ( 496 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 -176 0 ) ( 0 -176 1 ) ( 1 -176 0 ) wbrick1_5 0 0 0 1 1
+( 0 -160 0 ) ( 1 -160 0 ) ( 0 -160 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 0 1 160 ) ( 1 0 160 ) wbrick1_5 0 0 0 1 1
+}
+{
+( 480 0 0 ) ( 480 1 0 ) ( 480 0 1 ) wbrick1_5 0 0 0 1 1
+( 496 0 0 ) ( 496 0 1 ) ( 496 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 32 0 ) ( 0 32 1 ) ( 1 32 0 ) wbrick1_5 0 0 0 1 1
+( 0 48 0 ) ( 1 48 0 ) ( 0 48 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 0 1 160 ) ( 1 0 160 ) wbrick1_5 0 0 0 1 1
+}
+{
+( 480 0 0 ) ( 480 1 0 ) ( 480 0 1 ) wbrick1_5 0 0 0 1 1
+( 496 0 0 ) ( 496 0 1 ) ( 496 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 -176 0 ) ( 0 -176 1 ) ( 1 -176 0 ) wbrick1_5 0 0 0 1 1
+( 0 48 0 ) ( 1 48 0 ) ( 0 48 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 1 0 160 ) ( 0 1 160 ) wbrick1_5 0 0 0 1 1
+( 0 0 176 ) ( 0 1 176 ) ( 1 0 176 ) wbrick1_5 0 0 0 1 1
+}
+{
+( 288 0 0 ) ( 288 1 0 ) ( 288 0 1 ) metal5_1 0 0 0 1 1
+( 480 0 0 ) ( 480 0 1 ) ( 480 1 0 ) metal5_1 0 0 0 1 1
+( 0 -480 0 ) ( 0 -480 1 ) ( 1 -480 0 ) metal5_1 0 0 0 1 1
+( 0 -288 0 ) ( 1 -288 0 ) ( 0 -288 1 ) metal5_1 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) metal5_1 0 0 0 1 1
+( 0 0 8 ) ( 0 1 8 ) ( 1 0 8 ) city1_4 0 0 0 1 1
+}
+{
+( 480 0 0 ) ( 480 1 0 ) ( 480 0 1 ) wbrick1_5 0 0 0 1 1
+( 496 0 0 ) ( 496 0 1 ) ( 496 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 -496 0 ) ( 0 -496 1 ) ( 1 -496 0 ) wbrick1_5 0 0 0 1 1
+( 0 -480 0 ) ( 1 -480 0 ) ( 0 -480 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 0 1 160 ) ( 1 0 160 ) wbrick1_5 0 0 0 1 1
+}
+{
+( 480 0 0 ) ( 480 1 0 ) ( 480 0 1 ) wbrick1_5 0 0 0 1 1
+( 496 0 0 ) ( 496 0 1 ) ( 496 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 -288 0 ) ( 0 -288 1 ) ( 1 -288 0 ) wbrick1_5 0 0 0 1 1
+( 0 -272 0 ) ( 1 -272 0 ) ( 0 -272 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 0 ) ( 1 0 0 ) ( 0 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 0 1 160 ) ( 1 0 160 ) wbrick1_5 0 0 0 1 1
+}
+{
+( 480 0 0 ) ( 480 1 0 ) ( 480 0 1 ) wbrick1_5 0 0 0 1 1
+( 496 0 0 ) ( 496 0 1 ) ( 496 1 0 ) wbrick1_5 0 0 0 1 1
+( 0 -496 0 ) ( 0 -496 1 ) ( 1 -496 0 ) wbrick1_5 0 0 0 1 1
+( 0 -272 0 ) ( 1 -272 0 ) ( 0 -272 1 ) wbrick1_5 0 0 0 1 1
+( 0 0 160 ) ( 1 0 160 ) ( 0 1 160 ) wbrick1_5 0 0 0 1 1
+( 0 0 176 ) ( 0 1 176 ) ( 1 0 176 ) wbrick1_5 0 0 0 1 1
+}
 }
 {
 "classname" "trigger_changelevel"
@@ -236,4 +335,61 @@
 "classname" "light"
 "origin" "0 300 200"
 "light" "300"
+}
+{
+"classname" "trigger_changelevel"
+"map" "vaults_new"
+"spawnflags" "1"
+{
+( -480 0 0 ) ( -480 1 0 ) ( -480 0 1 ) trigger 0 0 0 1 1
+( -288 0 0 ) ( -288 0 1 ) ( -288 1 0 ) trigger 0 0 0 1 1
+( 0 -160 0 ) ( 0 -160 1 ) ( 1 -160 0 ) trigger 0 0 0 1 1
+( 0 32 0 ) ( 1 32 0 ) ( 0 32 1 ) trigger 0 0 0 1 1
+( 0 0 8 ) ( 1 0 8 ) ( 0 1 8 ) trigger 0 0 0 1 1
+( 0 0 120 ) ( 0 1 120 ) ( 1 0 120 ) trigger 0 0 0 1 1
+}
+}
+{
+"classname" "light"
+"origin" "-384 -64 120"
+"light" "350"
+"_color" "0.9 0.8 0.4"
+}
+{
+"classname" "trigger_changelevel"
+"map" "holdout_new"
+"spawnflags" "1"
+{
+( 288 0 0 ) ( 288 1 0 ) ( 288 0 1 ) trigger 0 0 0 1 1
+( 480 0 0 ) ( 480 0 1 ) ( 480 1 0 ) trigger 0 0 0 1 1
+( 0 -160 0 ) ( 0 -160 1 ) ( 1 -160 0 ) trigger 0 0 0 1 1
+( 0 32 0 ) ( 1 32 0 ) ( 0 32 1 ) trigger 0 0 0 1 1
+( 0 0 8 ) ( 1 0 8 ) ( 0 1 8 ) trigger 0 0 0 1 1
+( 0 0 120 ) ( 0 1 120 ) ( 1 0 120 ) trigger 0 0 0 1 1
+}
+}
+{
+"classname" "light"
+"origin" "384 -64 120"
+"light" "350"
+"_color" "1.0 0.5 0.3"
+}
+{
+"classname" "trigger_changelevel"
+"map" "worm_new"
+"spawnflags" "1"
+{
+( 288 0 0 ) ( 288 1 0 ) ( 288 0 1 ) trigger 0 0 0 1 1
+( 480 0 0 ) ( 480 0 1 ) ( 480 1 0 ) trigger 0 0 0 1 1
+( 0 -480 0 ) ( 0 -480 1 ) ( 1 -480 0 ) trigger 0 0 0 1 1
+( 0 -288 0 ) ( 1 -288 0 ) ( 0 -288 1 ) trigger 0 0 0 1 1
+( 0 0 8 ) ( 1 0 8 ) ( 0 1 8 ) trigger 0 0 0 1 1
+( 0 0 120 ) ( 0 1 120 ) ( 1 0 120 ) trigger 0 0 0 1 1
+}
+}
+{
+"classname" "light"
+"origin" "384 -384 120"
+"light" "350"
+"_color" "0.4 0.7 1.0"
 }

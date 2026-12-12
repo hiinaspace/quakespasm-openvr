@@ -93,6 +93,7 @@ static struct
 	} hunt;
 	double next_hunt, last_hit;
 	float  theta;
+	int	   prey; // the player edict the worm hunts (coop: a new one each hunt); 0 is the first player
 	// stats
 	int	  air_field, air_run_n, air_hunt;
 	int	  hunts, bursts, hits, kills_segments;
@@ -366,13 +367,51 @@ static void HurtPlayer (edict_t *pl, edict_t *src)
 		pl->v.health -= dmg;
 }
 
+// The player the worm hunts: the one StartHunt picked if that player is still there and alive, else the first.
+static edict_t *WormPrey (void)
+{
+	if (worm.prey >= 1 && worm.prey <= svs.maxclients)
+	{
+		client_t *c = &svs.clients[worm.prey - 1];
+		if (c->active && c->spawned && c->edict && !c->edict->free && c->edict->v.health > 0)
+			return c->edict;
+	}
+	return EDICT_NUM (1);
+}
+
+static qboolean ContactDamageTo (edict_t *pl);
+
+// Coop: each hunt goes after the next living player in turn.
+static void PickPrey (void)
+{
+	for (int k = 1; k <= svs.maxclients; ++k)
+	{
+		const int e = 1 + (worm.prey + k - 1) % svs.maxclients;
+		client_t *c = &svs.clients[e - 1];
+		if (c->active && c->spawned && c->edict && !c->edict->free && c->edict->v.health > 0)
+		{
+			worm.prey = e;
+			return;
+		}
+	}
+}
+
 static void ContactDamage (void)
 {
 	if (!svs.maxclients || qcvm->time < worm.last_hit + 1.0)
 		return;
-	edict_t *pl = EDICT_NUM (1);
-	if (pl->free || pl->v.health <= 0)
-		return;
+	for (int p = 1; p <= svs.maxclients; ++p)
+	{
+		edict_t *pl = EDICT_NUM (p);
+		if (pl->free || pl->v.health <= 0 || !svs.clients[p - 1].active)
+			continue;
+		if (ContactDamageTo (pl))
+			return;
+	}
+}
+
+static qboolean ContactDamageTo (edict_t *pl)
+{
 	const qboolean hunting = worm.hunt.active || worm.state == WS_AIR;
 	for (int i = 0; i < worm.nseg; ++i)
 	{
@@ -391,9 +430,10 @@ static void ContactDamage (void)
 			worm.last_hit = qcvm->time;
 			++worm.hits;
 			HurtPlayer (pl, worm.seg[0].ent);
-			return;
+			return true;
 		}
 	}
+	return false;
 }
 
 /* ---- movement ---- */
@@ -620,7 +660,7 @@ static void StepWorm (float dt, const float player[3])
 
 static qboolean PlanHunt (void)
 {
-	edict_t *pl = EDICT_NUM (1);
+	edict_t *pl = WormPrey ();
 	float	 eye[3], P[3];
 	VectorCopy (pl->v.origin, P);
 	VectorAdd (pl->v.origin, pl->v.view_ofs, eye);
@@ -684,6 +724,7 @@ static void StartHunt (void)
 	if (worm.hunt.active)
 		Con_DPrintf ("worm: hunt ends (replaced), warned %d\n", worm.hunt.warned);
 	worm.hunt.active = 0;
+	PickPrey ();
 	if (!PlanHunt ())
 	{
 		worm.next_hunt = qcvm->time + 1.0;
@@ -789,7 +830,7 @@ static void ExtendDeadline (double now, double eta)
 // Dust trickling from the rock above the player's head.
 static void CeilingDust (float k)
 {
-	edict_t *pl = EDICT_NUM (1);
+	edict_t *pl = WormPrey ();
 	float	 p[3];
 	VectorAdd (pl->v.origin, pl->v.view_ofs, p);
 	p[0] += (WRand () - 0.5f) * 96.0f;
@@ -838,7 +879,7 @@ static void WarnEffects (float k, double now)
 	}
 	if (now >= worm.hunt.next_ceil)
 	{
-		if (Dist (EDICT_NUM (1)->v.origin, worm.hunt.wp) <= 1200.0f)
+		if (Dist (WormPrey ()->v.origin, worm.hunt.wp) <= 1200.0f)
 			CeilingDust (k);
 		worm.hunt.next_ceil = now + 0.3 - 0.18 * k;
 	}
@@ -965,7 +1006,7 @@ void SV_Terrain_WormFrame (void)
 	ProcessHealth ();
 	if (!worm.active)
 		return;
-	edict_t *pl = EDICT_NUM (1);
+	edict_t *pl = WormPrey ();
 	const float *player = pl->v.origin;
 	double		 dt = CLAMP (0.0, host_frametime, 0.1);
 	if (!worm.hunt.active && terrain_worm_auto.value && qcvm->time >= worm.next_hunt)
@@ -1059,6 +1100,25 @@ void SV_Terrain_WormMapLoad (const float start[3])
 	SV_Precache_Sound (SND_NULL);
 	(void)start;
 	worm_pending = terrain_worm.value != 0;
+}
+
+// For the worm hunt (sv_mission.c): whether a worm is alive, and its bursts and hunts so far.
+int SV_Terrain_WormStatus (int *bursts, int *hunts)
+{
+	if (bursts)
+		*bursts = worm.bursts;
+	if (hunts)
+		*hunts = worm.hunts;
+	return worm.active && sv.active;
+}
+
+// Test only (worm_kill): the head's health goes to 0, and ProcessHealth kills the worm on the next frame.
+qboolean SV_Terrain_WormKillHead (void)
+{
+	if (!worm.active || !worm.nseg || !worm.seg[0].ent || worm.seg[0].ent->free)
+		return false;
+	worm.seg[0].ent->v.health = 0;
+	return true;
 }
 
 int SV_Terrain_WormPoints (float (*out)[3], int max)

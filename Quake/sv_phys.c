@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "terrain.h"
+#include "sv_mission.h"
 #include "pmove.h"
 #include "vr_gorilla.h"
 #include "vr_weapon_calibration.h"
@@ -13115,6 +13116,7 @@ void SV_Physics (void)
 		SV_Terrain_IceFrame ();
 		SV_Terrain_LavaFrame ();
 		SV_Giant_Frame (); // before anything thinks, so its frame changes go out with their durations
+		SV_Mission_Frame (); // hub mission variants (sv_mission.c)
 	}
 
 	// SV_CheckAllEnts ();

@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "telemetry.h"
 #include "sv_hub.h"
+#include "sv_mission.h"
 #include "terrain.h"
 #include "skyroom_metadata.h"
 #include "pmove.h"
@@ -3230,6 +3231,7 @@ void SV_Init (void)
 
 	SV_Terrain_Init ();
 	SV_Hub_Init ();
+	SV_Mission_Init ();
 	Tel_Init ();
 	SV_Giant_Init ();
 

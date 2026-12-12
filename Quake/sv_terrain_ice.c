@@ -788,6 +788,67 @@ static float FieldAt (float x, float y, float z)
 }
 
 /*
+For the drill holdout's ice traps (sv_mission.c): grows an icicle the way terrain_ice_pillar does, from the ceiling
+above `at` (a point in the air under it), on the first nearby column with clear air around it. Fills root (a point
+in the neck, where a dig cuts it loose) and tip; returns the length, 0 when nothing fits. The ops are ordinary fills.
+*/
+float SV_Terrain_IceIcicle (const float at[3], float want, float root[3], float tip[3])
+{
+	if (!terrain_active)
+		return 0.0f;
+	float len = CLAMP (150.0f, want, 400.0f);
+	for (int cand = 0; cand < 49; ++cand)
+	{
+		const float ang = (float)(cand % 8) * (float)M_PI * 0.25f, ring = 56.0f * (float)((cand + 7) / 8);
+		const float cx = at[0] + cosf (ang) * ring, cy = at[1] + sinf (ang) * ring;
+		if (FieldAt (cx, cy, at[2]) < 0.0f)
+			continue;
+		float z = at[2];
+		while (z < at[2] + 1500.0f && FieldAt (cx, cy, z) >= 0.0f)
+			z += 4.0f;
+		float f = at[2];
+		while (f > at[2] - 1500.0f && FieldAt (cx, cy, f) >= 0.0f)
+			f -= 4.0f;
+		const float l = q_min (len, (z - f) - 120.0f); // leave room to walk under the tip
+		if (l < 90.0f)
+			continue;
+		int clear = 1;
+		for (float up = 8.0f; up <= 72.0f && clear; up += 8.0f)
+		{
+			clear = FieldAt (cx, cy, z + up) < 0.0f;
+			for (int k = 0; k < 8 && clear; ++k)
+				clear = FieldAt (cx + cosf ((float)k * (float)M_PI * 0.25f) * 44.0f, cy + sinf ((float)k * (float)M_PI * 0.25f) * 44.0f, z + up) < 0.0f;
+		}
+		for (float dz = 70.0f; dz <= l && clear; dz += 20.0f)
+			for (int k = 0; k < 8 && clear; ++k)
+				clear = FieldAt (cx + cosf ((float)k * (float)M_PI * 0.25f) * 48.0f, cy + sinf ((float)k * (float)M_PI * 0.25f) * 48.0f, z - dz) > 0.0f;
+		if (!clear)
+			continue;
+		for (float dz = -24.0f; dz <= l; dz += 10.0f)
+		{
+			const float tt = dz / l;
+			float		r;
+			if (tt < 0.0f)
+				r = 22.0f;
+			else if (tt < 0.1f)
+				r = 16.0f;
+			else if (tt < 0.55f)
+				r = 16.0f + 18.0f * sinf ((tt - 0.1f) / 0.45f * (float)M_PI * 0.5f);
+			else
+				r = 34.0f - 28.0f * powf ((tt - 0.55f) / 0.45f, 1.2f);
+			const float p[3] = {cx, cy, z - dz};
+			SV_Terrain_Edit (TERRAIN_OP_FILL, p, q_max (r, 8.0f));
+		}
+		root[0] = tip[0] = cx;
+		root[1] = tip[1] = cy;
+		root[2] = z - 10.0f;
+		tip[2] = z - l;
+		return l;
+	}
+	return 0.0f;
+}
+
+/*
 terrain_ice_pillar [length]
 Builds an icicle with fill ops from the ceiling above where you aim: a thin neck at the root, a
 bulge below it, a tapering tip. terrain_ice_cut then digs through the neck.
