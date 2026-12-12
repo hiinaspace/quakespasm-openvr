@@ -152,7 +152,7 @@ Engine-side, so they work with a stock `progs.dat`: a tool takes the weapon's pl
 while it is out and holds the progs' own weapon back; ordinary weapon impulses put it away (and
 the progs switch weapon in the same command). The mouse wheel (Quake's next and previous weapon,
 impulses 10 and 12) runs on past Quake's last usable weapon to the grapple, then the platform
-gun, then the lava sprayer, then back round to the axe, and the reverse going the other way. The tools and their order
+gun (and the lava sprayer, only when `workshop_lava` is 1), then back round to the axe, and the reverse going the other way. The tools and their order
 are one table in `Quake/sv_workshop.c` (`ws_tools`); `workshop_info` prints each player's tool
 and weapon.
 
@@ -166,9 +166,13 @@ and weapon.
   and hurts them. Anyone a growing platform would bury is lifted onto it. Reserve comes back
   slowly (`workshop_platgun_regen`).
 - **Festive grapple** (`impulse 71`, key `9`): hold fire to throw a gold star hook on a string of
-  Christmas lights; once it bites, it pulls you in, letting go reels it back. Its behaviour
+  Christmas lights; once it bites, it pulls you in, letting go reels it back. It is not a weapon: a hook that
+  hits a monster does `workshop_grapple_damage` (0), tinks, and comes back; holding fire throws again only after
+  `workshop_grapple_rethrow` (0.5) seconds. Its behaviour
   follows the grapple in Dissolution of Eternity; the models are new.
-- **Lava sprayer** ("molten candy", `impulse 72`, key `-`): a candy-striped hose gun with a glass tank
+- **Lava sprayer** ("molten candy", `impulse 72`, no key; **off by default**: it exists only with `workshop_lava 1`,
+  otherwise the wheel skips it, impulse 72 and `workshop_tool lavagun` do nothing and `terrain_lava_emit` refuses; the
+  simulation code is untouched): a candy-striped hose gun with a glass tank
   of glowing lava. Hold fire to spray the particle lava (see "Particle lava") from the view, or from
   the weapon hand in VR (the hand pose in the usercmd; not tried in a headset). It uses the lava
   file's own emitter, one per player (`SV_Terrain_LavaSpray`), so any client's sprayer works on the
@@ -179,12 +183,11 @@ and weapon.
   The nozzle backs off when its eye is against rock. The stock `+terrain_lava` debug bind still
   works and needs no tool or tank. The HUD's ammo icon is whichever ammo type you hold, as for the other
   tools. Its view model (`v_lavagun.mdl`) is built by `Misc/workshop_assets/gen` like the others.
-- **Desktop keys**: `9` the grapple, `0` the platform gun and `-` the lava sprayer (`-` was Quake's
-  screen-size-down key; `sizedown` is still a console command) (weapon slots after Quake's 1-8; press
+- **Desktop keys**: `9` the grapple and `0` the platform gun (`-` is Quake's screen-size-down again; the lava sprayer has no key) (weapon slots after Quake's 1-8; press
   again or pick any weapon to put the tool away), `F` throws a flare (`workshop_flare`, from the
   same flares a VR wrist carries, four that come back over time). New configs get these from the
-  engine's `default.cfg`; on the first workshop map the client also binds whichever of the four
-  keys are free (or hold Quake's no-op `impulse 0`, or for `-` the stock `sizedown`) and says so in the console;
+  engine's `default.cfg`; on the first workshop map the client also binds whichever of the three
+  keys are free (or hold Quake's no-op `impulse 0`) and says so in the console;
   `cl_workshop_binds 0` leaves keys alone.
 - **VR**: flares ride on the weapon hand's wrist and are taken with the other hand's grip and
   thrown by letting go, at the hand's own speed (as the VRG mod for Deep Rock does); the grapple
@@ -387,10 +390,12 @@ With `developer 1` the seal props print where they stand.
 | `terrain_ruins`, `terrain_ruins_max` | 0.4, 2 | chance a generated cave holds ruins, and the most buildings in one |
 | `terrain_festive` | 1 | elves, the seal Thunderbolt, seal props and Santa's robots on drg* maps |
 | `terrain_santabots`, `terrain_santabot_health` | 2, 400 | Santa's robots added to a drg* map (with `terrain_festive`), and their health (Floyd's; the walker has 1.75 times it, the hover-disc elf 0.4) |
-| `workshop_tools` | 1 | the platform gun, grapple and lava sprayer on drg* maps |
+| `workshop_tools` | 1 | the platform gun and grapple on drg* maps (and the lava sprayer with `workshop_lava 1`) |
 | `workshop_platform_radius`, `workshop_platform_thickness` | 60, 20 | platform size |
 | `workshop_platgun_speed`, `workshop_platgun_damage`, `workshop_platgun_regen` | 1250, 40, 10 | |
 | `workshop_grapple_speed`, `workshop_grapple_pull`, `workshop_grapple_range` | 1100, 620, 1600 | |
+| `workshop_grapple_damage`, `workshop_grapple_rethrow` | 0, 0.5 | damage when the hook hits a monster; seconds after such a hit before held fire throws again |
+| `workshop_lava` | 0 | 1 offers the lava sprayer (wheel, impulse 72) and the lava emitters at all; 0 for the friends' missions |
 | `workshop_lava_drain`, `workshop_lava_refill`, `workshop_lava_delay`, `workshop_lava_restart` | 12, 5, 1, 20 | lava sprayer tank: percent per second used and refilled, seconds shut before refilling, percent needed to restart after running dry |
 | `workshop_flares`, `workshop_flare_regen` | 4, 15 | flares a VR wrist carries, seconds per flare back |
 | `vr_workshop_holsters`, `vr_workshop_throw_scale`, `cl_workshop_lights`, `cl_workshop_binds` | 1, 2.5, 1, 1 | client side |

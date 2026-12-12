@@ -1,6 +1,5 @@
 # The workshop tools. Run: tests/run-headless.sh tests/workshop_tools.gdb
-# Desktop keys: on the first workshop map the client binds 9 (grapple), 0 (platform gun), - (lava
-# sprayer) and F (flare) where nothing is bound; the bind lines show them. The flare button throws the wrist's
+# Desktop keys: on the first workshop map the client binds 9 (grapple), 0 (platform gun) and F (flare) where nothing is bound; the bind lines show them. The flare button throws the wrist's
 # four flares, then prints "No flares left" (terrain_ents lists the terrain_flare entities).
 # Grapple first, from the start room (impulse 71): aimed up and held, the player is pulled toward
 # the ceiling, so the origin z in the PHASE grapple terrain_probe line is well above PHASE start.
@@ -9,9 +8,10 @@
 # server (terrain_clhash). Screenshots show the light string and the platforms.
 # Then the mouse wheel (impulses 10 and 12): with every weapon given (impulse 9 leaves the rocket
 # launcher out), the WHEEL lines must read, in order: tool none weapon 64 (lightning), grapple,
-# platgun, lavagun, none weapon 4096 (axe) (up1..up5; the game starts on weapon 32), then going down
-# (down1..down4): lavagun, platgun, grapple, none weapon 64.
-# (tests/workshop_lava_tool.gdb covers the lava sprayer itself: impulse 72 and the tank.)
+# platgun, none weapon 4096 (axe) (up1..up4; the game starts on weapon 32; the lava sprayer is off by default,
+# workshop_lava 0, so the wheel skips it), then going down (down1..down3, from the axe): platgun, grapple, none weapon 64.
+# (tests/workshop_lava_tool.gdb covers the lava sprayer itself with workshop_lava 1: impulse 72 and the tank;
+# tests/workshop_grapple.gdb checks that impulse 72 does nothing by default.)
 set pagination off
 set confirm off
 set debuginfod enabled off
@@ -26,7 +26,7 @@ continue
 call (void)Cbuf_AddText("god; notarget\n")
 ignore 1 360
 continue
-call (void)Cbuf_AddText("echo PHASE keys; bind 9; bind 0; bind -; bind f; workshop_flare; workshop_flare; workshop_flare; workshop_flare; workshop_flare\n")
+call (void)Cbuf_AddText("echo PHASE keys; bind 9; bind 0; bind f; workshop_flare; workshop_flare; workshop_flare; workshop_flare; workshop_flare\n")
 ignore 1 30
 continue
 call (void)Cbuf_AddText("echo PHASE flares; terrain_ents\n")
@@ -92,12 +92,6 @@ continue
 call (void)Cbuf_AddText("echo WHEEL up4; workshop_info\n")
 ignore 1 5
 continue
-call (void)Cbuf_AddText("impulse 10\n")
-ignore 1 20
-continue
-call (void)Cbuf_AddText("echo WHEEL up5; workshop_info\n")
-ignore 1 5
-continue
 call (void)Cbuf_AddText("impulse 12\n")
 ignore 1 20
 continue
@@ -114,12 +108,6 @@ call (void)Cbuf_AddText("impulse 12\n")
 ignore 1 20
 continue
 call (void)Cbuf_AddText("echo WHEEL down3; workshop_info\n")
-ignore 1 5
-continue
-call (void)Cbuf_AddText("impulse 12\n")
-ignore 1 20
-continue
-call (void)Cbuf_AddText("echo WHEEL down4; workshop_info\n")
 ignore 1 5
 continue
 call (void)Cbuf_AddText("condump\n")
