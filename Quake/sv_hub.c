@@ -18,6 +18,8 @@ static cvar_t terrain_hub_cave = {"terrain_hub_cave", "drgbox", CVAR_NONE}; // t
 static cvar_t terrain_hub_flight = {"terrain_hub_flight", "first", CVAR_NONE}; // the flight the flight portal starts (a built-in or flights/<name>.flight)
 
 static cvar_t terrain_hub_boss_after = {"terrain_hub_boss_after", "2", CVAR_NONE}; // missions completed in this server session before the Titan portal opens
+// what every player starts a hub-launched level with (see SV_Hub_StartLoadout); empty: carry the weapons over as before
+static cvar_t terrain_hub_loadout = {"terrain_hub_loadout", "axe shotgun shells 25", CVAR_NONE};
 
 #define HUB_TITAN_MAP "giant_glacier"
 #define HUB_MAX_PORTALS 8
@@ -402,6 +404,129 @@ void SV_Hub_Frame (void)
 	Cbuf_AddText (va ("changelevel %s\n", terrain_hub.string));
 }
 
+/*
+The start loadout of a hub-launched level. Stock coop carries each player's items from level to level through
+SetChangeParms and the spawn parms, so a grenade launcher found in one cave (or anything held in the hub) was in
+hand at the start of the next. Called by changelevel right after SV_SaveSpawnparms when a portal sent everyone to
+a level: the parms are made fresh by the progs' SetNewParms and then the terrain_hub_loadout words are applied
+(stock parm layout: parm1 items, parm2 health, parm3 armour, parm4-7 shells, nails, rockets, cells, parm8 the
+weapon, parm9 armour type). Only parm1-9 change, so the engine's own parms (the avatar skin) ride on. The
+workshop tools are not items and are untouched. Weapons picked up in the level are kept through deaths by the
+coop respawn rules as before; the team weapon set starts empty on every map.
+*/
+static const struct
+{
+	const char *name, *alias;
+	int			bit;
+} hub_weapons[] = {
+	{"axe", "pickaxe", IT_AXE},
+	{"shotgun", "sg", IT_SHOTGUN},
+	{"supershotgun", "ssg", IT_SUPER_SHOTGUN},
+	{"nailgun", "ng", IT_NAILGUN},
+	{"supernailgun", "sng", IT_SUPER_NAILGUN},
+	{"grenadelauncher", "gl", IT_GRENADE_LAUNCHER},
+	{"rocketlauncher", "rl", IT_ROCKET_LAUNCHER},
+	{"lightning", "lg", IT_LIGHTNING},
+};
+static const char *const hub_parm_words[] = {NULL, "health", "armor", "shells", "nails", "rockets", "cells"}; // parm1-7
+
+// Parses terrain_hub_loadout into weapon bits and parm values (NAN where the word is absent).
+static qboolean Hub_ParseLoadout (int *weapons, float parms[7])
+{
+	char		buf[256];
+	const char *bad = NULL;
+	*weapons = 0;
+	for (int i = 0; i < 7; ++i)
+		parms[i] = NAN;
+	q_strlcpy (buf, terrain_hub_loadout.string, sizeof (buf));
+	for (char *word = strtok (buf, " \t,"); word; word = strtok (NULL, " \t,"))
+	{
+		qboolean known = false;
+		for (size_t i = 0; i < countof (hub_weapons) && !known; ++i)
+			if (!q_strcasecmp (word, hub_weapons[i].name) || !q_strcasecmp (word, hub_weapons[i].alias))
+				*weapons |= hub_weapons[i].bit, known = true;
+		for (int i = 1; i < 7 && !known; ++i)
+			if (!q_strcasecmp (word, hub_parm_words[i]))
+			{
+				const char *n = strtok (NULL, " \t,");
+				if (!n)
+					bad = word;
+				else
+					parms[i] = (float)q_max (0, atoi (n));
+				known = true;
+			}
+		if (!known && !bad)
+			bad = word;
+	}
+	if (bad)
+		Con_Printf ("hub: terrain_hub_loadout: \"%s\" is not a weapon or an amount (%s)\n", bad, terrain_hub_loadout.string);
+	return !bad;
+}
+
+void SV_Hub_StartLoadout (void)
+{
+	int	  weapons;
+	float parms[7];
+	if (!hub_run_pending || !terrain_hub_loadout.string[0] || !Hub_ParseLoadout (&weapons, parms))
+		return;
+	// the best weapon of the loadout that has ammunition, else the axe
+	static const struct { int bit, ammo; } order[] = {
+		{IT_LIGHTNING, 6}, {IT_ROCKET_LAUNCHER, 5}, {IT_SUPER_NAILGUN, 4}, {IT_GRENADE_LAUNCHER, 5},
+		{IT_NAILGUN, 4}, {IT_SUPER_SHOTGUN, 3}, {IT_SHOTGUN, 3}};
+	for (int c = 0; c < svs.maxclients; ++c)
+	{
+		client_t *client = &svs.clients[c];
+		if (!client->active)
+			continue;
+		PR_ExecuteProgram (pr_global_struct->SetNewParms);
+		float *parm = client->spawn_parms;
+		for (int i = 0; i < 9; ++i)
+			parm[i] = (&pr_global_struct->parm1)[i];
+		const int all = IT_AXE | IT_SHOTGUN | IT_SUPER_SHOTGUN | IT_NAILGUN | IT_SUPER_NAILGUN | IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER | IT_LIGHTNING;
+		parm[0] = (float)(((int)parm[0] & ~all) | weapons);
+		for (int i = 1; i < 7; ++i)
+			if (!isnan (parms[i]))
+				parm[i] = parms[i];
+		parm[7] = IT_AXE;
+		for (size_t i = 0; i < countof (order); ++i)
+			if ((weapons & order[i].bit) && parm[order[i].ammo] > 0)
+			{
+				parm[7] = order[i].bit;
+				break;
+			}
+		if (!(weapons & (int)parm[7]))
+			parm[7] = 0;
+	}
+	Con_Printf ("hub: start loadout for the new level: %s\n", terrain_hub_loadout.string);
+}
+
+// Server console: what each player holds now (items word, weapon, ammunition, health); the loadout test reads it.
+static void Hub_Loadout_f (void)
+{
+	if (!sv.active)
+	{
+		Con_Printf ("hub_loadout: no server\n");
+		return;
+	}
+	PR_SwitchQCVM (&sv.qcvm);
+	for (int c = 0; c < svs.maxclients; ++c)
+	{
+		const client_t *client = &svs.clients[c];
+		if (!client->active || !client->spawned || !client->edict)
+			continue;
+		const edict_t *e = client->edict;
+		char		   names[128] = "";
+		for (size_t i = 0; i < countof (hub_weapons); ++i)
+			if ((int)e->v.items & hub_weapons[i].bit)
+				q_strlcat (names, va ("%s%s", names[0] ? "," : "", hub_weapons[i].name), sizeof (names));
+		Con_Printf (
+			"hub_loadout: map %s player %d weapons %s weapon %d shells %d nails %d rockets %d cells %d health %d\n", sv.name, c + 1,
+			names[0] ? names : "none", (int)e->v.weapon, (int)e->v.ammo_shells, (int)e->v.ammo_nails, (int)e->v.ammo_rockets, (int)e->v.ammo_cells,
+			(int)e->v.health);
+	}
+	PR_SwitchQCVM (NULL);
+}
+
 // Debug and server-admin command: brings everyone back to the hub now, from any level (abandon a cave).
 static void Hub_Return_f (void)
 {
@@ -447,6 +572,8 @@ void SV_Hub_Init (void)
 	Cvar_RegisterVariable (&terrain_hub_cave);
 	Cvar_RegisterVariable (&terrain_hub_flight);
 	Cvar_RegisterVariable (&terrain_hub_boss_after);
+	Cvar_RegisterVariable (&terrain_hub_loadout);
+	Cmd_AddCommand ("hub_loadout", Hub_Loadout_f);
 	Cmd_AddCommand ("hub_return", Hub_Return_f);
 	Cmd_AddCommand ("hub_portal", Hub_Portal_f);
 }

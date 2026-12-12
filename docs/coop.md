@@ -48,6 +48,29 @@ label (again every 3 seconds while they stay). The hub map has no text art.
 
 `hub_portal <name>` on the server console does what touching that portal does (for tests). The hub map has the Titan portal on a pedestal at the north wall, behind and between the other two.
 
+## Start loadout
+
+Every level a portal starts (a Karst mission or the Titan) begins each player on the same loadout,
+`terrain_hub_loadout` (default `axe shotgun shells 25`, the stock new-player loadout; recipe 7 also puts a super
+shotgun and shells at the start). Before, coop carried each player's items from level to level through the
+progs' `SetChangeParms`, so a grenade launcher found in one cave, or held in the hub, was in hand at the start
+of the next. Now changelevel runs `SetChangeParms` as before and then `SV_Hub_StartLoadout` (`sv_hub.c`) rewrites
+parm1-9 of every client: `SetNewParms` first, then the cvar's words (weapons `axe`, `shotgun`, `supershotgun`,
+`nailgun`, `supernailgun`, `grenadelauncher`, `rocketlauncher`, `lightning`, or `ssg`, `gl` and so on; amounts
+`shells N`, `nails N`, `rockets N`, `cells N`, `health N`, `armor N`). The weapon in hand is the best one with
+ammunition. Empty carries the weapons over as before. Only the stock parm layout is assumed.
+
+- The workshop tools (grapple, platform gun, flares) are engine state, not items, and stay.
+- Weapons picked up in a mission are kept through deaths by the coop respawn rules as before (the keep-weapons
+  rule, and the team weapon set from 983cc1d9, which starts empty on every map).
+- The hub keeps whatever was carried back to it; nothing from it reaches the next mission.
+- The Titan map gives everyone its own full arsenal when it starts (`sv_giant.c`), whatever the loadout.
+
+`hub_loadout` on the server console prints each player's weapons, ammunition and health.
+`tests/coop_loadout_loopback.sh [port]` (default 27963) checks it with a dedicated server and two clients: a
+rocket launcher given on the hub is gone in mission 1, a grenade launcher given in mission 1 survives a death
+there, and mission 2 starts both players on exactly the start loadout with the tools present.
+
 ## Returning to the hub
 
 `terrain_hub <map>` (empty by default) names the hub. When a cave that was entered through the

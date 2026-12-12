@@ -1773,6 +1773,8 @@ static void Host_Changelevel_f (void)
 	m_state = m_none;
 	PR_SwitchQCVM (&sv.qcvm);
 	SV_SaveSpawnparms ();
+	if (portal == SV_HUB_LEVEL)
+		SV_Hub_StartLoadout (); // a hub-launched level starts on a fixed loadout, not what was carried in
 	q_strlcpy (level, portal == SV_HUB_LEVEL ? portal_map : Cmd_Argv (1), sizeof (level));
 	SV_SpawnServer (level);
 	PR_SwitchQCVM (NULL);
