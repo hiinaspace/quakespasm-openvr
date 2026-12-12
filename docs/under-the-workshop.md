@@ -402,7 +402,10 @@ With `developer 1` the seal props print where they stand.
 | `vr_workshop_holster_scale`, `vr_workshop_holster_radius` | 0.5, 0.22 | client side: size of the holstered grapple; metres from the holster centre within which the weapon hand's grip draws it |
 | `vr_workshop_holster_down`, `_right`, `_forward` | 0.62, 0.2, 0.05 | client side: where the holster sits, metres under the eyes, to the weapon-hand side (the left hip when left-handed) and ahead of the body |
 | `vr_workshop_holster_mode`, `vr_workshop_holster_debug` | 0, 0 | client side: 0 hold the grip to keep the grapple out, 1 toggle (grip in the zone draws, the next grip in the zone puts it back); debug 1 prints grip, distance and zone once a second |
-| `r_terrain_ambient`, `r_terrain_lamp`, `r_terrain_dlights`, `r_terrain_biome` | | look |
+| `r_terrain_ambient`, `r_terrain_dlights`, `r_terrain_biome` | 0.16, 1.4, 1 | look |
+| `r_terrain_lamp`, `r_terrain_lamp_strength` | 300, 0.5 | the eye lamp's reach (units) and strength straight on; 450 and 0.85 before 2026-12-12, when it lit everything in view and a flare hardly showed |
+| `r_terrain_dlight_falloff` | 1 | dynamic lights (flares, muzzle flashes, explosions) on the terrain: 1 DarkPlaces' falloff, 0 the old (1 - d/r)^2 |
+| `r_terrain_flare_strength`, `r_terrain_flare_radius` | 1.2, 410 | a flare's colour (above 1 is brighter than white) and reach; strength was 1.0 |
 | `r_terrain_lightsteps` | 2 | the workshop look's light steps: 2 retro steps (spaced by brightness, soft edges, a dither fixed to the surface, after quakevr's `vr_retrolight.h`), 1 the old 12 hard steps, 0 none |
 | `r_terrain_smooth` | 1 | 1 shades every triangle with the field's smooth normals; 0 the old facets (flat normals except dirt) |
 | `terrain_toss_unstick` | 1 | grenades and other thrown things: the trace's surface test and the safety net (see "Thrown things"); 0 the old behaviour |

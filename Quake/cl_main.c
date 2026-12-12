@@ -3594,7 +3594,7 @@ CL_RelinkEntities
 ===============
 */
 static cvar_t r_terrain_flare_radius = {"r_terrain_flare_radius", "410", CVAR_NONE};
-static cvar_t r_terrain_flare_strength = {"r_terrain_flare_strength", "1.0", CVAR_NONE};
+static cvar_t r_terrain_flare_strength = {"r_terrain_flare_strength", "1.2", CVAR_NONE}; // above 1 is brighter than white (up to the terrain's 2x overbright); 1.0 before 2026-12-12, with the old falloff
 static cvar_t r_terrain_flare_marker = {"r_terrain_flare_marker", "0.23", CVAR_NONE};
 
 qboolean CL_IsTerrainFlare (const entity_t *ent)

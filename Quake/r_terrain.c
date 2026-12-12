@@ -62,7 +62,11 @@ static double		   terrain_last_remesh_ms;
 static int			   terrain_last_remesh_chunks;
 
 static cvar_t r_terrain = {"r_terrain", "1", CVAR_NONE};
-static cvar_t r_terrain_lamp = {"r_terrain_lamp", "450", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off
+static cvar_t r_terrain_lamp = {"r_terrain_lamp", "300", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off (450 before 2026-12-12)
+// the eye lamp's strength straight on (0.85 before 2026-12-12: it lit everything in view, so a flare hardly showed)
+static cvar_t r_terrain_lamp_strength = {"r_terrain_lamp_strength", "0.5", CVAR_NONE};
+// dynamic lights' falloff on the terrain: 1 DarkPlaces' (full to about 40% of the radius, then a smooth tail), 0 the old (1 - d/r)^2
+static cvar_t r_terrain_dlight_falloff = {"r_terrain_dlight_falloff", "1", CVAR_NONE};
 static void R_Terrain_Remesh_cb (cvar_t *var);
 // 1: every triangle shaded with the field's smooth normals; 0 the old look (one flat normal per triangle but on dirt)
 static cvar_t r_terrain_smooth = {"r_terrain_smooth", "1", CVAR_NONE};
@@ -441,6 +445,8 @@ void R_Terrain_Init (void)
 {
 	Cvar_RegisterVariable (&r_terrain);
 	Cvar_RegisterVariable (&r_terrain_lamp);
+	Cvar_RegisterVariable (&r_terrain_lamp_strength);
+	Cvar_RegisterVariable (&r_terrain_dlight_falloff);
 	Cvar_RegisterVariable (&r_terrain_smooth);
 	Cvar_SetCallback (&r_terrain_smooth, R_Terrain_Remesh_cb);
 	Cvar_RegisterVariable (&r_terrain_ambient);
@@ -474,6 +480,19 @@ static uint32_t Terrain_KeyFloat (uint32_t h, float f, float step)
 	return Terrain_KeyMix (h, (uint32_t)(int32_t)floorf (f / step + 0.5f));
 }
 
+/*
+A dynamic light's share at distance `dist` of its radius. DarkPlaces' curve (as quakevr's vr_glsl_lighting.h
+uses it): (1 - d) * 2 / (1 + d^2) for d = dist / radius, clamped to 1: 1.0, 0.8, 0.32 at a quarter, a half and
+three quarters of the radius, where the old (1 - d)^2 gave 0.56, 0.25, 0.06.
+*/
+static float Terrain_DlightFall (float dist, float radius)
+{
+	const float d = dist / radius;
+	if (r_terrain_dlight_falloff.value == 0.0f)
+		return (1.0f - d) * (1.0f - d);
+	return CLAMP (0.0f, (1.0f - d) * 2.0f / (1.0f + d * d), 1.0f);
+}
+
 static void R_Terrain_Remesh_cb (cvar_t *var)
 {
 	(void)var;
@@ -493,6 +512,8 @@ Terrain_LitFresh (terrain_draw_t *draw, int style, float lamp, const dlight_t *c
 	key = Terrain_KeyFloat (key, lamp, 1.0f);
 	key = Terrain_KeyFloat (key, r_terrain_ambient.value, 0.001f);
 	key = Terrain_KeyFloat (key, r_terrain_biome.value, 1.0f);
+	key = Terrain_KeyFloat (key, r_terrain_lamp_strength.value, 0.001f);
+	key = Terrain_KeyFloat (key, r_terrain_dlight_falloff.value, 1.0f);
 	for (int n = 0; n < num_near; ++n)
 	{
 		const dlight_t *dl = lights[near[n]];
@@ -624,7 +645,7 @@ void R_DrawTerrain (cb_context_t *cbx)
 				if (facing > 0.0f)
 				{
 					const float reach = 1.0f / (1.0f + dist2 * lamp_falloff);
-					light += 0.85f * facing * reach;
+					light += r_terrain_lamp_strength.value * facing * reach;
 					if (ice)
 					{
 						const float f4 = facing * facing * facing * facing;
@@ -657,13 +678,13 @@ void R_DrawTerrain (cb_context_t *cbx)
 				if (dist2 >= dl->radius * dl->radius)
 					continue;
 				const float dist = sqrtf (dist2);
-				float		fall = 1.0f - dist / dl->radius;
+				float		fall = Terrain_DlightFall (dist, dl->radius);
 				// ice passes some light through, so it wraps further round than rock does
 				const float wrap = ice ? 0.45f : 0.1f;
 				const float facing = (DotProduct (to_light, v->normal) / (dist + 1.0f) + wrap) / (1.0f + wrap);
 				if (facing <= 0.0f)
 					continue;
-				fall *= fall * facing * (ice ? 1.0f : ao);
+				fall *= facing * (ice ? 1.0f : ao);
 				for (int c = 0; c < 3; ++c)
 					lit[c] += light_rgb[near_lights[n]][c] * fall;
 			}
@@ -754,7 +775,7 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 				{
 					const float reach = 1.0f / (1.0f + dist2 * lamp_falloff);
 					for (int c = 0; c < 3; ++c)
-						lit[c] += st->lamp[c] * 0.85f * facing * reach;
+						lit[c] += st->lamp[c] * r_terrain_lamp_strength.value * facing * reach;
 					const float f4 = facing * facing * facing * facing;
 					shine = st->shine * f4 * f4 * f4 * reach;
 				}
@@ -771,12 +792,12 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 				if (dist2 >= dl->radius * dl->radius)
 					continue;
 				const float dist = sqrtf (dist2);
-				float		fall = 1.0f - dist / dl->radius;
+				float		fall = Terrain_DlightFall (dist, dl->radius);
 				const float wrap = 0.45f; // ice passes some light through
 				const float facing = (DotProduct (to_light, v->normal) / (dist + 1.0f) + wrap) / (1.0f + wrap);
 				if (facing <= 0.0f)
 					continue;
-				fall *= fall * facing;
+				fall *= facing;
 				for (int c = 0; c < 3; ++c)
 					lit[c] += light_rgb[near_lights[n]][c] * fall;
 			}

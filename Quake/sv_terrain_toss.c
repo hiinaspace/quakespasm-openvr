@@ -318,11 +318,13 @@ static void Toss_Test_f (void)
 /*
 ==============================================================================
 Look-test aids for the stills (tests/terrain_look.gdb):
-terrain_look_find [n] [seed]: puts the first player at the n-th spot (from 0) where a floor runs ahead to a wall
+terrain_look_find [n] [seed]: (n defaults to terrain_look_spot) puts the first player at the n-th spot (from 0) where a floor runs ahead to a wall
 	380 to 600 units away, looking along it level, and prints the spot.
 terrain_flare_ahead [dist]: drops a flare `dist` units (300) ahead of the first player's eye, onto the floor there.
 ==============================================================================
 */
+static cvar_t terrain_look_spot = {"terrain_look_spot", "0", CVAR_NONE}; // terrain_look_find's spot without an argument
+
 static qboolean Look_Ray (const float from[3], const float to[3], float *frac)
 {
 	terrain_hit_t hit;
@@ -343,7 +345,7 @@ static void Look_Find_f (void)
 		Con_Printf ("terrain_look_find: needs a terrain map with a player\n");
 		return;
 	}
-	const int want = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) : 0;
+	const int want = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) : (int)terrain_look_spot.value;
 	uint32_t  s = (Cmd_Argc () > 2 ? (uint32_t)atoi (Cmd_Argv (2)) : 5u) * 2246822519u + 7u;
 	const terrain_t *t = terrain_active;
 	PR_SwitchQCVM (&sv.qcvm);
@@ -425,5 +427,6 @@ void SV_Terrain_TossInit (void)
 	Cvar_SetCallback (&terrain_toss_unstick, Toss_Unstick_cb);
 	Cmd_AddCommand ("terrain_toss_test", Toss_Test_f);
 	Cmd_AddCommand ("terrain_look_find", Look_Find_f);
+	Cvar_RegisterVariable (&terrain_look_spot);
 	Cmd_AddCommand ("terrain_flare_ahead", Look_Flare_f);
 }
