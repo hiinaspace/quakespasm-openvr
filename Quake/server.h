@@ -544,6 +544,7 @@ typedef enum
 //============================================================================
 
 extern cvar_t teamplay;
+extern unsigned int sv_sound_messages; // svc_sound messages written to clients (SV_StartSound), for the telemetry
 extern cvar_t skill;
 extern cvar_t deathmatch;
 extern cvar_t coop;

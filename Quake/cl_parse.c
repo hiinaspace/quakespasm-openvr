@@ -1987,6 +1987,8 @@ static void CL_TriggerLocalPlayerSoundHaptic (int ent, int channel,
 		VR_InputTriggerHaptic (VR_INPUT_ROLE_LEFT, 0.005f, 1.0f);
 }
 
+unsigned int cl_sound_packets;
+
 static void CL_ParseStartSoundPacket (void)
 {
 	vec3_t pos;
@@ -2000,6 +2002,7 @@ static void CL_ParseStartSoundPacket (void)
 	field_mask = MSG_ReadByte ();
 	if (field_mask & SND_FTE_MOREFLAGS)
 		field_mask |= MSG_ReadByte () << 8;
+	++cl_sound_packets;
 
 	if (field_mask & SND_VOLUME)
 		volume = MSG_ReadByte ();

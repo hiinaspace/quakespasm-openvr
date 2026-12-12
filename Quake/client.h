@@ -420,6 +420,7 @@ typedef struct
 // cvars
 //
 extern cvar_t cl_name;
+extern unsigned int cl_sound_packets; // svc_sound messages parsed (CL_ParseStartSoundPacket), for the telemetry
 extern cvar_t cl_avatar;
 
 extern cvar_t cl_topcolor, cl_bottomcolor;

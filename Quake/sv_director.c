@@ -96,6 +96,9 @@ typedef struct
 	int		 nudges;
 	char	 stop[24];
 	qboolean dropped; // its death was looked at for a kill drop
+	double	 step_at;  // the next movement sound (MonsterSounds)
+	vec3_t	 step_from;
+	int		 stepn;
 } mon_t;
 
 typedef struct
@@ -838,6 +841,180 @@ static void KillDrop (mon_t *m, edict_t *ed)
 }
 
 /* ---------------------------------------------------------------------------------------------
+ * Sounds: movement sounds of awake monsters that are on the move (so a player hears them coming before he
+ * sees them), a cue where a burst's group arrives, and the swarm warning. All go out through SV_StartSound,
+ * the normal sound path, with normal attenuation (the warning excepted), so the clients play them through
+ * Steam Audio like any other. id1 samples stand in until there are real ones. No terrain occlusion.
+ * ------------------------------------------------------------------------------------------ */
+
+static cvar_t snd_steps = {"terrain_monster_steps", "1", CVAR_NONE};					  // 0: no movement sounds
+static cvar_t snd_steps_volume = {"terrain_monster_steps_volume", "1", CVAR_NONE};	  // times each class's volume below
+static cvar_t snd_steps_interval = {"terrain_monster_steps_interval", "0.9", CVAR_NONE}; // seconds between one monster's sounds (jittered)
+static cvar_t snd_steps_max = {"terrain_monster_steps_max", "4", CVAR_NONE};			  // movement sounds a director tick (0.2 s) at most
+static cvar_t snd_cues = {"terrain_director_cues", "1", CVAR_NONE};					  // 0: no cue where a burst's group spawns
+static cvar_t snd_cue_volume = {"terrain_director_cue_volume", "1", CVAR_NONE};
+static cvar_t snd_warn_volume = {"terrain_director_warn_volume", "0.5", CVAR_NONE}; // the swarm warning (heard everywhere); 1 was the old level
+
+typedef struct
+{
+	const char *match;		// a director type name, else a classname
+	const char *step;		// the movement sound, NULL for none
+	float		step_vol;
+	const char *idle;		// every third sound, NULL for none
+	float		idle_vol;
+	const char *cue;		// a burst's arrival
+} msound_t;
+
+static const msound_t msounds[] = {
+	{"fiend", "demon/dland2.wav", 0.35f, "demon/idle1.wav", 0.5f, "demon/sight2.wav"},
+	{"monster_demon1", "demon/dland2.wav", 0.35f, "demon/idle1.wav", 0.5f, "demon/sight2.wav"},
+	{"dog", "player/land.wav", 0.25f, "dog/idle.wav", 0.45f, "dog/dsight.wav"},
+	{"monster_dog", "player/land.wav", 0.25f, "dog/idle.wav", 0.45f, "dog/dsight.wav"},
+	{"knight", "player/land.wav", 0.3f, "knight/idle.wav", 0.4f, "knight/ksight.wav"},
+	{"monster_knight", "player/land.wav", 0.3f, "knight/idle.wav", 0.4f, "knight/ksight.wav"},
+	{"hellknight", "player/land2.wav", 0.35f, "hknight/idle.wav", 0.45f, "hknight/sight1.wav"},
+	{"monster_hell_knight", "player/land2.wav", 0.35f, "hknight/idle.wav", 0.45f, "hknight/sight1.wav"},
+	{"monster_ogre", "player/land2.wav", 0.35f, "ogre/ogdrag.wav", 0.45f, "ogre/ogwake.wav"},
+	{"saucer", NULL, 0.0f, "wizard/widle1.wav", 0.4f, "wizard/wsight.wav"},
+	{"robot0", "player/land2.wav", 0.35f, "enforcer/idle1.wav", 0.4f, "enforcer/sight1.wav"},
+	{"robot1", "player/land2.wav", 0.45f, "enforcer/idle1.wav", 0.4f, "enforcer/sight1.wav"},
+	{"robot2", NULL, 0.0f, "enforcer/idle1.wav", 0.4f, "enforcer/sight1.wav"},
+	{"yeti", "player/land2.wav", 0.5f, "shambler/sidle.wav", 0.5f, "shambler/ssight.wav"},
+	{NULL, "player/land.wav", 0.3f, NULL, 0.0f, NULL}, // anything else
+};
+#define NUM_MSOUNDS ((int)(sizeof (msounds) / sizeof (msounds[0])))
+static qboolean msound_have[NUM_MSOUNDS][3]; // step, idle, cue precached
+static int		snd_count[4], snd_reported[4]; // steps, idles, cues, warnings (totals; the telemetry takes them per second)
+
+static const msound_t *MonsterSound (const mon_t *m, edict_t *ed, int *index)
+{
+	const char *kind = m->managed ? dtypes[m->type].name : SV_Enemies_KindName (ed);
+	const char *cls = PR_GetString (ed->v.classname);
+	int			i;
+	for (i = 0; i < NUM_MSOUNDS - 1; ++i)
+		if (!strcmp (msounds[i].match, kind ? kind : cls))
+			break;
+	*index = i;
+	return &msounds[i];
+}
+
+static void PrecacheSounds (void)
+{
+	memset (msound_have, 0, sizeof (msound_have));
+	for (int i = 0; i < NUM_MSOUNDS; ++i)
+	{
+		const char *names[3] = {msounds[i].step, msounds[i].idle, msounds[i].cue};
+		for (int k = 0; k < 3; ++k)
+			if (names[k] && COM_FileExists (va ("sound/%s", names[k]), NULL))
+			{
+				SV_Precache_Sound (names[k]);
+				msound_have[i][k] = true;
+			}
+	}
+}
+
+static int SoundVolume (float vol, float scale)
+{
+	return CLAMP (0, (int)(vol * q_max (scale, 0.0f) * 255.0f + 0.5f), 255);
+}
+
+// One cue where a burst's group came out (on its first monster, so the clients place it there).
+static void GroupCue (mon_t *m)
+{
+	int				i;
+	const msound_t *ms = MonsterSound (m, m->ent, &i);
+	const int		vol = SoundVolume (1.0f, snd_cue_volume.value);
+	if (!snd_cues.value || !ms->cue || !msound_have[i][2] || !vol)
+		return;
+	SV_StartSound (m->ent, NULL, 0, ms->cue, vol, 1.0f);
+	++snd_count[2];
+}
+
+// Telemetry, once a second: the sounds started since the last call (steps, idles, cues, warnings).
+void SV_Director_TelSounds (int out[4])
+{
+	for (int i = 0; i < 4; ++i)
+	{
+		out[i] = snd_count[i] - snd_reported[i];
+		snd_reported[i] = snd_count[i];
+	}
+}
+
+/*
+The movement sounds, each tick: awake monsters that moved since their last sound and are within earshot of
+a living player, nearest first, at most terrain_monster_steps_max of them. Each monster waits about
+terrain_monster_steps_interval seconds between sounds; every third one is its idle (a growl, a breath).
+*/
+static void MonsterSounds (void)
+{
+	if (!snd_steps.value || snd_steps_max.value < 1.0f)
+		return;
+	const float interval = q_max (snd_steps_interval.value, 0.2f);
+	enum
+	{
+		MAXC = 64
+	};
+	mon_t *cand[MAXC];
+	float  cand_d[MAXC];
+	int	   n = 0;
+	for (int e = svs.maxclients + 1; e < qcvm->num_edicts && e < mons_cap; ++e)
+	{
+		mon_t	*m = &mons[e];
+		edict_t *ed = m->ent;
+		if (!ed || ed != EDICT_NUM (e) || ed->free || ed->v.health <= 0 || !ed->v.enemy || !((int)ed->v.flags & FL_MONSTER))
+			continue;
+		if (qcvm->time < m->step_at)
+			continue;
+		vec3_t d;
+		VectorSubtract (ed->v.origin, m->step_from, d);
+		const qboolean moved = VectorLength (d) >= 24.0f;
+		VectorCopy (ed->v.origin, m->step_from);
+		if (!moved)
+		{
+			m->step_at = qcvm->time + 0.3; // standing still: look again soon
+			continue;
+		}
+		const float npd = NearestPlayer (ed->v.origin);
+		if (npd > 1200.0f || npd < 1.0f)
+		{
+			m->step_at = qcvm->time + interval;
+			continue;
+		}
+		if (n < MAXC)
+		{
+			cand[n] = m;
+			cand_d[n++] = npd;
+		}
+	}
+	for (int i = 1; i < n; ++i) // nearest first
+		for (int j = i; j > 0 && cand_d[j] < cand_d[j - 1]; --j)
+		{
+			float  td = cand_d[j];
+			mon_t *tm = cand[j];
+			cand_d[j] = cand_d[j - 1];
+			cand[j] = cand[j - 1];
+			cand_d[j - 1] = td;
+			cand[j - 1] = tm;
+		}
+	const int most = (int)snd_steps_max.value;
+	for (int k = 0; k < n && k < most; ++k)
+	{
+		mon_t	*m = cand[k];
+		int		 i;
+		const msound_t *ms = MonsterSound (m, m->ent, &i);
+		const unsigned jitter = ((unsigned)NUM_FOR_EDICT (m->ent) * 2654435761u) ^ ((unsigned)m->stepn * 40503u); // (not the director's own random numbers)
+		m->step_at = qcvm->time + interval * (0.75f + 0.5f * (float)(jitter % 1024u) / 1023.0f);
+		const qboolean idle = ms->idle && msound_have[i][1] && ((++m->stepn % 3) == 0 || !ms->step || !msound_have[i][0]);
+		const char	  *sample = idle ? ms->idle : (ms->step && msound_have[i][0]) ? ms->step : NULL;
+		const int	   vol = SoundVolume (idle ? ms->idle_vol : ms->step_vol, snd_steps_volume.value);
+		if (!sample || !vol)
+			continue;
+		SV_StartSound (m->ent, NULL, 0, sample, vol, 1.0f);
+		++snd_count[idle ? 1 : 0];
+	}
+}
+
+/* ---------------------------------------------------------------------------------------------
  * Spawning
  * ------------------------------------------------------------------------------------------ */
 
@@ -1026,6 +1203,8 @@ static int SpawnGroup (terrain_nav_t *nav, int type, int side, const char *reaso
 		VectorCopy (spot, spots[made]);
 		++made;
 		OnSpawned (MonOf (ed), type, gid, reason, path, got_side);
+		if (made == 1 && strcmp (reason, "build"))
+			GroupCue (MonOf (ed)); // a swarm's or a wave's group: heard where it comes from
 	}
 	return made;
 }
@@ -1152,7 +1331,14 @@ static void SoundAll (const char *sample)
 	if (!sample)
 		return;
 	for (int i = 0; i < dir.nplayers; ++i)
-		SV_StartSound (dir.pl[i].ent, NULL, 0, sample, 255, 0.0f);
+	{
+		const int vol = SoundVolume (1.0f, snd_warn_volume.value);
+		if (vol)
+		{
+			SV_StartSound (dir.pl[i].ent, NULL, 0, sample, vol, 0.0f);
+			++snd_count[3];
+		}
+	}
 }
 
 static void SwarmWarn (void)
@@ -1665,6 +1851,7 @@ static void Finish (const char *reason)
 		J_Add ("}");
 	}
 	J_Add ("}");
+	J_Add (",\"sounds\":{\"steps\":%d,\"idles\":%d,\"cues\":%d,\"warnings\":%d}", snd_count[0], snd_count[1], snd_count[2], snd_count[3]);
 	J_Add (",\"drops\":{\"n\":%d,\"shells\":%d,\"nails\":%d,\"rockets\":%d,\"cells\":%d}", drops_made, drops_units[0], drops_units[1], drops_units[2], drops_units[3]);
 	J_Add (",\"damage_by\":{");
 	for (int i = 0; i < dir.ndmg_cls; ++i)
@@ -1764,6 +1951,7 @@ static void Tick (void)
 	FieldsRefresh (nav, version, false);
 	ObjectiveRefresh (nav, false);
 	ScanMonsters (nav);
+	MonsterSounds ();
 	DamageFlush ();
 	if (dt > 0 && dt < 5.0)
 		dir.dmg_acc *= expf ((float)(-dt / 10.0));
@@ -2078,6 +2266,9 @@ void SV_Director_MapLoad (void)
 			dir.avail[i] = ty->adopt <= 4 && ModelPrecached (look[ty->adopt]);
 		}
 	}
+	PrecacheSounds ();
+	memset (snd_count, 0, sizeof (snd_count));
+	memset (snd_reported, 0, sizeof (snd_reported));
 	static const char *const sounds[] = {"boss1/sight1.wav", "misc/talk.wav"};
 	for (size_t i = 0; i < sizeof (sounds) / sizeof (*sounds) && !warn_sound; ++i)
 		if (COM_FileExists (va ("sound/%s", sounds[i]), NULL))
@@ -2413,6 +2604,13 @@ void SV_Director_Init (void)
 	Cvar_RegisterVariable (&director_quiet);
 	Cvar_RegisterVariable (&director_near);
 	Cvar_RegisterVariable (&director_trace);
+	Cvar_RegisterVariable (&snd_steps);
+	Cvar_RegisterVariable (&snd_steps_volume);
+	Cvar_RegisterVariable (&snd_steps_interval);
+	Cvar_RegisterVariable (&snd_steps_max);
+	Cvar_RegisterVariable (&snd_cues);
+	Cvar_RegisterVariable (&snd_cue_volume);
+	Cvar_RegisterVariable (&snd_warn_volume);
 	Cvar_RegisterVariable (&drop_chance);
 	Cvar_RegisterVariable (&drop_ratio);
 	Cmd_AddCommand ("director_walk", Director_Walk_f);

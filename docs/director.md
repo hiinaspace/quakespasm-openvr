@@ -103,6 +103,13 @@ Arrival means the monster came within 350 units of a player (a straight measure;
 | terrain_karst_fiends | 4 | crawling fiends among them |
 | terrain_drop_chance | 0.5 | share of kills that leave a backpack (0 is off) |
 | terrain_drop_ratio | 0.5 | ammo damage a kill gives back per point of the monster's health, on average |
+| terrain_monster_steps | 1 | movement sounds of awake moving monsters (0 is off) |
+| terrain_monster_steps_volume | 1 | multiplier on the table's volumes |
+| terrain_monster_steps_interval | 0.9 | seconds between one monster's sounds |
+| terrain_monster_steps_max | 4 | movement sounds a director tick (0.2 s) at most |
+| terrain_director_cues | 1 | a sight sound where a burst's group spawns (0 is off) |
+| terrain_director_cue_volume | 1 | its volume |
+| terrain_director_warn_volume | 0.5 | the swarm warning's volume (1 was the old level) |
 | terrain_start_clear | 1400 | path units around the start with no roster monster (0 = off) |
 
 ## Console commands
@@ -137,6 +144,37 @@ left out: the progs' own death functions drop their shells and rockets. The back
 `world.c`) never refills it. The director's file records each as a `drop` (class, health, ammo, n) and the footer
 totals them; the session telemetry's pickups give them source `drop`.
 
+## Sounds (pacing round)
+
+Movement sounds: every director tick (0.2 s) the awake monsters that moved 24 units or more since their last
+sound and are within 1200 units of a living player, nearest first and at most `terrain_monster_steps_max` (4) a
+tick, play a step; every third is the class's idle instead. Each monster waits `terrain_monster_steps_interval`
+(0.9 s, jittered 0.75-1.25x) between sounds. Roster monsters and crawlers are included. They go out through
+`SV_StartSound` (channel auto, attenuation 1, normal), so a client plays them through Steam Audio like any
+other sound. No terrain occlusion. Placeholder id1 samples, volume before `terrain_monster_steps_volume`:
+
+| monster | step | idle (every third) | burst cue |
+|---|---|---|---|
+| fiend | demon/dland2.wav 0.35 | demon/idle1.wav 0.5 | demon/sight2.wav |
+| dog | player/land.wav 0.25 | dog/idle.wav 0.45 | dog/dsight.wav |
+| knight | player/land.wav 0.3 | knight/idle.wav 0.4 | knight/ksight.wav |
+| hell knight | player/land2.wav 0.35 | hknight/idle.wav 0.45 | hknight/sight1.wav |
+| ogre (roster) | player/land2.wav 0.35 | ogre/ogdrag.wav 0.45 | ogre/ogwake.wav |
+| saucer | none | wizard/widle1.wav 0.4 | wizard/wsight.wav |
+| robot0 / robot1 | player/land2.wav 0.35 / 0.45 | enforcer/idle1.wav 0.4 (a beep on the robots) | enforcer/sight1.wav |
+| robot2 (hover disc) | none | enforcer/idle1.wav 0.4 | enforcer/sight1.wav |
+| yeti | player/land2.wav 0.5 | shambler/sidle.wav 0.5 | shambler/ssight.wav |
+| anything else | player/land.wav 0.3 | none | none |
+
+Cues: the first monster of each group a burst spawns (swarm, wave1, return, chase) plays its class's sight sound
+at full `terrain_director_cue_volume`, attenuation 1, where it spawned. Groups the BUILD phase adds have no cue
+(the progs' own sight sound plays when they are woken). The swarm warning still plays at every player with
+attenuation 0, now at `terrain_director_warn_volume` (0.5; it was full volume).
+
+The footer counts `sounds` (steps, idles, cues, warnings); the session telemetry's `/server/perf` has `svc_sound`
+(sound messages written to all clients that second) and `snd` (the director's by kind), and `/client/perf` has
+`svc_sound` (sound messages the client parsed, also with `-nosound`).
+
 ## Roster changes (separate commit)
 
 `monster_army` no longer appears in the generated roster, in any Karst recipe or the plain `drg*` caves
@@ -152,11 +190,11 @@ exclusion at all.
 `<gamedir>/flight/director-<seed>-<stamp>.jsonl`, one JSON object per line, `t` is mission seconds.
 Types: header (cvars, type table), phase, spawn (id, kind, path, side, exposed, reason, group, pos, live), burst,
 objective, swarm_warn, swarm, return_leg, arrive, death, reclaim (why, alive, exposed), stuck_visible, dmg,
-player_death, drop, footer (duration, cycles, per-type counts, phase_secs, reclaim totals, drops,
+player_death, drop, footer (duration, cycles, per-type counts, phase_secs, reclaim totals, sounds, drops,
 frame_ms_mean and _max).
 `tools/director/pacing_report.py TESTDIR...` (with `uv run --with mcap`) prints one JSON line per seed of a
 `tests/director_mission.sh` scratch folder: phases, spawns, roster, fiend share, damage, pickups by source, kill
-drops.
+drops and sound messages per second.
 Summarise with `python3 -I tools/director/summary.py FILE...`.
 
 ## Attack tokens

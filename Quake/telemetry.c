@@ -1351,6 +1351,14 @@ static void PerfSecond (void)
 	double		mt;
 	if (SV_Director_TelState (&phase, &live, &pressure, &target, &mt))
 		TJ_Add (j, ",\"dir\":{\"phase\":\"%s\",\"live\":%d,\"pressure\":%.1f,\"target\":%.1f,\"mission_t\":%.1f}", phase, live, pressure, target, mt);
+	{
+		// sounds: svc_sound messages written to all clients this second, and the director's own by kind
+		static unsigned int sound_seen;
+		int					ds[4];
+		SV_Director_TelSounds (ds);
+		TJ_Add (j, ",\"svc_sound\":%u,\"snd\":{\"steps\":%d,\"idles\":%d,\"cues\":%d,\"warnings\":%d}", sv_sound_messages - sound_seen, ds[0], ds[1], ds[2], ds[3]);
+		sound_seen = sv_sound_messages;
+	}
 	TJ_Add (j, ",\"bytes\":%llu,\"messages\":%llu}", (unsigned long long)svt.w->bytes, (unsigned long long)svt.w->messages);
 	SvWrite (svt.ch_perf, j);
 	svt.frames = 0;
@@ -1674,6 +1682,11 @@ void Tel_ClFrame (void)
 		clt.sum > 0 ? clt.frames * 1000.0 / clt.sum : 0.0, ping, clt.msg_age_max);
 	TJ_Add (j, ",\"sent\":%d,\"resent\":%d,\"received\":%d,\"duplicates\":%d,\"dropped\":%d,\"short\":%d,\"signon\":%d", net[0] - clt.net0[0], net[1] - clt.net0[1],
 		net[2] - clt.net0[2], net[3] - clt.net0[3], net[4] - clt.net0[4], net[5] - clt.net0[5], cls.signon);
+	{
+		static unsigned int sound_seen;
+		TJ_Int (j, "svc_sound", (long)(cl_sound_packets - sound_seen)); // sound messages parsed this second (also with -nosound)
+		sound_seen = cl_sound_packets;
+	}
 	TJ_Str (j, "map", cl.mapname);
 	TJ_Close (j);
 	ClWrite (clt.ch_perf, j);

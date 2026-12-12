@@ -3392,6 +3392,8 @@ Larger attenuations will drop off.  (max 4 attenuation)
 
 ==================
 */
+unsigned int sv_sound_messages;
+
 void SV_StartSound (edict_t *entity, float *origin, int channel, const char *sample, int volume, float attenuation)
 {
 	unsigned int sound_num, ent;
@@ -3462,6 +3464,7 @@ void SV_StartSound (edict_t *entity, float *origin, int channel, const char *sam
 			continue;
 
 		// directed messages go only to the entity the are targeted on
+		++sv_sound_messages;
 		MSG_WriteByte (&client->datagram, svc_sound);
 		MSG_WriteByte (&client->datagram, field_mask);
 		if (field_mask & SND_VOLUME)

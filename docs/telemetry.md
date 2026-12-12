@@ -90,11 +90,14 @@ that player looks. `sessionlib.expand_monsters` turns this back into the full st
 **/server/perf** (once a second): frames, `mean`/`max` frame ms and the mean split (`clients_ms`,
 `physics_ms`, `finish_ms`, `send_ms`), `tel_ms`/`tel_max` (telemetry's own time a frame), edicts, live
 monsters tracked, server state, `cl` per client (ping, queue depth now, max, max ms, overflows, discards this
-second), `dir` (phase, live, pressure, target, mission time), file bytes and messages so far.
+second), `dir` (phase, live, pressure, target, mission time), `svc_sound` (sound messages written to clients this
+second, all clients together), `snd` (the director's own sounds this second: steps, idles, cues, warnings), file
+bytes and messages so far.
 
 **/client/perf** (once a second): frames, mean/max frame ms, fps, ping (the scoreboard's, -1 when the server
 does not send it), `msg_gap_max` (longest time without a server message), datagrams sent, resent, received,
-duplicates, dropped, short, signon, map. **/client/audio** (once a second): mixer channels playing; with Steam
+duplicates, dropped, short, signon, `svc_sound` (sound messages parsed this second; counted also with
+`-nosound`), map. **/client/audio** (once a second): mixer channels playing; with Steam
 Audio: active sources, and per second underrun frames, dropped ring frames (voice streams and self), clipped,
 non-finite, snapshot misses, max render ticks, output peak, and the running totals. **/client/events**:
 `map_load` (map, server, demo file, protocol), `level_change`, `disconnect`, `bookmark`, `bookmark_ack`,
