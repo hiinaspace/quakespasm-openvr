@@ -11,5 +11,11 @@ cd "$(dirname "$0")/.."
 for m in workhub drgbox; do
 	[ -e "run/id1/maps/$m.bsp" ] || { echo "run/id1/maps/$m.bsp is missing (see docs/coop.md)" >&2; exit 1; }
 done
-exec nix develop -c ./build-drg/vkquake -basedir "$PWD/run" -dedicated 4 -port "$port" \
-	+deathmatch 0 +coop 1 +skill 1 +terrain_hub workhub +map workhub "$@"
+# Telemetry (docs/telemetry.md): the server writes one MCAP per map into run/id1/sessions/<stamp>/,
+# and its console is kept there too (a dedicated server has no condump).
+stamp="${TEL_SESSION:-$(date +%Y%m%d-%H%M%S)-server}"
+session="run/id1/sessions/$stamp"
+mkdir -p "$session"
+echo "telemetry session folder: $PWD/$session"
+nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$PWD/run" -dedicated 4 -port "$port" \
+	+deathmatch 0 +coop 1 +skill 1 +terrain_hub workhub +tel_session "$stamp" +map workhub "$@" 2>&1 | tee -a "$session/server-console.log"

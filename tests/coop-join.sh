@@ -7,4 +7,11 @@ set -euo pipefail
 target="$1"
 shift
 cd "$(dirname "$0")/.."
-exec nix develop -c ./build-drg/vkquake -basedir "$PWD/run" -novr "$@" +connect "$target"
+# Telemetry (docs/telemetry.md): the client writes its MCAP, a demo per map (tel_demo 1) and this
+# console log into run/id1/sessions/<stamp>/. F7 (bookmark) marks a moment for the session report.
+stamp="${TEL_SESSION:-$(date +%Y%m%d-%H%M%S)-client}"
+session="run/id1/sessions/$stamp"
+mkdir -p "$session"
+echo "telemetry session folder: $PWD/$session"
+nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$PWD/run" -novr +tel_session "$stamp" +tel_demo 1 "$@" +connect "$target" 2>&1 \
+	| tee -a "$session/client-console.log"

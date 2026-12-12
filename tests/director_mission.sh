@@ -8,7 +8,8 @@
 #   tests/director_mission.sh [seed ...]       default seeds: 1 20 53
 # Environment: DIRECTOR_PORT (default 27970), DIRECTOR_TEST_DIR (scratch, default $TMPDIR or /tmp),
 # DIRECTOR_SPEED (host_framerate for a faster than real time server, default 0.05; 0 is real time),
-# DIRECTOR_ARGS (more engine arguments for the server, e.g. "+terrain_director_swarm 0").
+# DIRECTOR_ARGS (more engine arguments for the server, e.g. "+terrain_director_swarm 0"),
+# DIRECTOR_CLIENT_ARGS (more for the client, e.g. "+tel_demo 1").
 # Prints PASS or FAIL per seed and the numbers the gate wants.
 set -uo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -54,7 +55,7 @@ cd "$repo"
 export SDL_VIDEODRIVER=wayland
 unset DISPLAY
 timeout 1400 nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$T/clientbase-$seed" -novr -nosound -window \\
-	-width 640 -height 360 +name Tester +connect 127.0.0.1:$port > "$cl" 2>&1 &
+	-width 640 -height 360 +name Tester ${DIRECTOR_CLIENT_ARGS:-} +connect 127.0.0.1:$port > "$cl" 2>&1 &
 echo \$! >> "$T/clients.pids"
 wait
 J
@@ -87,6 +88,8 @@ J
 	wait_for "$srv" "director: mission ended" 30 || fail "seed $seed: no footer"
 	local file; file="$(grep -a 'director: mission started' "$srv" | sed -E 's/.*telemetry in //')"
 	grep -a "Karst Survey complete" "$srv" | head -1
+	say "sv_framestats"; sleep 1 # mean, p99 and worst server frame of the run (docs/telemetry.md)
+	grep -a "sv_framestats:" "$srv" | tail -1
 	say "quit"; sleep 2
 	python3 -I "$repo/tests/director_check.py" "$file" --label "seed $seed" || { echo "FAIL: seed $seed (check above); logs $T"; return 1; }
 	for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; pids=()
