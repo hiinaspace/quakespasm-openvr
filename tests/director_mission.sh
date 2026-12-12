@@ -9,7 +9,9 @@
 # Environment: DIRECTOR_PORT (default 27970), DIRECTOR_TEST_DIR (scratch, default $TMPDIR or /tmp),
 # DIRECTOR_SPEED (host_framerate for a faster than real time server, default 0.05; 0 is real time),
 # DIRECTOR_ARGS (more engine arguments for the server, e.g. "+terrain_director_swarm 0"),
-# DIRECTOR_CLIENT_ARGS (more for the client, e.g. "+tel_demo 1").
+# DIRECTOR_CLIENT_ARGS (more for the client, e.g. "+tel_demo 1"),
+# DIRECTOR_MISSION (a hub mission variant, docs/missions.md: vaults runs recipe 6 on drgbox and takes the key after the
+# first target; holdout runs recipe 7 on drgbig, where both targets are the drill and the walk holds it).
 # Prints PASS or FAIL per seed and the numbers the gate wants.
 set -uo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,6 +27,14 @@ wait_for() { local n=0 limit=$(( $3 * 5 )); while [ $n -lt "$limit" ]; do
 mkbase() { mkdir -p "$1/id1/maps"; for f in "$repo"/run/id1/*.pak "$repo"/run/id1/progs; do ln -sfn "$(readlink -f "$f")" "$1/id1/$(basename "$f")"; done
 	for f in "$repo"/run/id1/maps/*.bsp; do ln -sfn "$(readlink -f "$f")" "$1/id1/maps/$(basename "$f")"; done; }
 speed="${DIRECTOR_SPEED:-0.05}"
+mission="${DIRECTOR_MISSION:-}"
+recipe=7; map=drgbox; mission_args=()
+case "$mission" in
+	"") ;;
+	vaults) recipe=6; mission_args=(+mission_next vaults) ;;
+	holdout) map=drgbig; mission_args=(+mission_next holdout) ;;
+	*) echo "DIRECTOR_MISSION: vaults or holdout"; exit 2 ;;
+esac
 fast=(); [ "$speed" != 0 ] && fast=(+host_framerate "$speed" +sys_ticrate .008)
 
 run_seed() {
@@ -43,8 +53,8 @@ run_seed() {
 	mkbase "$base"
 	exec 3<> "$fifo"
 	( cd "$repo" && exec timeout 1500 nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$base" -dedicated 4 \
-		-ip 127.0.0.1 -port "$port" "${fast[@]}" +deathmatch 0 +coop 1 +skill 1 +terrain_karst 7 +terrain_seed "$seed" \
-		+terrain_karst_finale 0 +terrain_jetpack 0 +terrain_vault 0 ${DIRECTOR_ARGS:-} +map drgbox < "$fifo" > "$srv" 2>&1 ) &
+		-ip 127.0.0.1 -port "$port" "${fast[@]}" +deathmatch 0 +coop 1 +skill 1 +terrain_karst "$recipe" +terrain_seed "$seed" \
+		+terrain_karst_finale 0 +terrain_jetpack 0 +terrain_vault 0 ${DIRECTOR_ARGS:-} "${mission_args[@]}" +map "$map" < "$fifo" > "$srv" 2>&1 ) &
 	pids+=($!)
 	wait_for "$srv" "^terrain: seed $seed," 120 || fail "seed $seed: the server did not generate the cave"
 	wait_for "$srv" "director: armed" 20 || fail "seed $seed: the director did not arm"
@@ -75,12 +85,24 @@ J
 			[ "$(grep -a -c 'director_walk: no route' "$srv")" -gt "$noroute" ] && { echo "seed $seed: no route to objective $want, jumping"; return 1; }
 			say "director_kill 3"; sleep 1; n=$((n + 1)); done; return 1; }
 	until_game 25 3 || fail "seed $seed: the game clock did not reach 25 s"
+	if [ "$mission" = holdout ]; then
+		# the drill: walk there (it starts within 200 units), then hold the area, killing arrivals, until its timer ends
+		walk_to 0 || say "mission_goto drill"
+		wait_for "$srv" "mission: holdout hold_started" 20 || { say "mission_goto drill"; wait_for "$srv" "mission: holdout hold_started" 10; } ||
+			fail "seed $seed: the drill did not start"
+		n=0; until grep -a -q "mission: holdout hold_done" "$srv" || [ $n -ge 400 ]; do say "director_kill 3"; sleep 1; n=$((n + 1)); done
+		grep -a -q "mission: holdout hold_done" "$srv" || fail "seed $seed: the hold did not finish"
+		echo "seed $seed: $(grep -a -c 'mission: holdout hold_stage' "$srv") hold stages, $(grep -a -c 'mission: holdout hold_stalled' "$srv") stalls, $(grep -a 'mission: holdout' "$srv" | tail -1)"
+	else
 	walk_to 0 || say "director_goto target0" # no walking route (the grid has no jetpack): jump the last way
 	now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 25}')" 3
-	say "director_kill target0"; now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 8}')" 3
+	say "director_kill target0"; [ "$mission" = vaults ] && { sleep 1; say "mission_key"; } # the key to the warded second target
+	now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 8}')" 3
 	walk_to 1 || say "director_goto target1" # no walking route (the grid has no jetpack): jump the last way
 	now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 25}')" 3
 	say "director_kill target1"; now="$(gt)"; until_game "$(awk -v a="$now" 'BEGIN{print a + 8}')" 3
+	[ "$mission" = vaults ] && echo "seed $seed: $(grep -a 'mission: vaults' "$srv" | grep -v 'key not' | sed 's/mission: vaults //' | tr '\n' ';')"
+	fi
 	until_game "${HOLD_UNTIL:-235}" 3
 	walk_to 2 || echo "seed $seed: the walk to the beacon gave up"
 	grep -a -q "Karst Survey complete" "$srv" || say "director_goto beacon"

@@ -10,6 +10,7 @@
 #include "quakedef.h"
 #include "terrain.h"
 #include "sv_hub.h"
+#include "sv_mission.h"
 
 unsigned terrain_epoch; // bumped whenever terrain_active is replaced or freed
 
@@ -48,6 +49,7 @@ static int karst_result_seconds, karst_result_kills, karst_result_total;
 static int			 karst_targets[2], karst_beacon;
 static enum { KARST_IN_PROGRESS, KARST_COMPLETE, KARST_ENTERING_FINALE } karst_finished;
 static unsigned karst_dead;
+static qboolean karst_external; // a mission variant without a Karst recipe ended the level (SV_Terrain_MissionComplete)
 static int			 karst_reported[MAX_SCOREBOARD];
 static qboolean		 sv_terrain_ice_used; // whether the region was generated with ice; clients regenerate it the same way
 static int			 sv_terrain_arena_floor = INT_MIN; // a drgarena* map's flat floor (lattice height); INT_MIN: a cave
@@ -215,10 +217,11 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 void SV_Terrain_NewMap (void)
 {
 	SV_Director_NewMap ();
+	SV_Mission_NewMap ();
 	SV_Terrain_Clear ();
 	SV_Workshop_Clear ();
 	sv_karst_version = 0;
-	if (!strcmp (sv.name, "drgbox") && terrain_karst.value && !deathmatch.value)
+	if ((!strcmp (sv.name, "drgbox") || SV_Mission_KarstMap (sv.name)) && terrain_karst.value && !deathmatch.value)
 		sv_karst_version = terrain_karst.value >= 7 ? TERRAIN_KARST_GLACIER_VERSION :
 			terrain_karst.value >= 6 ? TERRAIN_KARST_VAULT_VERSION :
 			terrain_karst.value >= 5 ? TERRAIN_KARST_FULL_VERSION :
@@ -228,6 +231,7 @@ void SV_Terrain_NewMap (void)
 	karst_targets[0] = karst_targets[1] = karst_beacon = 0;
 	karst_finished = KARST_IN_PROGRESS;
 	karst_dead = 0;
+	karst_external = false;
 	karst_started = 0;
 	karst_result_seconds = karst_result_kills = karst_result_total = 0;
 	memset (karst_reported, 0, sizeof (karst_reported));
@@ -2366,11 +2370,27 @@ static void KarstActivate (void)
 	karst_beacon = NUM_FOR_EDICT (beacon);
 	Con_Printf (
 		"Karst Survey: targets %d and %d, extraction %d at %.0f %.0f %.0f\n", karst_targets[0], karst_targets[1], karst_beacon, spot[0], spot[1], spot[2]);
+	SV_Mission_KarstActivated (karst_targets, karst_beacon); // a hub variant may make its own objectives of them
 }
 
 int SV_Terrain_KarstComplete (void)
 {
-	return sv_karst_version && karst_finished;
+	return (sv_karst_version || karst_external) && karst_finished;
+}
+
+// A mission variant on a plain cave (sv_mission.c, the worm hunt) ends the level the way the beacon does: the
+// world freezes, the result goes to every client and the hub return follows.
+void SV_Terrain_MissionComplete (double started)
+{
+	if (karst_finished)
+		return;
+	karst_result_seconds = (int)CLAMP (0.0, qcvm->time - started, 86400.0);
+	karst_result_total = (int)pr_global_struct->total_monsters;
+	karst_result_kills = (int)pr_global_struct->killed_monsters;
+	karst_external = true;
+	karst_finished = KARST_COMPLETE;
+	Con_Printf ("Mission complete in %d:%02d, %d/%d enemies defeated\n", karst_result_seconds / 60, karst_result_seconds % 60, karst_result_kills,
+		karst_result_total);
 }
 
 static void KarstPlayerFrame (edict_t *player, int clientNumber)
@@ -2388,6 +2408,7 @@ static void KarstPlayerFrame (edict_t *player, int clientNumber)
 			target->v.effects = (int)target->v.effects & ~(EF_BRIGHTFIELD | EF_DIMLIGHT);
 		}
 	}
+	karst_dead = SV_Mission_Gate (karst_dead); // a hub variant may gate extraction on its own objective
 
 	edict_t *beacon = EDICT_NUM (karst_beacon);
 	vec3_t	 delta;
@@ -2441,6 +2462,9 @@ static void KarstPlayerFrame (edict_t *player, int clientNumber)
 		message = sv_karst_version >= TERRAIN_KARST_CAMPAIGN_VERSION ?
 			"Karst Survey\nDefeat both glowing targets, then reach extraction.\nTake the shotgun. The route splits after the first cavern." :
 			"Karst Survey\nDefeat both glowing targets, then reach extraction.\nTake the shotgun. Left climbs, right descends.";
+	const char *variant = SV_Mission_Message (karst_dead, near);
+	if (variant)
+		message = variant;
 	if (client->message.cursize + strlen (message) + 2 <= client->message.maxsize)
 	{
 		MSG_WriteByte (&client->message, svc_centerprint);
@@ -2541,6 +2565,7 @@ void SV_Terrain_PlaceEntities (void)
 	CrawlerSpawnAll (&rng, start);
 	EnemiesSpawnAll (&rng, start);
 	SV_Terrain_WormMapLoad (start);
+	SV_Mission_PlainActivated (start);
 }
 
 #define AXE_CHIP_COLOR 8 // palette 8..15: greys to white, reads as dust in any look
@@ -2706,6 +2731,23 @@ void SV_Terrain_SniffWrite (int dest, int kind, float value)
 			sv_terrain_sniff_state = 0;
 			if (terrain_blast.value > 0.0f)
 				SV_Terrain_Edit (TERRAIN_OP_DIG, sv_terrain_sniff_pos, terrain_blast.value);
+			SV_Mission_Impact (sv_terrain_sniff_pos);
+		}
+	}
+	else if (kind == 0 && sv_terrain_sniff_state == 1 && ((int)value == TE_GUNSHOT || (int)value == TE_SPIKE || (int)value == TE_SUPERSPIKE) &&
+			 SV_Mission_WantsImpacts ())
+	{
+		// a bullet or nail hit something: the drill holdout's ice traps break on any shot (sv_mission.c)
+		sv_terrain_sniff_state = 3;
+		sv_terrain_sniff_count = 0;
+	}
+	else if (kind == 1 && sv_terrain_sniff_state == 3)
+	{
+		sv_terrain_sniff_pos[sv_terrain_sniff_count++] = value;
+		if (sv_terrain_sniff_count == 3)
+		{
+			sv_terrain_sniff_state = 0;
+			SV_Mission_Impact (sv_terrain_sniff_pos);
 		}
 	}
 	else
@@ -2972,7 +3014,7 @@ void SV_Terrain_SendToClient (client_t *client)
 			return; // the rest goes in a later frame
 		sent->ops += count;
 	}
-	if (sv_karst_version && karst_finished == KARST_COMPLETE && !sent->result_sent)
+	if ((sv_karst_version || karst_external) && karst_finished == KARST_COMPLETE && !sent->result_sent)
 	{
 		q_snprintf (command, sizeof (command), "//karst_result %d %d %d\n", karst_result_seconds, karst_result_kills, karst_result_total);
 		if (client->message.cursize + strlen (command) + 3 > client->message.maxsize / 2)
@@ -3051,6 +3093,18 @@ qboolean SV_Terrain_KarstResultsSent (void)
 // Debug: ends the Karst Survey the way reaching the beacon does (for tests that cannot play it).
 static void SV_Karst_Finish_f (void)
 {
+	if (sv.active && !karst_finished && !sv_karst_version && SV_Mission_Type () == MISSION_WORM)
+	{
+		// the worm hunt has no Karst beacon: end it the way its drop point does
+		const qboolean worm_switched = !qcvm;
+		if (worm_switched)
+			PR_SwitchQCVM (&sv.qcvm);
+		SV_Terrain_MissionComplete (0);
+		if (worm_switched)
+			PR_SwitchQCVM (NULL);
+		Con_Printf ("Mission ended by karst_finish\n");
+		return;
+	}
 	if (!sv.active || !sv_karst_version || !karst_beacon || karst_finished)
 	{
 		Con_Printf ("karst_finish: no Karst Survey running\n");

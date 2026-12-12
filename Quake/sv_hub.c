@@ -8,6 +8,7 @@
 #include "quakedef.h"
 #include "terrain.h"
 #include "sv_hub.h"
+#include "sv_mission.h"
 #include "telemetry.h"
 #include <time.h>
 
@@ -28,24 +29,38 @@ static cvar_t terrain_hub_loadout = {"terrain_hub_loadout", "axe shotgun shells 
 #define HUB_LABEL_RANGE_Z 64.0f
 #define HUB_COOLDOWN	 3.0 // seconds a portal that stays on the level ignores further touches
 
-typedef int (*hub_action_t) (char *map, size_t size);
+typedef struct hub_entry_s hub_entry_t;
+typedef int (*hub_action_t) (const hub_entry_t *entry, char *map, size_t size);
 
-typedef struct
+struct hub_entry_s
 {
-	const char	*name;	 // the reserved "map" value
-	const char	*label;	 // centerprint near the portal
-	hub_action_t action; // SV_HUB_LEVEL or SV_HUB_HANDLED
-} hub_entry_t;
+	const char	*name;		 // the reserved "map" value
+	const char	*label;		 // centerprint near the portal
+	const char	*difficulty; // a line under the label, or NULL
+	hub_action_t action;	 // SV_HUB_LEVEL or SV_HUB_HANDLED
+	// cave missions (Hub_Mission): the variant (sv_mission.c), the shell map (NULL: terrain_hub_cave) and the
+	// terrain_karst recipe (0: the plain sphere-carved cave)
+	int			mission;
+	const char *cave;
+	int			recipe;
+};
 
-static int Hub_KarstNew (char *map, size_t size);
-static int Hub_FlightFirst (char *map, size_t size);
-static int Hub_Titan (char *map, size_t size);
+static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size);
+static int Hub_FlightFirst (const hub_entry_t *entry, char *map, size_t size);
+static int Hub_Titan (const hub_entry_t *entry, char *map, size_t size);
 
-// The one table of reserved names. To add a portal, add a line here and an action above it.
+// The one table of reserved names. A cave mission variant is one row: name, label, difficulty, Hub_Mission,
+// its sv_mission.c type, its shell map and its recipe. Any finished cave mission counts toward the Titan.
 static const hub_entry_t hub_table[] = {
-	{"karst_new", "KARST SURVEY\nStep in for a new cave\nfresh seed every time", Hub_KarstNew},
-	{"flight_first", "TASTING FLIGHT\nStep in to start it", Hub_FlightFirst},
-	{"titan", "GLACIER TITAN", Hub_Titan}, // the label is made by Hub_Label
+	{"karst_new", "KARST SURVEY\nStep in for a new cave\nfresh seed every time", "Glacier: two targets, then extraction", Hub_Mission, MISSION_SURVEY,
+	 NULL, TERRAIN_KARST_GLACIER_VERSION},
+	{"vaults_new", "VAULT RUN\nTake the guardian's key,\nbreak the ward, get out", "Vaults: a key loop with a return ambush", Hub_Mission, MISSION_VAULTS,
+	 "drgbox", TERRAIN_KARST_VAULT_VERSION},
+	{"holdout_new", "DRILL HOLDOUT\nStart the drill and hold\nuntil it is through", "Big glacier: waves for 90 seconds", Hub_Mission,
+	 MISSION_HOLDOUT, "drgbig", TERRAIN_KARST_GLACIER_VERSION},
+	{"worm_new", "WORM HUNT\nKill the ice worm,\nor outlast it", "Big sphere cave: the worm is the threat", Hub_Mission, MISSION_WORM, "drgbig", 0},
+	{"flight_first", "TASTING FLIGHT\nStep in to start it", NULL, Hub_FlightFirst},
+	{"titan", "GLACIER TITAN", NULL, Hub_Titan}, // the label is made by Hub_Label
 };
 
 static struct
@@ -111,11 +126,11 @@ static unsigned Hub_NewSeed (void)
 	return hub_last_seed = seed;
 }
 
-// The same settings M_KarstLaunch applies for its default cave type (glacier, every feature on), a
-// new seed, and the current maxplayers and coop. Skill and the crawler count stay as the server has them.
-static int Hub_KarstNew (char *map, size_t size)
+// A cave mission: the settings M_KarstLaunch applies for the row's cave type (every feature on), a new seed,
+// and the current maxplayers and coop. Skill and the crawler count stay as the server has them.
+static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 {
-	const char *cave = terrain_hub_cave.string;
+	const char *cave = entry->cave ? entry->cave : terrain_hub_cave.string;
 	char		path[MAX_QPATH];
 	q_snprintf (path, sizeof (path), "maps/%s.bsp", cave);
 	if (!*cave || !COM_FileExists (path, NULL))
@@ -127,10 +142,15 @@ static int Hub_KarstNew (char *map, size_t size)
 	if (deathmatch.value)
 		Con_Printf ("hub: deathmatch is on, so the cave map will not get a cave (use coop 1, deathmatch 0)\n");
 	const unsigned seed = Hub_NewSeed ();
-	Cvar_SetValue ("terrain_karst", TERRAIN_KARST_GLACIER_VERSION);
+	Cvar_SetValue ("terrain_karst", (float)entry->recipe);
 	Cvar_SetValue ("terrain_karst_features", KARST_FULL_ALL);
 	Cvar_SetValue ("terrain_seed", (float)seed);
-	Con_Printf ("hub: new Karst cave on %s, seed %u, %d players, coop %d\n", cave, seed, svs.maxclients, (int)coop.value);
+	SV_Mission_Prepare (entry->mission);
+	if (entry->mission == MISSION_SURVEY)
+		Con_Printf ("hub: new Karst cave on %s, seed %u, %d players, coop %d\n", cave, seed, svs.maxclients, (int)coop.value);
+	else
+		Con_Printf ("hub: new %s mission on %s, seed %u, recipe %d, %d players, coop %d\n", entry->name, cave, seed, entry->recipe, svs.maxclients,
+			(int)coop.value);
 	hub_run_pending = true;
 	q_strlcpy (map, cave, size);
 	return SV_HUB_LEVEL;
@@ -144,11 +164,18 @@ static int Hub_MissionsLeft (void)
 // The label of a portal: the Titan's depends on how many missions are left.
 static const char *Hub_Label (int entry)
 {
-	static char text[192];
-	if (hub_table[entry].action == Hub_KarstNew) // one line for the director's pacing level
-		return va ("%s\nDifficulty: %s (terrain_director_difficulty)", hub_table[entry].label, SV_Director_DifficultyName ());
+	static char text[256];
 	if (hub_table[entry].action != Hub_Titan)
-		return hub_table[entry].label;
+	{
+		if (!hub_table[entry].difficulty)
+			return hub_table[entry].label;
+		if (hub_table[entry].mission != MISSION_WORM) // the director paces it: one line for its level
+			q_snprintf (text, sizeof (text), "%s\n\n%s\nDifficulty: %s (terrain_director_difficulty)", hub_table[entry].label,
+						hub_table[entry].difficulty, SV_Director_DifficultyName ());
+		else
+			q_snprintf (text, sizeof (text), "%s\n\n%s", hub_table[entry].label, hub_table[entry].difficulty);
+		return text;
+	}
 	const int left = Hub_MissionsLeft ();
 	if (!left)
 		return "GLACIER TITAN\nThe way is open\nStep in to face it";
@@ -158,8 +185,9 @@ static const char *Hub_Label (int entry)
 
 // The Titan portal: locked until terrain_hub_boss_after missions are done, then it sends everyone to the
 // Titan map as a hub run (so a defeated Titan brings everyone back).
-static int Hub_Titan (char *map, size_t size)
+static int Hub_Titan (const hub_entry_t *entry, char *map, size_t size)
 {
+	(void)entry;
 	const int left = Hub_MissionsLeft ();
 	if (left)
 	{
@@ -182,8 +210,9 @@ static int Hub_Titan (char *map, size_t size)
 // Starts the tasting flight from the portal: solo on a one-slot server, otherwise the coop flight (every
 // player in it, everyone back on this map afterwards). The flight starts from the command buffer, since
 // the portal is touched from inside a changelevel.
-static int Hub_FlightFirst (char *map, size_t size)
+static int Hub_FlightFirst (const hub_entry_t *entry, char *map, size_t size)
 {
+	(void)entry;
 	(void)map;
 	(void)size;
 	const char *flight = terrain_hub_flight.string;
@@ -221,7 +250,7 @@ int SV_Hub_Portal (const char *name, char *map, size_t size)
 	{
 		if (q_strcasecmp (name, hub_table[i].name))
 			continue;
-		const int result = hub_table[i].action (map, size);
+		const int result = hub_table[i].action (&hub_table[i], map, size);
 		Hub_Event ("portal", va ("%s -> %s", hub_table[i].name, result == SV_HUB_LEVEL ? map : result == SV_HUB_HANDLED ? "handled" : "refused"));
 		if (result == SV_HUB_HANDLED)
 			hub_unlock_at = Sys_DoubleTime () + HUB_COOLDOWN; // changelevel_issued is cleared by SV_Hub_Frame then
@@ -234,7 +263,7 @@ static void Hub_Portal_f (void)
 {
 	if (Cmd_Argc () != 2)
 	{
-		Con_Printf ("hub_portal <name>: does what touching that portal does (karst_new, flight_first, titan)\n");
+		Con_Printf ("hub_portal <name>: does what touching that portal does (karst_new, vaults_new, holdout_new, worm_new, flight_first, titan)\n");
 		return;
 	}
 	if (!sv.active)

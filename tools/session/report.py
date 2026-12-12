@@ -177,6 +177,12 @@ def server_section(sf: sessionlib.McapFile, clients, stills):
         + ", ".join(f"{E(t)} {len(m)}" for t, m in sf.topics.items())
         + "</p>"
     )
+    if start.get("mission") and start.get("mission") != "none":
+        out.append(f"<p>Mission variant: <b>{E(start['mission'])}</b> (recipe {E(str(start.get('recipe', '?')))}, hub run {E(str(start.get('hub_run', '?')))})</p>")
+    mission = [p for _, p in ev if p.get("type") == "mission"]
+    if mission:
+        out.append(f"<h3>Mission phases ({len(mission)})</h3>")
+        out.append(table(["time", "variant", "phase", "detail"], [[fmt_t(p.get("t", 0)), E(p.get("variant", "")), E(p.get("phase", "")), E(p.get("detail", "") or "")] for p in mission]))
     out.append("<h3>Timeline</h3>" + timeline(sf, t_end))
     out.append(
         legend([("build", "--phase-build"), ("peak", "--phase-peak"), ("relax", "--phase-relax"), ("player death", "--crit"), ("bookmark", "--s4"), ("stuck in sight", "--s5"), ("queue overflow", "--warn"), ("slow frame", "--s7")])
@@ -232,7 +238,7 @@ def server_section(sf: sessionlib.McapFile, clients, stills):
         reclaims = Counter(r.get("kind") or r.get("class") for r in recs if r.get("type") == "reclaim")
         kinds = sorted(set(spawns) | set(arrivals) | set(reclaims), key=lambda k: -spawns.get(k, 0))
         out.append(table(["type", "spawned", "arrived", "reclaimed"], [[E(str(k)), spawns.get(k, 0), arrivals.get(k, 0), reclaims.get(k, 0)] for k in kinds], num=(1, 2, 3)))
-        beats = [r for r in recs if r.get("type") in ("phase", "burst", "swarm_warn", "swarm", "objective", "return_leg", "player_death", "footer")]
+        beats = [r for r in recs if r.get("type") in ("phase", "burst", "swarm_warn", "swarm", "objective", "return_leg", "player_death", "mission", "footer")]
         rows = []
         for r in beats:
             rest = {k: v for k, v in r.items() if k not in ("type", "t", "types", "cvars", "count", "counts")}

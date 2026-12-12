@@ -402,6 +402,9 @@ void SV_Terrain_WormInit (void);
 void SV_Terrain_WormReset (void);
 void SV_Terrain_WormMapLoad (const float start[3]); // precache; spawn one when terrain_worm is set
 void SV_Terrain_WormFrame (void);					// once per server frame, before entities run
+int  SV_Terrain_WormStatus (int *bursts, int *hunts); // the worm is alive; bursts and hunts since it spawned
+qboolean SV_Terrain_WormKillHead (void);			// test: the head's health to 0 (it dies on the next frame)
+float SV_Terrain_IceIcicle (const float at[3], float want, float root[3], float tip[3]); // grows an icicle from the ceiling above at; its length or 0
 int	 SV_Terrain_WormPoints (float (*out)[3], int max); // segment centres head first, 0 when there is no worm (debug view)
 void SV_Terrain_IceInit (void);
 void SV_Terrain_IceReset (void);
@@ -450,6 +453,11 @@ const char *SV_Director_MonsterKind (const struct edict_s *ent); // telemetry: t
 qboolean	SV_Director_IsKillDrop (const struct edict_s *ent);  // telemetry: a backpack the director dropped for a kill
 void		SV_Director_TelSounds (int out[4]);					 // telemetry: steps, idles, cues, warnings since the last call
 int SV_Director_TelState (const char **phase, int *live, float *pressure, float *target, double *mission_t); // telemetry; 0 when idle
+/* mission variants (sv_mission.c, docs/missions.md): scripted beats through the director's own burst queue */
+qboolean SV_Director_Active (void); // a mission's director is running (it starts with the first living player)
+void	 SV_Director_Beat (const char *reason, float target_mult, int side); // a burst of target_mult threat targets; side 0 ahead, 1 behind, 2 alternate
+void	 SV_Director_MissionNote (const char *variant, const char *phase, const char *detail); // a "mission" record in the director's file
+void	 SV_Terrain_MissionComplete (double started); // a variant without a Karst beacon ends the level the way the beacon does
 /* sv_terrain.c: what the director reads and the few things it touches */
 terrain_nav_t *SV_Terrain_DirectorNav (unsigned *version);
 int	   SV_Terrain_KarstState (unsigned *dead, int targets[2], int *beacon);

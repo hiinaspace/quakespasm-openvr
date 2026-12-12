@@ -1,0 +1,914 @@
+/*
+ * Mission variants (docs/missions.md). A hub portal row (sv_hub.c) names a variant; SV_Mission_Prepare
+ * sets the cvars its cave needs and SV_Mission_NewMap makes it live for the next level. Everything here
+ * is engine side: the progs are stock.
+ *
+ *   vaults   recipe 6. The ogre target (O1) drops a key when it dies. The death knight target (O2) is warded:
+ *            frozen and unhurt until a player carrying the key comes near it (an interaction lock: the
+ *            walls can be dug, so the lock is on the guardian, not on a door). Taking the key arms a
+ *            return ambush that the director releases once the carrier has walked away from O1.
+ *   holdout  recipe 7 in the larger drgbig shell. A relay (the drill) stands where the death knight target
+ *            would have; a player who reaches it starts it, and the area must be held for
+ *            mission_hold_time seconds in mission_hold_stages wave stages while the director sends groups
+ *            from unseen spots around it. Then the beacon opens.
+ *   worm     the plain sphere-carved cave in drgbig. Kill the ice worm, or outlast mission_worm_bursts of
+ *            its attacks, then return to the drop point (the beacon at the start).
+ *
+ * The Karst-based variants keep the survey's targets, beacon, results screen and hub return; the worm
+ * hunt ends the level through SV_Terrain_MissionComplete, which takes the same path.
+ * GPL-2.0-or-later, as the rest of the engine.
+ */
+#include "quakedef.h"
+#include "terrain.h"
+#include "sv_hub.h"
+#include "sv_mission.h"
+#include "telemetry.h"
+
+static cvar_t mission_hold_time = {"mission_hold_time", "90", CVAR_NONE};		 // seconds the drill must run
+static cvar_t mission_hold_stages = {"mission_hold_stages", "3", CVAR_NONE};	 // wave stages over the hold
+static cvar_t mission_hold_radius = {"mission_hold_radius", "700", CVAR_NONE}; // the drill runs while a living player is this close
+static cvar_t mission_hold_waves = {"mission_hold_waves", "1", CVAR_NONE};	 // multiplier on the hold's wave sizes
+static cvar_t mission_hold_topup = {"mission_hold_topup", "15", CVAR_NONE};	 // seconds between extra groups within a stage; 0 is none
+static cvar_t mission_key_return = {"mission_key_return", "900", CVAR_NONE};	 // units the key carrier walks from where it was taken before the ambush
+static cvar_t mission_key_wave = {"mission_key_wave", "2", CVAR_NONE};		 // size of the return ambush, in threat targets
+static cvar_t mission_ward_range = {"mission_ward_range", "220", CVAR_NONE};	 // how close the key must come to the warded guardian
+static cvar_t mission_ice_traps = {"mission_ice_traps", "5", CVAR_NONE}; // icicles the drill grows over its arena, dropped by any shot; 0 is none
+static cvar_t mission_worm_bursts = {"mission_worm_bursts", "8", CVAR_NONE};	 // worm attacks to outlast instead of killing it
+
+#define KEY_MODEL	"progs/w_g_key.mdl"
+#define KEY_SOUND	"misc/medkey.wav"
+#define WARD_SOUND	"misc/runekey.wav"
+#define DRILL_MODEL "progs/titan/relay.mdl"
+#define DRILL_SOUND "misc/power.wav"
+#define BEACON_MODEL "progs/suit.mdl"
+#define M_SET(v, a, b, c) ((v)[0] = (a), (v)[1] = (b), (v)[2] = (c))
+#define WARD_COLOR	208 // light blue in the Quake palette
+
+static const char *const mission_names[MISSION_COUNT] = {"none", "survey", "vaults", "holdout", "worm"};
+
+static struct
+{
+	int		 pending, type;
+	qboolean noted;		  // the start record went out (telemetry and the director's file)
+	double	 started;	  // server time of the first frame with a player
+	int		 reported[MAX_SCOREBOARD];
+	// vaults
+	int		 guardian, warded; // O1 and O2 edicts
+	int		 key;			   // the key on the ground (edict), 0 when nobody dropped one
+	int		 holder;		   // client slot + 1 of the key's carrier, 0 none
+	qboolean key_spawned, ward_on, return_armed, return_sent;
+	vec3_t	 key_from;
+	double	 key_at;
+	double	 next_fx;
+	// holdout
+	int		 drill;
+	int		 hold;	 // 0 waiting, 1 running, 2 through
+	double	 hold_left, hold_last, next_topup;
+	int		 stage, shown;
+	qboolean stalled;
+	struct
+	{
+		vec3_t	 root, tip;
+		qboolean dropped;
+	} trap[8];
+	int ntraps, traps_dropped;
+	// worm
+	int		 beacon;
+	qboolean worm_seen, worm_done, worm_timer;
+	int		 worm_bursts0, worm_bursts_seen;
+	double	 worm_deadline;
+} ms;
+
+static void M_Marks (const int targets[2], int beacon);
+
+static void M_Note (const char *phase, const char *detail)
+{
+	tel_json_t *j = Tel_SvEventBegin ("mission");
+	if (j)
+	{
+		TJ_Str (j, "variant", mission_names[ms.type]);
+		TJ_Str (j, "phase", phase);
+		if (detail)
+			TJ_Str (j, "detail", detail);
+		Tel_SvEventEnd (j);
+	}
+	SV_Director_MissionNote (mission_names[ms.type], phase, detail);
+	Con_Printf ("mission: %s %s%s%s\n", mission_names[ms.type], phase, detail ? " " : "", detail ? detail : "");
+}
+
+static void M_Centerprint (client_t *c, const char *text)
+{
+	if (!c->active || !c->spawned || c->message.overflowed || c->message.cursize + (int)strlen (text) + 4 > c->message.maxsize / 2)
+		return;
+	MSG_WriteByte (&c->message, svc_centerprint);
+	MSG_WriteString (&c->message, text);
+}
+
+static void M_CenterprintAll (const char *text)
+{
+	for (int i = 0; i < svs.maxclients; ++i)
+		M_Centerprint (&svs.clients[i], text);
+}
+
+static void M_SoundAll (const char *sample)
+{
+	for (int i = 0; i < svs.maxclients; ++i)
+	{
+		client_t *c = &svs.clients[i];
+		if (c->active && c->spawned && c->edict && !c->edict->free)
+			SV_StartSound (c->edict, NULL, 0, sample, 255, 0.0f);
+	}
+}
+
+static edict_t *M_Player (int slot)
+{
+	if (slot < 0 || slot >= svs.maxclients)
+		return NULL;
+	client_t *c = &svs.clients[slot];
+	if (!c->active || !c->spawned || !c->edict || c->edict->free || c->edict->v.health <= 0)
+		return NULL;
+	return c->edict;
+}
+
+static float M_Dist (const float a[3], const float b[3])
+{
+	vec3_t d;
+	VectorSubtract (a, b, d);
+	return VectorLength (d);
+}
+
+// The cave does not block the line between two points (the beacon's own test).
+static qboolean M_Sight (const float a[3], const float b[3])
+{
+	terrain_hit_t hit;
+	return !terrain_active || !Terrain_TraceBox (terrain_active, a, vec3_origin, vec3_origin, b, &hit);
+}
+
+static void M_Precache (const char *model)
+{
+	if (COM_FileExists (model, NULL))
+		SV_Precache_Model (model);
+}
+
+static void M_PrecacheSound (const char *sample)
+{
+	if (COM_FileExists (va ("sound/%s", sample), NULL))
+		SV_Precache_Sound (sample);
+}
+
+static qboolean M_ModelReady (const char *model)
+{
+	for (int i = 1; i < MAX_MODELS && sv.model_precache[i]; ++i)
+		if (!strcmp (sv.model_precache[i], model))
+			return true;
+	return false;
+}
+
+static edict_t *M_Marker (const char *classname, const char *model, const float origin[3])
+{
+	edict_t *e = ED_Alloc ();
+	e->v.classname = PR_SetEngineString (classname);
+	if (M_ModelReady (model))
+	{
+		e->v.model = PR_SetEngineString (model);
+		e->v.modelindex = SV_ModelIndex (model);
+	}
+	e->v.solid = SOLID_NOT;
+	e->v.movetype = MOVETYPE_NONE;
+	VectorCopy (origin, e->v.origin);
+	SV_LinkEdict (e, false);
+	return e;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Variant selection
+ * ------------------------------------------------------------------------------------------ */
+
+void SV_Mission_Prepare (int type)
+{
+	ms.pending = CLAMP (MISSION_NONE, type, MISSION_COUNT - 1);
+}
+
+void SV_Mission_NewMap (void)
+{
+	const int type = ms.pending;
+	memset (&ms, 0, sizeof (ms));
+	if (!strncmp (sv.name, "drg", 3) && strncmp (sv.name, "drgarena", 8))
+		ms.type = type;
+	if (ms.type)
+		Con_Printf ("mission: this level is a %s mission\n", mission_names[ms.type]);
+}
+
+int SV_Mission_Type (void)
+{
+	return ms.type;
+}
+
+const char *SV_Mission_Name (void)
+{
+	return mission_names[ms.type];
+}
+
+qboolean SV_Mission_KarstMap (const char *map)
+{
+	return !strcmp (map, "drgbig");
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Vaults: the key and the ward
+ * ------------------------------------------------------------------------------------------ */
+
+static void Vaults_Activated (int targets[2])
+{
+	ms.guardian = targets[0];
+	ms.warded = targets[1];
+	M_Precache (KEY_MODEL);
+	M_PrecacheSound (KEY_SOUND);
+	M_PrecacheSound (WARD_SOUND);
+	edict_t *w = EDICT_NUM (ms.warded);
+	// frozen until the ward breaks: no think runs (its spawn function's start has not run yet either, so it
+	// cannot be hurt), and it keeps its glow so it can be found
+	w->v.nextthink = 0;
+	w->v.takedamage = DAMAGE_NO;
+	ms.ward_on = true;
+	Con_Printf ("mission: vaults, guardian %d drops the key, guardian %d is warded\n", ms.guardian, ms.warded);
+}
+
+static void Vaults_DropKey (const float at[3], const char *why)
+{
+	vec3_t o = {at[0], at[1], at[2] + 16};
+	edict_t *k = M_Marker ("mission_key", KEY_MODEL, o);
+	M_SET (k->v.mins, -8, -8, 0);
+	M_SET (k->v.maxs, 8, 8, 16);
+	k->v.effects = EF_DIMLIGHT; // it hangs where the body was (a toss could fall into a crack of the cave)
+	SV_LinkEdict (k, false);
+	ms.key = NUM_FOR_EDICT (k);
+	ms.holder = 0;
+	M_Note ("key_dropped", why);
+}
+
+static void Vaults_TakeKey (int slot)
+{
+	edict_t *pl = EDICT_NUM (slot + 1);
+	if (ms.key)
+	{
+		edict_t *k = EDICT_NUM (ms.key);
+		if (!k->free)
+			ED_Free (k);
+	}
+	ms.key = 0;
+	ms.holder = slot + 1;
+	SV_StartSound (pl, NULL, 0, KEY_SOUND, 255, 0.0f);
+	if (!ms.return_armed && !ms.return_sent)
+	{
+		ms.return_armed = true;
+		VectorCopy (pl->v.origin, ms.key_from);
+		ms.key_at = qcvm->time;
+	}
+	M_CenterprintAll (va ("%s has the vault key\n\nBring it to the warded death knight.\nSomething stirs on the way back.", svs.clients[slot].name));
+	M_Note ("key_taken", svs.clients[slot].name);
+}
+
+static void Vaults_BreakWard (const char *why)
+{
+	edict_t *w = EDICT_NUM (ms.warded);
+	ms.ward_on = false;
+	if (!w->free && w->v.health > 0)
+	{
+		w->v.nextthink = qcvm->time + 0.1; // the progs' own start runs now: it drops to the floor and can be hurt
+		SV_StartSound (w, NULL, 0, WARD_SOUND, 255, 0.5f);
+	}
+	M_CenterprintAll ("The ward breaks\n\nDefeat the vault guardian.");
+	M_Note ("ward_broken", why);
+}
+
+static void Vaults_Frame (void)
+{
+	unsigned dead = 0;
+	SV_Terrain_KarstState (&dead, NULL, NULL);
+	edict_t *g = EDICT_NUM (ms.guardian), *w = EDICT_NUM (ms.warded);
+	// O1 down: its key falls where it died
+	if (!ms.key_spawned && (dead & 1))
+	{
+		ms.key_spawned = true;
+		Vaults_DropKey (g->v.origin, "guardian");
+		M_CenterprintAll ("The ogre guardian dropped the vault key\n\nTake it.");
+	}
+	// the carrier dies or leaves: the key falls where they were
+	if (ms.holder)
+	{
+		edict_t *pl = EDICT_NUM (ms.holder);
+		client_t *c = &svs.clients[ms.holder - 1];
+		if (!c->active || !c->spawned || pl->free || pl->v.health <= 0)
+		{
+			const int was = ms.holder;
+			Vaults_DropKey (pl->v.origin, "carrier down");
+			M_CenterprintAll (va ("%s dropped the vault key", svs.clients[was - 1].name));
+		}
+	}
+	// pick up: any living player at the key
+	if (ms.key)
+	{
+		edict_t *k = EDICT_NUM (ms.key);
+		for (int i = 0; i < svs.maxclients && ms.key; ++i)
+		{
+			edict_t *pl = M_Player (i);
+			if (!pl)
+				continue;
+			const float dz = pl->v.origin[2] - k->v.origin[2];
+			const float dx = pl->v.origin[0] - k->v.origin[0], dy = pl->v.origin[1] - k->v.origin[1];
+			if (dx * dx + dy * dy < 56 * 56 && dz > -64 && dz < 80)
+				Vaults_TakeKey (i);
+		}
+	}
+	// the return ambush: released once the carrier has walked away from where the key was taken
+	if (ms.return_armed && !ms.return_sent && ms.holder)
+	{
+		edict_t *pl = EDICT_NUM (ms.holder);
+		if (M_Dist (pl->v.origin, ms.key_from) >= mission_key_return.value || qcvm->time - ms.key_at > 45.0)
+		{
+			ms.return_sent = true;
+			SV_Director_Beat ("keyreturn", mission_key_wave.value, 0); // ahead, toward the warded guardian
+			SV_Director_Beat ("keychase", 0.8f * mission_key_wave.value, 1);
+			M_CenterprintAll ("They are coming for the key");
+			M_Note ("return_ambush", va ("%.0f units from the key", M_Dist (pl->v.origin, ms.key_from)));
+		}
+	}
+	if (!ms.ward_on)
+		return;
+	if (w->free || w->v.health <= 0)
+	{
+		ms.ward_on = false;
+		return;
+	}
+	w->v.takedamage = DAMAGE_NO;
+	w->v.nextthink = 0;
+	if (qcvm->time >= ms.next_fx)
+	{
+		ms.next_fx = qcvm->time + 0.4;
+		vec3_t o = {w->v.origin[0], w->v.origin[1], w->v.origin[2] + 8}, d = {0, 0, 8};
+		SV_StartParticle (o, d, WARD_COLOR, 24);
+	}
+	if (ms.holder)
+	{
+		edict_t *pl = EDICT_NUM (ms.holder);
+		const vec3_t eye = {pl->v.origin[0], pl->v.origin[1], pl->v.origin[2] + pl->v.view_ofs[2]};
+		if (M_Dist (pl->v.origin, w->v.origin) <= mission_ward_range.value && M_Sight (eye, w->v.origin))
+			Vaults_BreakWard (svs.clients[ms.holder - 1].name);
+	}
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Holdout: the drill
+ * ------------------------------------------------------------------------------------------ */
+
+static void Holdout_Activated (int targets[2])
+{
+	M_Precache (DRILL_MODEL);
+	M_PrecacheSound (DRILL_SOUND);
+	edict_t *hk = EDICT_NUM (targets[1]), *og = EDICT_NUM (targets[0]);
+	vec3_t	 at = {hk->v.origin[0], hk->v.origin[1], hk->v.origin[2] + hk->v.mins[2]};
+	// the targets are ordinary monsters here; the death knight's spot is the drill's
+	og->v.effects = (int)og->v.effects & ~(EF_BRIGHTFIELD | EF_DIMLIGHT);
+	ED_Free (hk);
+	pr_global_struct->total_monsters -= 1;
+	edict_t *d = M_Marker ("mission_drill", DRILL_MODEL, at);
+	d->v.health = 1; // the survey's own loop takes a target at 0 health as defeated
+	d->v.skin = 1;	 // the relay's closed look
+	d->v.effects = EF_BRIGHTFIELD | EF_DIMLIGHT;
+	M_SET (d->v.mins, -16, -16, 0);
+	M_SET (d->v.maxs, 16, 16, 56);
+	SV_LinkEdict (d, false);
+	ms.drill = NUM_FOR_EDICT (d);
+	targets[0] = targets[1] = ms.drill; // the director's objective field and director_goto target0 lead here
+	ms.hold_left = q_max (5.0f, mission_hold_time.value);
+	Con_Printf ("mission: holdout, drill %d at %.0f %.0f %.0f, hold %.0f s in %d stages\n", ms.drill, at[0], at[1], at[2], ms.hold_left,
+		(int)CLAMP (1.0f, mission_hold_stages.value, 6.0f));
+}
+
+static void Holdout_Stage (int stage, int stages)
+{
+	ms.stage = stage;
+	const float size = (0.8f + 0.5f * (float)(stage - 1)) * q_max (0.0f, mission_hold_waves.value);
+	if (size > 0)
+		SV_Director_Beat (va ("hold%d", stage), size, 1); // around the arena: every cell farther from the drill than the party
+	ms.next_topup = qcvm->time + q_max (5.0f, mission_hold_topup.value);
+	M_Note ("hold_stage", va ("%d of %d", stage, stages));
+}
+
+// Icicles crack out of the ceiling around the drill as it starts: any shot near one (bullet, nail or blast) cuts its
+// neck, and it falls as the falling ice does (sv_terrain_ice.c), crushing what is under it.
+static void Holdout_Traps (const float at[3])
+{
+	const int want = (int)CLAMP (0.0f, mission_ice_traps.value, 8.0f);
+	for (int k = 0; k < 24 && ms.ntraps < want; ++k)
+	{
+		const float a = (float)k * 2.39996f, r = 160.0f + 260.0f * (float)((k * 7) % 11) / 10.0f;
+		const vec3_t p = {at[0] + cosf (a) * r, at[1] + sinf (a) * r, at[2] + 96.0f};
+		vec3_t root, tip;
+		if (SV_Terrain_IceIcicle (p, 300.0f, root, tip) > 0.0f)
+		{
+			VectorCopy (root, ms.trap[ms.ntraps].root);
+			VectorCopy (tip, ms.trap[ms.ntraps].tip);
+			ms.trap[ms.ntraps++].dropped = false;
+		}
+	}
+	if (ms.ntraps)
+		M_Note ("ice_traps", va ("%d icicles over the drill", ms.ntraps));
+}
+
+qboolean SV_Mission_WantsImpacts (void)
+{
+	return ms.type == MISSION_HOLDOUT && ms.ntraps > ms.traps_dropped;
+}
+
+void SV_Mission_Impact (const float pos[3])
+{
+	if (!SV_Mission_WantsImpacts () || !terrain_active)
+		return;
+	for (int i = 0; i < ms.ntraps; ++i)
+	{
+		if (ms.trap[i].dropped)
+			continue;
+		// distance from the shot to the icicle's axis
+		vec3_t ax, rel;
+		VectorSubtract (ms.trap[i].tip, ms.trap[i].root, ax);
+		VectorSubtract (pos, ms.trap[i].root, rel);
+		const float l2 = DotProduct (ax, ax), tt = l2 > 0 ? CLAMP (0.0f, DotProduct (rel, ax) / l2, 1.0f) : 0.0f;
+		vec3_t near;
+		VectorMA (ms.trap[i].root, tt, ax, near);
+		if (M_Dist (pos, near) > 60.0f)
+			continue;
+		ms.trap[i].dropped = true;
+		++ms.traps_dropped;
+		SV_Terrain_Edit (TERRAIN_OP_DIG, ms.trap[i].root, 40.0f);
+		SV_Terrain_Edit (TERRAIN_OP_DIG, ms.trap[i].root, 52.0f); // a ceiling that bulges around the neck needs more
+		M_Note ("ice_trap_dropped", va ("%d of %d", ms.traps_dropped, ms.ntraps));
+	}
+}
+
+static void Holdout_Through (const char *why)
+{
+	ms.hold = 2;
+	ms.hold_left = 0;
+	edict_t *d = EDICT_NUM (ms.drill);
+	d->v.skin = 1;
+	d->v.effects = EF_DIMLIGHT;
+	M_CenterprintAll ("The drill is through\n\nGet to the extraction beacon.");
+	M_SoundAll (DRILL_SOUND);
+	M_Note ("hold_done", why);
+}
+
+static void Holdout_Frame (void)
+{
+	if (!ms.drill || ms.hold == 2)
+		return;
+	edict_t *d = EDICT_NUM (ms.drill);
+	int near = 0;
+	for (int i = 0; i < svs.maxclients; ++i)
+	{
+		edict_t *pl = M_Player (i);
+		if (!pl)
+			continue;
+		const float dist = M_Dist (pl->v.origin, d->v.origin);
+		if (ms.hold == 0 && dist < 200)
+		{
+			ms.hold = 1;
+			ms.hold_last = qcvm->time;
+			d->v.skin = 0;
+			d->v.effects = EF_BRIGHTFIELD | EF_BRIGHTLIGHT;
+			M_SoundAll (DRILL_SOUND);
+			M_Note ("hold_started", svs.clients[i].name);
+			Holdout_Traps (d->v.origin);
+			Holdout_Stage (1, (int)CLAMP (1.0f, mission_hold_stages.value, 6.0f));
+		}
+		if (dist <= mission_hold_radius.value)
+			++near;
+	}
+	if (ms.hold != 1)
+		return;
+	const int	 stages = (int)CLAMP (1.0f, mission_hold_stages.value, 6.0f);
+	const double total = q_max (5.0f, mission_hold_time.value), dt = qcvm->time - ms.hold_last;
+	ms.hold_last = qcvm->time;
+	if (!near)
+	{
+		if (!ms.stalled)
+		{
+			ms.stalled = true;
+			M_Note ("hold_stalled", NULL);
+		}
+	}
+	else
+	{
+		if (ms.stalled)
+			M_Note ("hold_resumed", NULL);
+		ms.stalled = false;
+		ms.hold_left -= dt;
+	}
+	if (ms.hold_left <= 0)
+	{
+		Holdout_Through ("timer");
+		return;
+	}
+	const int stage = 1 + (int)((total - ms.hold_left) / (total / stages));
+	if (stage > ms.stage && stage <= stages)
+		Holdout_Stage (stage, stages);
+	else if (mission_hold_topup.value > 0 && qcvm->time >= ms.next_topup && !ms.stalled)
+	{
+		SV_Director_Beat ("holdtop", 0.5f * q_max (0.0f, mission_hold_waves.value), 1);
+		ms.next_topup = qcvm->time + q_max (5.0f, mission_hold_topup.value);
+	}
+	const int left = (int)ceil (ms.hold_left);
+	if (left != ms.shown)
+	{
+		ms.shown = left;
+		M_CenterprintAll (ms.stalled ? va ("DRILL STALLED  %d:%02d\n\nGet back to the drill!", left / 60, left % 60) :
+			va ("DRILL RUNNING  %d:%02d\nWave %d of %d\nHold the area%s", left / 60, left % 60, ms.stage, stages,
+				ms.ntraps > ms.traps_dropped ? "\nShoot the icicles to drop them on them" : ""));
+	}
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Worm hunt
+ * ------------------------------------------------------------------------------------------ */
+
+void SV_Mission_PlainActivated (const float start[3])
+{
+	if (ms.type != MISSION_WORM)
+		return;
+	M_Precache (BEACON_MODEL);
+	vec3_t o = {start[0], start[1], start[2] + 20};
+	edict_t *b = M_Marker ("mission_extraction", BEACON_MODEL, o);
+	b->v.effects = EF_DIMLIGHT;
+	SV_LinkEdict (b, false);
+	ms.beacon = NUM_FOR_EDICT (b);
+	// the coop starts stand on the start: spread them so nobody spawns inside anybody else
+	static const float offsets[][2] = {{64, 0}, {-64, 0}, {0, 64}, {0, -64}, {64, 64}, {-64, -64}, {64, -64}, {-64, 64}};
+	int next = 0;
+	for (int e = 1; e < qcvm->num_edicts; ++e)
+	{
+		edict_t *ed = EDICT_NUM (e);
+		if (ed->free || strcmp (PR_GetString (ed->v.classname), "info_player_coop"))
+			continue;
+		float mins[3] = {-16, -16, -24}, maxs[3] = {16, 16, 32};
+		for (; next < (int)countof (offsets); ++next)
+		{
+			vec3_t p = {start[0] + offsets[next][0], start[1] + offsets[next][1], start[2]};
+			trace_t tr = SV_Move (p, mins, maxs, p, MOVE_NOMONSTERS, ed);
+			if (!tr.startsolid && !tr.allsolid && M_Sight (start, p))
+			{
+				VectorCopy (p, ed->v.origin);
+				SV_LinkEdict (ed, false);
+				++next;
+				break;
+			}
+		}
+	}
+	Con_Printf ("mission: worm hunt, drop point at %.0f %.0f %.0f\n", o[0], o[1], o[2]);
+	M_Marks (NULL, ms.beacon);
+}
+
+static void Worm_Done (const char *why)
+{
+	ms.worm_done = true;
+	edict_t *b = EDICT_NUM (ms.beacon);
+	b->v.effects = EF_BRIGHTFIELD | EF_DIMLIGHT;
+	M_CenterprintAll (va ("%s\n\nReturn to the drop point.", why));
+	M_Note ("worm_done", why);
+}
+
+static void Worm_Frame (void)
+{
+	if (!ms.beacon)
+		return;
+	int bursts = 0, hunts = 0;
+	const int alive = SV_Terrain_WormStatus (&bursts, &hunts);
+	if (!ms.worm_done)
+	{
+		if (alive && !ms.worm_seen)
+		{
+			ms.worm_seen = true;
+			ms.worm_bursts0 = bursts;
+			M_Note ("worm_seen", NULL);
+		}
+		const int need = q_max (1, (int)mission_worm_bursts.value);
+		if (ms.worm_seen && !alive)
+			Worm_Done ("The worm is dead");
+		else if (ms.worm_seen && bursts - ms.worm_bursts0 != ms.worm_bursts_seen)
+		{
+			ms.worm_bursts_seen = bursts - ms.worm_bursts0;
+			M_Note ("worm_burst", va ("%d of %d", ms.worm_bursts_seen, need));
+			if (ms.worm_bursts_seen >= need)
+				Worm_Done (va ("You outlasted %d of its attacks", need));
+			else
+				M_CenterprintAll (va ("The worm struck: %d of %d\n\nKill it, or outlast it.", ms.worm_bursts_seen, need));
+		}
+		else if (!ms.worm_seen && ms.started && qcvm->time - ms.started > 15.0 && !ms.worm_timer)
+		{
+			// no worm came (terrain_worm 0, or no rock to start in): a timer stands in for it
+			ms.worm_timer = true;
+			ms.worm_deadline = qcvm->time + 150.0;
+			M_Note ("worm_missing", "a 150 s timer stands in");
+			M_CenterprintAll ("The worm is quiet\n\nHold out for two and a half minutes.");
+		}
+		else if (ms.worm_timer && qcvm->time >= ms.worm_deadline)
+			Worm_Done ("You held out");
+	}
+	edict_t *b = EDICT_NUM (ms.beacon);
+	for (int i = 0; i < svs.maxclients; ++i)
+	{
+		edict_t *pl = M_Player (i);
+		if (!pl)
+			continue;
+		const qboolean near = M_Dist (pl->v.origin, b->v.origin) < 72 && M_Sight (pl->v.origin, b->v.origin);
+		if (near && ms.worm_done)
+		{
+			M_Note ("extracted", svs.clients[i].name);
+			SV_Terrain_MissionComplete (ms.started);
+			return;
+		}
+		const int state = 1 + ms.worm_done * 2 + near;
+		if (ms.reported[i] != state && !(state == 1 && ms.reported[i]))
+		{
+			ms.reported[i] = state;
+			if (state == 2)
+				M_Centerprint (&svs.clients[i], "The drop point\n\nKill the worm, or outlast it, first.");
+			else if (state == 1)
+				M_Centerprint (&svs.clients[i], va ("Worm Hunt\nAn ice worm hunts these caves.\nKill it, or outlast %d of its attacks,\nthen come back here.", q_max (1, (int)mission_worm_bursts.value)));
+		}
+	}
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Hooks
+ * ------------------------------------------------------------------------------------------ */
+
+// One line with where things are, for tools/session/topdown.py and tests.
+static void M_PrintMarks (const char *what, int e)
+{
+	if (e > 0 && e < qcvm->num_edicts && !EDICT_NUM (e)->free)
+		Con_Printf (" %s:%.0f,%.0f,%.0f", what, EDICT_NUM (e)->v.origin[0], EDICT_NUM (e)->v.origin[1], EDICT_NUM (e)->v.origin[2]);
+}
+
+static void M_Marks (const int targets[2], int beacon)
+{
+	Con_Printf ("mission: marks");
+	for (int e = 1; e < qcvm->num_edicts; ++e)
+		if (!EDICT_NUM (e)->free && !strcmp (PR_GetString (EDICT_NUM (e)->v.classname), "info_player_start"))
+		{
+			M_PrintMarks ("start", e);
+			break;
+		}
+	if (targets)
+	{
+		M_PrintMarks (ms.type == MISSION_HOLDOUT ? "drill" : "target0", targets[0]);
+		if (targets[1] != targets[0])
+			M_PrintMarks (ms.type == MISSION_VAULTS ? "warded" : "target1", targets[1]);
+	}
+	M_PrintMarks ("beacon", beacon);
+	Con_Printf ("\n");
+}
+
+void SV_Mission_KarstActivated (int targets[2], int beacon)
+{
+	if (ms.type == MISSION_VAULTS)
+		Vaults_Activated (targets);
+	else if (ms.type == MISSION_HOLDOUT)
+		Holdout_Activated (targets);
+	M_Marks (targets, beacon);
+}
+
+unsigned SV_Mission_Gate (unsigned dead)
+{
+	if (ms.type == MISSION_HOLDOUT)
+		return ms.hold == 2 ? 3u : 0u; // the drill, not the targets, opens extraction
+	return dead;
+}
+
+const char *SV_Mission_Message (unsigned dead, qboolean near)
+{
+	if (ms.type == MISSION_VAULTS)
+	{
+		if ((dead & 3) == 3)
+			return "Both guardians defeated\nGet to the extraction beacon.";
+		if (near)
+			return "Extraction locked\nDefeat the ogre guardian, carry its key\nto the warded death knight and defeat it.";
+		if (dead & 1)
+			return "The ogre guardian is down\nCarry its key to the warded death knight.";
+		return "Vault Run\nDefeat the glowing ogre guardian and take its key.\nThe death knight in the vaults is warded until the key comes.";
+	}
+	if (ms.type == MISSION_HOLDOUT)
+	{
+		if ((dead & 3) == 3)
+			return "The drill is through\nGet to the extraction beacon.";
+		if (near)
+			return "Extraction locked\nStart the drill and hold the area first.";
+		return "Drill Holdout\nFind the glowing relay in the galleries and stand by it.\nHold the area until the drill is through.";
+	}
+	return NULL;
+}
+
+void SV_Mission_Frame (void)
+{
+	if (!ms.type || !sv.active || SV_Terrain_KarstComplete ())
+		return;
+	if (!ms.started)
+		for (int i = 0; i < svs.maxclients && !ms.started; ++i)
+			if (M_Player (i))
+				ms.started = qcvm->time;
+	if (!ms.started)
+		return;
+	if (!ms.noted && (SV_Director_Active () || ms.type == MISSION_WORM || qcvm->time - ms.started > 2.0))
+	{
+		ms.noted = true;
+		M_Note ("start", va ("map %s seed %u", sv.name, terrain_active ? terrain_active->seed : 0u));
+	}
+	if (ms.type == MISSION_VAULTS)
+		Vaults_Frame ();
+	else if (ms.type == MISSION_HOLDOUT)
+		Holdout_Frame ();
+	else if (ms.type == MISSION_WORM)
+		Worm_Frame ();
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Console commands (server; for tests and admins)
+ * ------------------------------------------------------------------------------------------ */
+
+static edict_t *M_FirstPlayer (int *slot)
+{
+	for (int i = 0; i < svs.maxclients; ++i)
+		if (M_Player (i))
+		{
+			if (slot)
+				*slot = i;
+			return EDICT_NUM (i + 1);
+		}
+	return NULL;
+}
+
+// mission_status: the live variant and its state
+static void Mission_Status_f (void)
+{
+	if (!sv.active)
+		return;
+	Con_Printf ("mission: %s", mission_names[ms.type]);
+	if (ms.type == MISSION_VAULTS)
+		Con_Printf (" key %s holder %d ward %s return %s", ms.key ? "on the ground" : ms.key_spawned ? "carried" : "not dropped", ms.holder,
+			ms.ward_on ? "on" : "broken", ms.return_sent ? "sent" : ms.return_armed ? "armed" : "no");
+	else if (ms.type == MISSION_HOLDOUT)
+		Con_Printf (" drill %d hold %s left %.0f stage %d%s", ms.drill, ms.hold == 0 ? "waiting" : ms.hold == 1 ? "running" : "through", ms.hold_left, ms.stage,
+			ms.stalled ? " stalled" : "");
+	else if (ms.type == MISSION_WORM)
+	{
+		int bursts = 0, hunts = 0;
+		const int alive = SV_Terrain_WormStatus (&bursts, &hunts);
+		Con_Printf (" worm %s bursts %d hunts %d objective %s", alive ? "alive" : ms.worm_seen ? "dead" : "not seen", bursts, hunts, ms.worm_done ? "done" : "open");
+	}
+	Con_Printf ("\n");
+}
+
+// mission_key: the first living player takes the vault key wherever it is (dropped or not yet)
+static void Mission_Key_f (void)
+{
+	if (!sv.active || ms.type != MISSION_VAULTS)
+	{
+		Con_Printf ("mission_key: no vault mission\n");
+		return;
+	}
+	PR_SwitchQCVM (&sv.qcvm);
+	int slot;
+	if (ms.holder)
+		Con_Printf ("mission_key: %s already has the key\n", svs.clients[ms.holder - 1].name);
+	else if (M_FirstPlayer (&slot))
+	{
+		ms.key_spawned = true;
+		Vaults_TakeKey (slot);
+	}
+	PR_SwitchQCVM (NULL);
+}
+
+// holdout_finish: the drill is through now
+static void Holdout_Finish_f (void)
+{
+	if (!sv.active || ms.type != MISSION_HOLDOUT || ms.hold == 2)
+	{
+		Con_Printf ("holdout_finish: no drill running\n");
+		return;
+	}
+	PR_SwitchQCVM (&sv.qcvm);
+	Holdout_Through ("holdout_finish");
+	PR_SwitchQCVM (NULL);
+}
+
+// mission_trap [n]: a shot at the middle of ice trap n (default the first still hanging)
+static void Mission_Trap_f (void)
+{
+	if (!sv.active || ms.type != MISSION_HOLDOUT || !ms.ntraps)
+	{
+		Con_Printf ("mission_trap: no ice traps\n");
+		return;
+	}
+	int i = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) : 0;
+	while (Cmd_Argc () <= 1 && i < ms.ntraps && ms.trap[i].dropped)
+		++i;
+	if (i < 0 || i >= ms.ntraps)
+		return;
+	PR_SwitchQCVM (&sv.qcvm);
+	vec3_t mid;
+	VectorAdd (ms.trap[i].root, ms.trap[i].tip, mid);
+	VectorScale (mid, 0.5f, mid);
+	SV_Mission_Impact (mid);
+	Con_Printf ("mission_trap: shot trap %d at %.0f %.0f %.0f\n", i, mid[0], mid[1], mid[2]);
+	PR_SwitchQCVM (NULL);
+}
+
+// worm_kill: the worm's head loses all its health (the worm code then kills it as a weapon would)
+static void Worm_Kill_f (void)
+{
+	if (!sv.active)
+		return;
+	PR_SwitchQCVM (&sv.qcvm);
+	Con_Printf ("worm_kill: %s\n", SV_Terrain_WormKillHead () ? "head at 0 health" : "no worm");
+	PR_SwitchQCVM (NULL);
+}
+
+// mission_goto <key|ward|drill|beacon>: puts the first living player by the thing
+static void Mission_Goto_f (void)
+{
+	if (!sv.active || Cmd_Argc () < 2)
+	{
+		Con_Printf ("mission_goto <key|ward|drill|beacon>\n");
+		return;
+	}
+	PR_SwitchQCVM (&sv.qcvm);
+	const char *what = Cmd_Argv (1);
+	int			e = !strcmp (what, "key") ? ms.key : !strcmp (what, "ward") ? ms.warded : !strcmp (what, "drill") ? ms.drill : !strcmp (what, "beacon") ? ms.beacon : 0;
+	if (!strcmp (what, "beacon") && !e)
+		SV_Terrain_KarstState (NULL, NULL, &e);
+	edict_t *pl = M_FirstPlayer (NULL);
+	if (pl && e && !EDICT_NUM (e)->free)
+	{
+		edict_t *t = EDICT_NUM (e);
+		qboolean ok = false;
+		for (int k = 0; k < 72 && !ok; ++k)
+		{
+			const float a = (float)(k % 24) * (float)M_PI / 8.0f, r = (k % 24 < 8 ? 40.0f : 90.0f + 40.0f * (float)((k % 24) / 16));
+			vec3_t		p = {t->v.origin[0] + cosf (a) * r, t->v.origin[1] + sinf (a) * r, t->v.origin[2] + 28.0f - 24.0f * (float)(k / 24)};
+			trace_t		tr = SV_Move (p, pl->v.mins, pl->v.maxs, p, MOVE_NOMONSTERS, pl);
+			if (!tr.startsolid && !tr.allsolid)
+			{
+				VectorCopy (p, pl->v.origin);
+				VectorCopy (vec3_origin, pl->v.velocity);
+				SV_LinkEdict (pl, false);
+				Con_Printf ("mission_goto: %s at %.0f %.0f %.0f\n", what, p[0], p[1], p[2]);
+				ok = true;
+			}
+		}
+		if (!ok)
+			Con_Printf ("mission_goto: no room by '%s'\n", what);
+	}
+	else
+		Con_Printf ("mission_goto: no '%s' here\n", what);
+	PR_SwitchQCVM (NULL);
+}
+
+// mission_next <survey|vaults|holdout|worm|none>: the next map loaded is that variant (as its hub portal would make
+// it, without changing any cvar: set terrain_karst and load the shell map yourself; for tests)
+static void Mission_Next_f (void)
+{
+	if (Cmd_Argc () < 2)
+	{
+		Con_Printf ("mission_next <survey|vaults|holdout|worm|none>\n");
+		return;
+	}
+	for (int i = 0; i < MISSION_COUNT; ++i)
+		if (!q_strcasecmp (Cmd_Argv (1), mission_names[i]))
+		{
+			SV_Mission_Prepare (i);
+			Con_Printf ("mission_next: the next map is a %s mission\n", mission_names[i]);
+			return;
+		}
+	Con_Printf ("mission_next: no variant '%s'\n", Cmd_Argv (1));
+}
+
+void SV_Mission_Init (void)
+{
+	Cmd_AddCommand ("mission_next", Mission_Next_f);
+	Cvar_RegisterVariable (&mission_hold_time);
+	Cvar_RegisterVariable (&mission_hold_stages);
+	Cvar_RegisterVariable (&mission_hold_radius);
+	Cvar_RegisterVariable (&mission_hold_waves);
+	Cvar_RegisterVariable (&mission_hold_topup);
+	Cvar_RegisterVariable (&mission_key_return);
+	Cvar_RegisterVariable (&mission_key_wave);
+	Cvar_RegisterVariable (&mission_ward_range);
+	Cvar_RegisterVariable (&mission_worm_bursts);
+	Cvar_RegisterVariable (&mission_ice_traps);
+	Cmd_AddCommand ("mission_status", Mission_Status_f);
+	Cmd_AddCommand ("mission_key", Mission_Key_f);
+	Cmd_AddCommand ("mission_goto", Mission_Goto_f);
+	Cmd_AddCommand ("holdout_finish", Holdout_Finish_f);
+	Cmd_AddCommand ("worm_kill", Worm_Kill_f);
+	Cmd_AddCommand ("mission_trap", Mission_Trap_f);
+}
