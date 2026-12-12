@@ -48,3 +48,4 @@ helgrind.log
 Packaging/Release/local*.json
 Packaging/**/__pycache__/
 tools/flight/__pycache__/
+tools/session/__pycache__/
