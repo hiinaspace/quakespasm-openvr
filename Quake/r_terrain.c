@@ -63,6 +63,9 @@ static int			   terrain_last_remesh_chunks;
 
 static cvar_t r_terrain = {"r_terrain", "1", CVAR_NONE};
 static cvar_t r_terrain_lamp = {"r_terrain_lamp", "450", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off
+static void R_Terrain_Remesh_cb (cvar_t *var);
+// 1: every triangle shaded with the field's smooth normals; 0 the old look (one flat normal per triangle but on dirt)
+static cvar_t r_terrain_smooth = {"r_terrain_smooth", "1", CVAR_NONE};
 static cvar_t r_terrain_biome = {"r_terrain_biome", "1", CVAR_NONE};		// 0 rock cave, 1 ice cave
 static cvar_t r_terrain_ambient = {"r_terrain_ambient", "0.16", CVAR_NONE};
 static cvar_t r_terrain_dlights = {"r_terrain_dlights", "1.4", CVAR_NONE}; // strength of rockets, explosions, flares on the terrain; 0 off
@@ -102,8 +105,9 @@ static void Terrain_FreeDraws (void)
 	terrain = NULL;
 }
 
-// Expands a chunk's indexed mesh to unshared triangles: rock keeps one normal per face so it
-// reads as facets, dirt keeps the smooth field normals.
+// Expands a chunk's indexed mesh to unshared triangles. With r_terrain_smooth (the default) every vertex keeps
+// the field's smooth normal, so the lamp and the dynamic lights no longer change per triangle; with 0, rock keeps
+// one normal per face so it reads as facets and dirt keeps the smooth normals (the old look).
 // Shared by the chunk jobs and the falling ice draws.
 static void Terrain_BuildVerts (terrain_drawvert_t **verts, int *num_verts, int *cap_verts, const terrain_mesh_t *mesh)
 {
@@ -125,7 +129,7 @@ static void Terrain_BuildVerts (terrain_drawvert_t **verts, int *num_verts, int 
 		VectorAdd (sum, v[2]->normal, sum);
 		if (DotProduct (face, sum) < 0.0f)
 			VectorInverse (face);
-		const qboolean smooth = v[0]->material == TERRAIN_MAT_DIRT && v[1]->material == TERRAIN_MAT_DIRT && v[2]->material == TERRAIN_MAT_DIRT;
+		const qboolean smooth = r_terrain_smooth.value != 0.0f || (v[0]->material == TERRAIN_MAT_DIRT && v[1]->material == TERRAIN_MAT_DIRT && v[2]->material == TERRAIN_MAT_DIRT);
 		for (int i = 0; i < 3; ++i)
 		{
 			terrain_drawvert_t *out = &(*verts)[k + i];
@@ -437,6 +441,8 @@ void R_Terrain_Init (void)
 {
 	Cvar_RegisterVariable (&r_terrain);
 	Cvar_RegisterVariable (&r_terrain_lamp);
+	Cvar_RegisterVariable (&r_terrain_smooth);
+	Cvar_SetCallback (&r_terrain_smooth, R_Terrain_Remesh_cb);
 	Cvar_RegisterVariable (&r_terrain_ambient);
 	Cvar_RegisterVariable (&r_terrain_biome);
 	Cvar_RegisterVariable (&r_terrain_dlights);
@@ -466,6 +472,17 @@ static uint32_t Terrain_KeyMix (uint32_t h, uint32_t v)
 static uint32_t Terrain_KeyFloat (uint32_t h, float f, float step)
 {
 	return Terrain_KeyMix (h, (uint32_t)(int32_t)floorf (f / step + 0.5f));
+}
+
+static void R_Terrain_Remesh_cb (cvar_t *var)
+{
+	(void)var;
+	if (!terrain_client)
+		return;
+	R_Terrain_FinishMeshing ();
+	const int n = terrain_client->size[0] * terrain_client->size[1] * terrain_client->size[2];
+	for (int i = 0; i < n; ++i)
+		terrain_client->chunks[i].dirty = 1;
 }
 
 // The cached vertices still hold for this frame?

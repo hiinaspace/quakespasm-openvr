@@ -33,6 +33,41 @@ layout (location = 0) out vec4 out_frag_color;
 #define MAT_OLDICE		2u
 #define MAT_GINGER		4u // platform gun disks
 
+// Retro light steps for the workshop look, after RetroLightQuant and RLBayer4 in quakevr's
+// Quake/vr/vr_retrolight.h:
+//   Copyright (C) 2020-2026 Vittorio Romeo and Quake VR contributors
+//   GPL-2.0-or-later (either version 2 of the License, or at your option any later version), as this engine.
+// The levels are spaced by brightness (a square root: more of them in the shade, where caves live), their
+// edges are softened over a share of a level (never less than the level's change across one pixel, so edges
+// do not crawl), and a 4x4 ordered dither is fixed to the surface's own texel grid, so both eyes see the same
+// pattern and nothing swims as the head moves; it fades out where its cells get smaller than a pixel.
+#define RL_STEPS   16.0 // levels a unit of the doubled light (the old hard steps had 12, even in light; quakevr's default 16)
+#define RL_SPACING 0.5	// 1: even in light, 0.5: even in brightness
+#define RL_SOFT	   0.25 // edge blur, share of a level
+#define RL_DITHER  0.5	// dither, in levels (quakevr's default)
+
+float RLBayer2 (vec2 a)
+{
+	a = floor (a);
+	return fract (dot (a, vec2 (0.5, a.y * 0.75)));
+}
+float RLBayer4 (vec2 a) // 0 .. 15/16 over a 4 x 4 cell
+{
+	return RLBayer2 (0.5 * a) * 0.25 + RLBayer2 (a);
+}
+
+// the light in levels of its brightness (its largest channel; hue kept). aa: a level's change across a pixel.
+vec3 RetroLightQuant (vec3 c, float dither, float aa)
+{
+	const float m = max (c.r, max (c.g, c.b));
+	if (m <= 1e-5)
+		return c;
+	const float x = pow (m, RL_SPACING) * RL_STEPS, y = x + dither, i = floor (y), f = y - i;
+	const float w = min (max (RL_SOFT, aa), 1.0);
+	const float q = i + smoothstep (0.5 - 0.5 * w, 0.5 + 0.5 * w, f);
+	return c * (pow (max (q, 0.0) / RL_STEPS, 1.0 / RL_SPACING) / m);
+}
+
 uint Hash (uvec3 v)
 {
 	uint h = v.x * 0x8da6b343u ^ v.y * 0xd8163841u ^ v.z * 0xcb1ab31fu;
@@ -71,7 +106,13 @@ void main ()
 	// derivatives first, while every lane of the quad is still running
 	const vec2 du = dFdx (uv), dv = dFdy (uv);
 	const int  lod = clamp (int (floor (log2 (max (max (length (du), length (dv)), 1e-4)) + 0.25)), 0, 3);
-	const int  style = clamp (int (push_constants.style + 0.5), 1, 3);
+	// push_constants.style is the style plus 16 times the light-step mode (r_terrain_lightsteps):
+	// 0 smooth, 1 the old 12 hard steps, 2 retro steps (style 1 only)
+	const int  packed = int (push_constants.style + 0.5);
+	const int  style = clamp (packed & 15, 1, 3);
+	const int  steps = packed >> 4;
+	// the retro steps' derivatives, also while every lane is running
+	const float level_aa = fwidth (pow (max (max (in_light.r, max (in_light.g, in_light.b)) * 2.0, 1e-5), RL_SPACING) * RL_STEPS);
 	const int  row = style - 1;
 	const ivec2 texel = ivec2 (floor (uv));
 
@@ -108,11 +149,18 @@ void main ()
 				tile = 1;
 			albedo = Fetch (tile, row, texel, lod);
 		}
-		if (style == 1)
+		if (style == 1 && steps == 1)
 		{
-			// software-Quake style light steps, on brightness only so the hue does not band
+			// the old look: software-Quake style light steps, on brightness only so the hue does not band
 			const float level = max (max (light.r, light.g), max (light.b, 1e-4));
 			light *= (floor (level * 12.0 + 0.5) / 12.0) / level;
+		}
+		else if (style == 1 && steps == 2)
+		{
+			// the dither cell is one texel of the mip in use, faded out where it gets smaller than a pixel
+			const float cells = max (length (du), length (dv)) / float (1 << lod);
+			const float dither = (RLBayer4 (vec2 (texel >> lod)) + (1.0 / 32.0 - 0.5)) * RL_DITHER * (1.0 - smoothstep (0.35, 0.7, cells));
+			light = RetroLightQuant (light, dither, level_aa);
 		}
 		color = albedo * light;
 

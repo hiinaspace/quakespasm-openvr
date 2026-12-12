@@ -9,6 +9,10 @@
 #include "quakedef.h"
 #include "r_terrain_style.h"
 
+// the workshop look's light steps: 2 retro (spaced by brightness, soft edges, surface-locked dither; the default),
+// 1 the old 12 hard steps even in light (e15e2cb2), 0 none
+static cvar_t r_terrain_lightsteps = {"r_terrain_lightsteps", "2", CVAR_ARCHIVE};
+
 #define TA_TILE 64
 #define TA_W	(4 * TA_TILE)
 #define TA_H	(4 * TA_TILE)
@@ -386,6 +390,7 @@ static void R_TerrainStyle_f (void)
 
 void R_TerrainStyle_Init (void)
 {
+	Cvar_RegisterVariable (&r_terrain_lightsteps);
 	Cmd_AddCommand ("terrain_style", R_TerrainStyle_f);
 }
 
@@ -436,7 +441,10 @@ qboolean R_TerrainStyle_Bind (cb_context_t *cbx)
 		constants[16 + c] = CLAMP (0.0f, fog_color[c], 1.0f);
 	constants[19] = Fog_GetDensity () / 64.0f;
 	constants[20] = (float)fmod (cl.time, 3600.0);
-	constants[21] = (float)R_TerrainStyle_Current ();
+	// the style, plus 16 times the light-step mode terrain.frag reads (r_terrain_lightsteps: 0 smooth, 1 the old
+	// 12 hard steps, 2 retro steps after quakevr; the workshop look only)
+	const int steps = CLAMP (0, (int)r_terrain_lightsteps.value, 2);
+	constants[21] = (float)(R_TerrainStyle_Current () + 16 * steps);
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof (constants), constants);
 	return true;
 }

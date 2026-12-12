@@ -403,6 +403,8 @@ With `developer 1` the seal props print where they stand.
 | `vr_workshop_holster_down`, `_right`, `_forward` | 0.62, 0.2, 0.05 | client side: where the holster sits, metres under the eyes, to the weapon-hand side (the left hip when left-handed) and ahead of the body |
 | `vr_workshop_holster_mode`, `vr_workshop_holster_debug` | 0, 0 | client side: 0 hold the grip to keep the grapple out, 1 toggle (grip in the zone draws, the next grip in the zone puts it back); debug 1 prints grip, distance and zone once a second |
 | `r_terrain_ambient`, `r_terrain_lamp`, `r_terrain_dlights`, `r_terrain_biome` | | look |
+| `r_terrain_lightsteps` | 2 | the workshop look's light steps: 2 retro steps (spaced by brightness, soft edges, a dither fixed to the surface, after quakevr's `vr_retrolight.h`), 1 the old 12 hard steps, 0 none |
+| `r_terrain_smooth` | 1 | 1 shades every triangle with the field's smooth normals; 0 the old facets (flat normals except dirt) |
 | `terrain_toss_unstick` | 1 | grenades and other thrown things: the trace's surface test and the safety net (see "Thrown things"); 0 the old behaviour |
 
 Debug commands: `terrain_probe`, `terrain_ents`, `terrain_wake`, `terrain_dig`, `terrain_fill`,
