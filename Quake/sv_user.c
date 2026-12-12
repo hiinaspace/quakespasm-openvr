@@ -22,6 +22,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // sv_user.c -- server code for moving users
 
 #include "quakedef.h"
+#include "telemetry.h"
+#include "terrain.h"
 #include "player_avatar.h"
 #include <limits.h>
 
@@ -1285,12 +1287,16 @@ static qboolean SV_QueuePrivateCommand (client_t *client, const usercmd_t *comma
 			{
 				Sys_Printf ("%s: private WALK trial command queue overflow/discontinuity\n",
 					client->name);
+				Tel_SvQueueOverflow (client, "discontinuity", client->private_cmd_queue_count,
+					client->private_cmd_queue_msec, duration);
 				return false;
 			}
 			/* A burst after a network or server stall is recoverable: drop the
 			 * stale queue and resynchronise through the pause/gap fence. */
 			Sys_Printf ("%s: private WALK trial command queue overflow; resynchronising\n",
 				client->name);
+			Tel_SvQueueOverflow (client, "resync", client->private_cmd_queue_count,
+				client->private_cmd_queue_msec, duration);
 			if (SV_PrivateQueueDebug (client))
 			{
 				SV_PrivateQueueDebug (client)->overflows++;
@@ -1304,6 +1310,8 @@ static qboolean SV_QueuePrivateCommand (client_t *client, const usercmd_t *comma
 			return true;
 		}
 		/* A queue gap is safer than replaying stale input after falling behind. */
+		Tel_SvQueueOverflow (client, "gap", client->private_cmd_queue_count,
+			client->private_cmd_queue_msec, duration);
 		SV_DiscardPrivateCommandQueue (client, command->sequence);
 		return true;
 	}
@@ -1599,7 +1607,15 @@ static qboolean SV_ReadPrivateClientMove (void)
 	{
 		if (!readcmd.vr_active)
 			memset (readcmd.vr_roomscalemove, 0, sizeof (readcmd.vr_roomscalemove));
-		if (!SV_QueuePrivateCommand (host_client, &readcmd, realtime))
+		/* A finished Karst Survey freezes the world (SV_Physics returns early), so nothing
+		 * drains the queue during the results screen: drop the input quietly instead of
+		 * overflowing and resynchronising every few frames until the hub changelevel. */
+		if (SV_Terrain_KarstComplete ())
+		{
+			Tel_SvQueueDiscard (host_client, host_client->private_cmd_queue_count + 1);
+			SV_DiscardPrivateCommandQueue (host_client, sequence);
+		}
+		else if (!SV_QueuePrivateCommand (host_client, &readcmd, realtime))
 			return false;
 		host_client->lastmovemessage = sequence;
 		host_client->lastmovetime = realtime;
@@ -1618,8 +1634,12 @@ static qboolean SV_ReadPrivateClientMove (void)
 		memset (readcmd.vr_roomscalemove, 0, sizeof (readcmd.vr_roomscalemove));
 	}
 	if (sv.paused || (svs.maxclients <= 1 && key_dest != key_game) ||
-		host_client->edict->v.movetype == MOVETYPE_NONE)
+		host_client->edict->v.movetype == MOVETYPE_NONE || SV_Terrain_KarstComplete ())
+	{
+		if (SV_Terrain_KarstComplete ())
+			Tel_SvQueueDiscard (host_client, host_client->private_cmd_queue_count + 1);
 		SV_DiscardPrivateCommandQueue (host_client, sequence);
+	}
 	else if (!SV_QueuePrivateCommand (host_client, &readcmd, realtime))
 		return false;
 	VectorAdd (host_client->cmd.vr_roomscalemove, readcmd.vr_roomscalemove, roomscale);

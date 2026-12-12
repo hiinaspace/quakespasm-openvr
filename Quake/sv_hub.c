@@ -8,6 +8,7 @@
 #include "quakedef.h"
 #include "terrain.h"
 #include "sv_hub.h"
+#include "telemetry.h"
 #include <time.h>
 
 static cvar_t terrain_hub = {"terrain_hub", "", CVAR_NONE};				// map to return to after a Karst Survey; empty: no hub
@@ -61,6 +62,20 @@ static qboolean hub_returning;
 static double	hub_ended_at;	 // when the Karst Survey was first seen complete
 static double	hub_complete_at; // when the return countdown started
 static double	hub_unlock_at;
+static int		hub_countdown_shown; // the last "Returning to the hub in N" sent
+
+static void Hub_Event (const char *what, const char *detail)
+{
+	tel_json_t *j = Tel_SvEventBegin ("hub");
+	if (!j)
+		return;
+	TJ_Str (j, "what", what);
+	if (detail)
+		TJ_Str (j, "detail", detail);
+	TJ_Int (j, "missions", hub_missions);
+	TJ_Int (j, "hub_run", hub_run);
+	Tel_SvEventEnd (j);
+}
 
 static void Hub_Centerprint (client_t *client, const char *text)
 {
@@ -203,6 +218,7 @@ int SV_Hub_Portal (const char *name, char *map, size_t size)
 		if (q_strcasecmp (name, hub_table[i].name))
 			continue;
 		const int result = hub_table[i].action (map, size);
+		Hub_Event ("portal", va ("%s -> %s", hub_table[i].name, result == SV_HUB_LEVEL ? map : result == SV_HUB_HANDLED ? "handled" : "refused"));
 		if (result == SV_HUB_HANDLED)
 			hub_unlock_at = Sys_DoubleTime () + HUB_COOLDOWN; // changelevel_issued is cleared by SV_Hub_Frame then
 		return result;
@@ -245,6 +261,7 @@ void SV_Hub_NewMap (void)
 	hub_ended_at = 0;
 	hub_complete_at = 0;
 	hub_unlock_at = 0;
+	hub_countdown_shown = 0;
 	for (int e = svs.maxclients + 1; e < qcvm->num_edicts && hub_num_portals < HUB_MAX_PORTALS; ++e)
 	{
 		edict_t *ent = EDICT_NUM (e);
@@ -335,6 +352,7 @@ void SV_Hub_Frame (void)
 		{
 			++hub_missions;
 			Con_Printf ("hub: mission %d complete, %d remaining before the Titan\n", hub_missions, Hub_MissionsLeft ());
+			Hub_Event ("mission_complete", NULL);
 			if (!Hub_MissionsLeft ())
 				Hub_CenterprintAll ("The Glacier Titan is unlocked.");
 		}
@@ -349,6 +367,7 @@ void SV_Hub_Frame (void)
 		{
 			hub_complete_at = now;
 			Con_Printf ("hub: returning to \"%s\" in %.0f seconds\n", terrain_hub.string, terrain_hub_dwell.value);
+			Hub_Event ("countdown", NULL);
 		}
 		else if (now - hub_ended_at >= terrain_hub_timeout.value)
 		{
@@ -360,7 +379,16 @@ void SV_Hub_Frame (void)
 			return;
 	}
 	if (now - hub_complete_at < terrain_hub_dwell.value)
+	{
+		// a countdown under the result, once a second (the client draws centerprints over the results screen)
+		const int left = (int)ceil (terrain_hub_dwell.value - (now - hub_complete_at));
+		if (left >= 1 && left != hub_countdown_shown)
+		{
+			hub_countdown_shown = left;
+			Hub_CenterprintAll (va ("Returning to the hub in %d", left));
+		}
 		return;
+	}
 	char path[MAX_QPATH];
 	q_snprintf (path, sizeof (path), "maps/%s.bsp", terrain_hub.string);
 	hub_returning = true;
@@ -370,6 +398,7 @@ void SV_Hub_Frame (void)
 		return;
 	}
 	Con_Printf ("hub: back to %s\n", terrain_hub.string);
+	Hub_Event ("return", titan ? "titan" : "mission");
 	Cbuf_AddText (va ("changelevel %s\n", terrain_hub.string));
 }
 
@@ -390,6 +419,7 @@ static void Hub_Return_f (void)
 	}
 	hub_returning = true;
 	Con_Printf ("hub: back to %s\n", terrain_hub.string);
+	Hub_Event ("return", "hub_return");
 	Cbuf_AddText (va ("changelevel %s\n", terrain_hub.string));
 }
 

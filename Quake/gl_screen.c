@@ -247,9 +247,12 @@ Called for important messages that should stay in the center of the screen
 for a few moments
 ==============
 */
+static double scr_center_realtime; // when the last centerprint arrived (the world clock stops on a results screen)
+
 void SCR_CenterPrint (const char *str) // update centerprint data
 {
 	COM_WordWrap (scr_centerstring, str, sizeof (scr_centerstring), 40);
+	scr_center_realtime = realtime;
 	scr_centertime_off = cl.time + scr_centertime.value;
 	scr_centertime_start = cl.time;
 
@@ -390,6 +393,22 @@ void SCR_DrawCenterPrintPreview (cb_context_t *cbx, float alpha)
 		"to ignore them!",
 		4);
 	Draw_SetOpacity (1.0f);
+}
+
+/*
+The results screen of a level (intermission 1) draws no centerprints. A one-line centerprint that came
+in during the last 1.5 s (the hub's "Returning to the hub in N", sent once a second) is drawn under the
+result instead.
+*/
+static void SCR_DrawIntermissionCenterLine (cb_context_t *cbx)
+{
+	if (scr_center_lines != 1 || !scr_centerstring[0] || realtime - scr_center_realtime > 1.5)
+		return;
+	GL_SetCanvas (cbx, CANVAS_MENU);
+	const int l = (int)strlen (scr_centerstring);
+	int		  x = (320 - l * CHARACTER_SIZE) / 2;
+	for (int j = 0; j < l; j++, x += CHARACTER_SIZE)
+		Draw_Character (cbx, x, 200 - 2 * CHARACTER_SIZE, scr_centerstring[j]);
 }
 
 static void SCR_CheckDrawCenterString (cb_context_t *cbx)
@@ -2794,6 +2813,7 @@ static void SCR_DrawGUI (void *unused)
 				SCR_SetCSQCDisplayOverride (&vr_menu_panel.csqc_display);
 		}
 		Sbar_IntermissionOverlay (cbx);
+		SCR_DrawIntermissionCenterLine (cbx);
 		if (intermission_panel_valid)
 		{
 			SCR_SetCSQCDisplayOverride (NULL);
