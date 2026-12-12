@@ -97,6 +97,9 @@ static cvar_t workshop_platgun_regen = {"workshop_platgun_regen", "10", CVAR_NON
 static cvar_t workshop_grapple_speed = {"workshop_grapple_speed", "1100", CVAR_NONE};
 static cvar_t workshop_grapple_pull = {"workshop_grapple_pull", "620", CVAR_NONE};
 static cvar_t workshop_grapple_range = {"workshop_grapple_range", "1600", CVAR_NONE};
+static cvar_t workshop_lava = {"workshop_lava", "0", CVAR_NONE};			   // 1 offers the lava sprayer at all (off for the friends' missions)
+static cvar_t workshop_grapple_damage = {"workshop_grapple_damage", "0", CVAR_NONE};   // damage when the hook hits a monster (0: the grapple is not a weapon)
+static cvar_t workshop_grapple_rethrow = {"workshop_grapple_rethrow", "0.5", CVAR_NONE}; // seconds after a monster hit before fire throws the hook again
 static cvar_t workshop_lava_coop = {"workshop_lava_coop", "0", CVAR_NONE};	   // 1 offers the lava sprayer on dedicated and multi-slot servers (remote clients cannot see its particles)
 static cvar_t workshop_lava_drain = {"workshop_lava_drain", "12", CVAR_NONE};	   // tank percent used per second of spraying
 static cvar_t workshop_lava_refill = {"workshop_lava_refill", "5", CVAR_NONE};	   // tank percent restored per second once the nozzle is shut; 0 never
@@ -118,6 +121,7 @@ typedef struct
 	int		 tool;
 	int		 clip, reserve;
 	double	 next_fire, reload_until, regen_at;
+	double	 hook_rethrow_at; // no new throw before this time (after the hook hit a monster)
 	double	 fire_frame_until;
 	edict_t *hook;
 	int		 hook_state; // 0 none, 1 flying, 2 holding
@@ -563,7 +567,9 @@ static void Grapple_HookFrame (int num, ws_player_t *p)
 	{
 		if (tr.ent && tr.ent != qcvm->edicts && tr.ent->v.takedamage)
 		{
-			WS_Damage (tr.ent, hook, player, 10.0f);
+			if (workshop_grapple_damage.value > 0.0f)
+				WS_Damage (tr.ent, hook, player, workshop_grapple_damage.value);
+			p->hook_rethrow_at = qcvm->time + workshop_grapple_rethrow.value;
 			SV_StartSound (hook, NULL, CHAN_AUTO, "weapons/tink1.wav", 255, ATTN_NORM);
 			Grapple_Release (p);
 			return;
@@ -613,6 +619,8 @@ PER PLAYER
 // or multi-slot server unless workshop_lava_coop is set; solo and a one-slot listen server are unchanged.
 qboolean SV_Workshop_LavaAllowed (void)
 {
+	if (!workshop_lava.value)
+		return false;
 	return workshop_lava_coop.value || !(isDedicated || svs.maxclients > 1);
 }
 
@@ -628,7 +636,7 @@ static void WS_SetTool (edict_t *player, ws_player_t *p, int tool)
 	if (tool == TOOL_LAVAGUN && !SV_Workshop_LavaAllowed ())
 	{
 		if (host_client && host_client->edict == player)
-			SV_ClientPrintf ("lava sprayer is off in coop\n");
+			SV_ClientPrintf ("lava sprayer is off\n");
 		return;
 	}
 	if (!terrain_active && tool != TOOL_NONE && tool != TOOL_GRAPPLE)
@@ -824,7 +832,7 @@ void SV_Workshop_PreThink (edict_t *ent)
 	}
 	else if (p->tool == TOOL_GRAPPLE)
 	{
-		if (attack && !p->hook_state)
+		if (attack && !p->hook_state && qcvm->time >= p->hook_rethrow_at)
 			Grapple_Throw (ent, num, p);
 		else if (!attack && p->hook_state)
 			Grapple_Release (p);
@@ -1134,6 +1142,9 @@ void SV_Workshop_Init (void)
 	Cvar_RegisterVariable (&workshop_grapple_speed);
 	Cvar_RegisterVariable (&workshop_grapple_pull);
 	Cvar_RegisterVariable (&workshop_grapple_range);
+	Cvar_RegisterVariable (&workshop_lava);
+	Cvar_RegisterVariable (&workshop_grapple_damage);
+	Cvar_RegisterVariable (&workshop_grapple_rethrow);
 	Cvar_RegisterVariable (&workshop_lava_coop);
 	Cvar_RegisterVariable (&workshop_lava_drain);
 	Cvar_RegisterVariable (&workshop_lava_refill);

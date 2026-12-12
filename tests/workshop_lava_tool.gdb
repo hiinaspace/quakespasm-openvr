@@ -37,7 +37,7 @@ define frames
   continue
 end
 
-cmd "god; notarget; con_notifytime 0; terrain_lava_clear; echo LT_SELECT; impulse 9\n"
+cmd "workshop_lava 1; god; notarget; con_notifytime 0; terrain_lava_clear; echo LT_SELECT; impulse 9\n"
 frames 10
 cmd "impulse 3\n"
 frames 10
