@@ -778,7 +778,9 @@ static void Mission_Key_f (void)
 	}
 	PR_SwitchQCVM (&sv.qcvm);
 	int slot;
-	if (M_FirstPlayer (&slot))
+	if (ms.holder)
+		Con_Printf ("mission_key: %s already has the key\n", svs.clients[ms.holder - 1].name);
+	else if (M_FirstPlayer (&slot))
 	{
 		ms.key_spawned = true;
 		Vaults_TakeKey (slot);
