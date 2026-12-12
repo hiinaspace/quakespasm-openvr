@@ -86,7 +86,8 @@ say "tel_hurt 0 5000"
 jsonl="$(grep -a 'director: mission started' "$srv" | tail -1 | sed -E 's/.*telemetry in //')"
 n=0; while [ $n -lt 100 ] && ! grep -q '"type":"player_death"' "$jsonl" 2>/dev/null; do sleep 0.2; n=$((n + 1)); done
 grep -q '"type":"player_death"' "$jsonl" || fail "d: no player_death in $jsonl after a solo suicide"
-sleep 3
+# coop holds a dead player for the 10 s respawn countdown (sv_respawn_countdown); fire only after it
+sleep 11
 for i in 1 2 3 4 5; do tell "+attack"; sleep 0.5; tell "-attack"; sleep 0.5; done
 echo "ok d: solo death in the director's jsonl ($(grep -c '"type":"player_death"' "$jsonl"))"
 
