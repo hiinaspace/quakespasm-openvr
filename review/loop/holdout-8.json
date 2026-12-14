@@ -1,7 +1,7 @@
 {
  "mission": "holdout",
  "seed": 8,
- "revision": "1635c646",
+ "revision": "5cc89f10+dirty",
  "cave_hash": "7d1744e951bbd269",
  "marks": {
   "start": [
@@ -23,18 +23,18 @@
  "views": [
   {
    "name": "approach",
-   "why": "800 units of walking before the drill, looking along the route",
+   "why": "on the route about 800 units before the drill, looking at the route 308 units on (clear line of sight)",
    "origin": [
-    503.96435546875,
-    -784.092041015625,
+    647.96435546875,
+    -928.092041015625,
     -20.62799072265625
    ],
-   "pitch": 4.0,
-   "yaw": -20.854458039578347
+   "pitch": 4.507775087403292,
+   "yaw": 3.0127875041833403
   },
   {
    "name": "eye_at_drill",
-   "why": "player eye height, 110 units short of the drill",
+   "why": "player eye height, 130+ units short of the drill",
    "origin": [
     1111.96435546875,
     -912.092041015625,
@@ -45,25 +45,36 @@
   },
   {
    "name": "lane_back",
-   "why": "at the drill, looking back down the lane the party came by",
+   "why": "96-128 units from the drill on the side the party came from, looking back down the lane (clear 900 units ahead)",
    "origin": [
-    1175.96435546875,
-    -912.092041015625,
-    -28.62799072265625
+    1159.96435546875,
+    -976.092041015625,
+    -36.62799072265625
    ],
    "pitch": 0.0,
-   "yaw": -178.26429541107163
+   "yaw": -179.14655585159542
   },
   {
    "name": "retreat",
-   "why": "at the drill, looking down the way out to the beacon",
+   "why": "96-128 units from the drill on the side of the way out, looking down it (clear 569 units ahead)",
    "origin": [
-    1175.96435546875,
-    -912.092041015625,
-    -28.62799072265625
+    1191.96435546875,
+    -768.092041015625,
+    -20.62799072265625
    ],
    "pitch": 0.0,
-   "yaw": 92.64254529406472
+   "yaw": 62.981616543541435
+  },
+  {
+   "name": "from_drill_wide",
+   "why": "250 units from the drill, 48 above eye height, looking at it with clear space around the camera",
+   "origin": [
+    1271.96435546875,
+    -1120.092041015625,
+    19.37200927734375
+   ],
+   "pitch": 13.266546598474767,
+   "yaw": 97.7857357295928
   }
  ],
  "metrics": {
@@ -82,9 +93,9 @@
   "blocked_cells": 10986
  },
  "seconds": {
-  "marks_pass": 8.8,
-  "engine_stills": 12.8,
-  "total": 22.0
+  "marks_pass": 10.1,
+  "engine_stills": 333.4,
+  "total": 344.1
  },
- "stills_captured": 4
+ "stills_captured": 5
 }

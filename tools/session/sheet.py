@@ -60,6 +60,29 @@ class Cave:
         self.walk_keys = self.floor_keys[ok]
         self.blocked_keys = self.floor_keys[~ok]
 
+    def ray(self, e, d, limit):
+        """Distance along unit d from point e to the first mesh triangle (Moller-Trumbore, both faces), or `limit`."""
+        e = np.asarray(e, float)
+        end = e + d * limit
+        lo, hi = np.minimum(e, end) - 1.0, np.maximum(e, end) + 1.0
+        tp = self.tri_p
+        m = (tp.max(axis=1) >= lo).all(axis=1) & (tp.min(axis=1) <= hi).all(axis=1)
+        if not m.any():
+            return limit
+        t = tp[m]
+        e1, e2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+        h = np.cross(d, e2)
+        a = (e1 * h).sum(axis=1)
+        ok = np.abs(a) > 1e-9
+        f = np.where(ok, 1.0 / np.where(ok, a, 1.0), 0.0)
+        sv = e - t[:, 0]
+        u = f * (sv * h).sum(axis=1)
+        q = np.cross(sv, e1)
+        v = f * (q * d).sum(axis=1)
+        dist = f * (q * e2).sum(axis=1)
+        hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (dist > 0.5)
+        return float(dist[hit].min()) if hit.any() else limit
+
     def _keys(self, pts):
         ix = ((pts[:, 0] - self.lo[0]) / CELL).astype(np.int64) + 1
         iy = ((pts[:, 1] - self.lo[1]) / CELL).astype(np.int64) + 1
@@ -178,40 +201,131 @@ def plan_views(cave: Cave, marks: dict, mission: str):
     def eye(o):
         return [o[0], o[1], o[2] + 22.0]
 
+    def free_dist(e, d, limit=900.0):
+        """Distance a ray from eye e along unit d travels before the mesh or the drill (a 44-unit sphere) stops it."""
+        return min(cave.ray(e, d, limit), sphere_hit(e, d, goal_p, 44.0, limit))
+
+    def sphere_hit(e, d, c, r, limit):
+        c = np.asarray(c, float) + np.array([0, 0, 28.0])
+        oc = c - np.asarray(e, float)
+        tca = float(oc @ d)
+        if tca < 0:
+            return limit
+        d2 = float(oc @ oc) - tca * tca
+        return tca - math.sqrt(r * r - d2) if d2 < r * r else limit
+
+    def dir_of(yaw, pitch=0.0):
+        a, b = math.radians(yaw), math.radians(pitch)
+        return np.array([math.cos(a) * math.cos(b), math.sin(a) * math.cos(b), -math.sin(b)])
+
+    def pose_toward(o, target, pitch=None):
+        e = eye(o)
+        yaw = yaw_to(o, target)
+        return yaw, (pitch_to(e, target) if pitch is None else pitch)
+
+    def around(i, lo_r, hi_r, ang, spread=65.0):
+        """Walkable nodes 96-128 (lo_r..hi_r) units from the goal in the direction `ang` +- spread, reachable from the start."""
+        d = np.hypot(xyz[:, 0] - goal_p[0], xyz[:, 1] - goal_p[1])
+        sel = np.nonzero((d >= lo_r) & (d <= hi_r) & reach)[0]
+        out = []
+        for j in sel.tolist():
+            a = math.degrees(math.atan2(xyz[j, 1] - goal_p[1], xyz[j, 0] - goal_p[0]))
+            if abs((a - ang + 180) % 360 - 180) <= spread:
+                out.append(j)
+        return out
+
+    def lane_pose(ang, name, why, avoid=None):
+        """Stand 96-128 units from the goal on the side `ang`, looking away from it down that lane, where a forward
+        trace of 64 units is clear; of those the one that sees farthest."""
+        best = None
+        for j in around(goal, 96.0, 128.0, ang):
+            o = origin(j)
+            look = math.degrees(math.atan2(xyz[j, 1] - goal_p[1], xyz[j, 0] - goal_p[0]))
+            e = eye(o)
+            for dy in (0.0, 25.0, -25.0, 50.0, -50.0):
+                if avoid is not None and abs((look + dy - avoid + 180) % 360 - 180) < 60.0:
+                    continue
+                d = dir_of(look + dy)
+                fd = free_dist(e, d)
+                if fd >= 64.0 and (best is None or fd > best[0]):
+                    best = (fd, o, look + dy)
+        if best is None:
+            raise SystemExit(f"sheet: no clear pose for {name}")
+        return {"name": name, "why": why + f" (clear {best[0]:.0f} units ahead)", "origin": best[1], "pitch": 0.0, "yaw": best[2]}
+
     views = []
-    # 1 approach: 800 units of walking before the goal, looking along the way to it
-    a = along(xyz, path_in, 800.0)
-    o = origin(a)
-    ahead = path_in[min(len(path_in) - 1, path_in.index(a) + 30)]
-    acc, k = 0.0, path_in.index(a)
-    while k + 1 < len(path_in) and acc < 400.0:
-        acc += math.hypot(*(xyz[path_in[k + 1]][:2] - xyz[path_in[k]][:2]))
-        k += 1
-    ahead = path_in[k]
-    views.append({"name": "approach", "why": "800 units of walking before the " + goal_name + ", looking along the route", "origin": o, "pitch": 4.0, "yaw": yaw_to(o, xyz[ahead])})
+    # 1 approach: the route point 800 units before the goal (stepping back a little if need be), aimed at the next route
+    # waypoint at least 300 units ahead that the eye can see
+    chosen = None
+    for extra in (0, 100, 200, 300, -100, -200, 400, 500):
+        a = along(xyz, path_in, 800.0 + extra)
+        k0 = path_in.index(a)
+        o = origin(a)
+        e = eye(o)
+        acc, k = 0.0, k0
+        while k + 1 < len(path_in):
+            acc += math.hypot(*(xyz[path_in[k + 1]][:2] - xyz[path_in[k]][:2]))
+            k += 1
+            if acc < 300.0:
+                continue
+            tgt = xyz[path_in[k]] + np.array([0, 0, 46.0])
+            v = tgt - np.asarray(e)
+            dist = float(np.linalg.norm(v))
+            if free_dist(e, v / dist, dist) >= dist - 1.0:
+                chosen = (o, tgt, acc, dist)
+                break
+        if chosen:
+            break
+    if not chosen:
+        raise SystemExit("sheet: no clear approach view")
+    o, tgt, acc, dist = chosen
+    yaw, pitch = pose_toward(o, tgt)
+    views.append({"name": "approach", "why": f"on the route about 800 units before the {goal_name}, looking at the route {acc:.0f} units on (clear line of sight)", "origin": o, "pitch": pitch, "yaw": yaw})
     # 2 eye height at the goal: 110 units short of it on the route, looking at it
-    g1 = along(xyz, path_in, 110.0)
+    g1 = path_in[-1]
+    for nid in reversed(path_in):
+        g1 = nid
+        if math.hypot(xyz[nid][0] - goal_p[0], xyz[nid][1] - goal_p[1]) >= 130.0:
+            break
     o = origin(g1)
     t = [goal_p[0], goal_p[1], goal_p[2] + 28.0]
-    views.append({"name": "eye_at_" + goal_name, "why": "player eye height, 110 units short of the " + goal_name, "origin": o, "pitch": pitch_to(eye(o), t), "yaw": yaw_to(o, goal_p)})
-    # 3 lane looking back: at the goal, down the way the party came
-    g2 = along(xyz, path_in, 40.0)
-    kb, acc = path_in.index(g2), 0.0
-    while kb > 0 and acc < 500.0:
-        acc += math.hypot(*(xyz[path_in[kb]][:2] - xyz[path_in[kb - 1]][:2]))
-        kb -= 1
-    back = path_in[kb]
-    o = origin(g2)
-    views.append({"name": "lane_back", "why": "at the " + goal_name + ", looking back down the lane the party came by", "origin": o, "pitch": 0.0, "yaw": yaw_to(o, xyz[back])})
-    # 4 retreat: at the goal, looking where the way out goes (beacon) or, without a route, away from the start
+    views.append({"name": "eye_at_" + goal_name, "why": "player eye height, 130+ units short of the " + goal_name, "origin": o, "pitch": pitch_to(eye(o), t), "yaw": yaw_to(o, goal_p)})
+    # 3 lane looking back: stand on the side the party came from, look away from the goal down the lane
+    back = path_in[max(0, path_in.index(along(xyz, path_in, 400.0)))]
+    ang_back = math.degrees(math.atan2(xyz[back][1] - goal_p[1], xyz[back][0] - goal_p[0]))
+    views.append(lane_pose(ang_back, "lane_back", "96-128 units from the " + goal_name + " on the side the party came from, looking back down the lane"))
+    # 4 retreat: the same from the side of the way out (beacon), or opposite the lane without a route
     if path_out:
-        fwd = path_out[min(len(path_out) - 1, 40)]
-        yaw = yaw_to(o, xyz[fwd])
-        why = "at the " + goal_name + ", looking down the way out to the beacon"
+        fwd = path_out[min(len(path_out) - 1, 25)]
+        ang_out = math.degrees(math.atan2(xyz[fwd][1] - goal_p[1], xyz[fwd][0] - goal_p[0]))
+        try:
+            views.append(lane_pose(ang_out, "retreat", "96-128 units from the " + goal_name + " on the side of the way out, looking down it", avoid=views[-1]["yaw"]))
+        except SystemExit:
+            views.append(lane_pose(ang_back + 180.0, "retreat", "96-128 units from the " + goal_name + ", on the far side from the lane (the way out shares the lane), looking away", avoid=views[-1]["yaw"], ))
     else:
-        yaw = yaw_to(o, xyz[back]) + 180.0
-        why = "at the " + goal_name + ", looking away from the start (no route found to the beacon)"
-    views.append({"name": "retreat", "why": why, "origin": o, "pitch": 0.0, "yaw": yaw})
+        views.append(lane_pose(ang_back + 180.0, "retreat", "96-128 units from the " + goal_name + ", opposite the lane (no route to the beacon found)", avoid=views[-1]["yaw"]))
+    # 5 from_drill_wide: about 250 back along the route, 48 above eye height, looking at the goal so the room reads
+    wide = None
+    tgt = np.array([goal_p[0], goal_p[1], goal_p[2] + 28.0])
+    best = None
+    for j in around(goal, 200.0, 300.0, 0.0, spread=181.0):
+        o = origin(j)
+        o[2] += 48.0
+        e = eye(o)
+        v = tgt - np.asarray(e)
+        dist = float(np.linalg.norm(v))
+        if cave.ray(e, v / dist, dist) < dist - 60.0:
+            continue
+        clear = min(cave.ray(e, dir_of(a_, 0.0), 120.0) for a_ in range(0, 360, 45))
+        score = min(clear, 120.0) - abs(dist - 250.0) * 0.1
+        if clear >= 60.0 and (best is None or score > best[0]):
+            best = (score, o, dist)
+    if best is None:
+        raise SystemExit("sheet: no clear wide pose")
+    wide = (best[1], tgt, best[2])
+    o, tgt, back_d = wide
+    yaw, pitch = pose_toward(o, tgt)
+    views.append({"name": "from_" + goal_name + "_wide", "why": f"{back_d:.0f} units from the {goal_name}, 48 above eye height, looking at it with clear space around the camera", "origin": o, "pitch": pitch, "yaw": yaw})
     # walkable area, overall and within the hold radius of the goal
     gx, gy = goal_p[0], goal_p[1]
     cellxy = {(int(round(x / CELL)), int(round(y / CELL))) for x, y, _ in xyz.tolist()}
@@ -376,7 +490,7 @@ def compose(stills, plan_im, sec_im, header, lines, views, out: Path):
     cw, ch = 640, 360
     gridw = cw * 2
     right_w = 760
-    top_h = 28 + ch * 2 + 8
+    top_h = 3 * (ch + 22) + 8
     W = gridw + right_w
     sec = sec_im.copy()
     scale = W / sec.size[0]
