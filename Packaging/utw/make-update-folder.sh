@@ -44,6 +44,8 @@ git -C "$repo" show "$rev:Packaging/Linux/quakespasm-openvr" > "$out/linux-x64/q
 chmod +x "$out/linux-x64/quakespasm-openvr"
 if [[ -n "${UTW_WIN_DIR:-}" ]]; then
 	cp -aL "$UTW_WIN_DIR/." "$out/win-x64/"
+	# the MSVC project names it vkQuake.exe; the launcher looks for quakespasm-openvr.exe
+	[[ ! -f "$out/win-x64/vkQuake.exe" ]] || mv "$out/win-x64/vkQuake.exe" "$out/win-x64/quakespasm-openvr.exe"
 else
 	rmdir "$out/win-x64"; echo "WARNING: no UTW_WIN_DIR, update folder has no Windows engine" >&2
 fi
