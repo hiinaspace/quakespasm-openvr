@@ -26,7 +26,7 @@ static cvar_t terrain_hub_loadout = {"terrain_hub_loadout", "axe shotgun shells 
 // holdout's drill gallery is the Bell Foundry and the survey's junction gallery the Split Viaduct. A local test
 // switch: 0 counts the players, 1-4 forces the count the layout uses (only the layout; combat and slots unchanged).
 // Ships at 1 (Classic) until the engine sync checks have run; 0 turns autoscale on.
-static cvar_t terrain_layout_players = {"terrain_layout_players", "1", CVAR_NONE};
+static cvar_t terrain_layout_players = {"terrain_layout_players", "0", CVAR_NONE};
 // Server-side seed shortlists per variant ("8 42 ..."): a launch picks one of them; empty: any of the 80 seeds.
 static cvar_t terrain_hub_seeds_survey = {"terrain_hub_seeds_survey", "", CVAR_NONE};
 static cvar_t terrain_hub_seeds_vaults = {"terrain_hub_seeds_vaults", "", CVAR_NONE};

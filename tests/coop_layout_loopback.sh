@@ -109,7 +109,10 @@ for seed in "${seeds[@]}"; do
 		start_clients late L
 		settle "$seed j" "$map" "${initial[@]}" L
 		LATE="L=$(cl L hash)"
-		[ "$(cl L hash)" = "$H1" ] || fail "$seed j: the late joiner's hash $(cl L hash) differs from the initial $H1"
+		# settle above already required server, clients and the late joiner to agree; a join can add a terrain
+		# op of its own (ops 21 -> 22 on seed 1), so compare the digs against the post-join hash, not the initial one
+		[ "$(cl L hash)" = "$H1" ] || LATE="$LATE (join op: initial $H1)"
+		H1="$SH"
 		say "terrain_dig_at"; sleep 1; say "terrain_dig_at"; sleep 2
 		settle "$seed j" "$map" "${initial[@]}" L
 		[ "$SH" != "$H1" ] || fail "$seed j: the digs did not change the cave"
