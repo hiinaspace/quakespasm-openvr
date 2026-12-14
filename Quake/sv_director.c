@@ -105,7 +105,7 @@ typedef struct
 	double	 born, first_hit, awake_since, died;
 	vec3_t	 anchor, spawn_pos;
 	double	 still_since, far_since, stuck_logged_at;
-	char	 reason[12];
+	char	 reason[24];
 	qboolean stuck_visible_logged, stop_logged;
 	double	 trace_at, nudge_at, stuck_first;
 	int		 nudges;
@@ -127,7 +127,8 @@ typedef struct
 
 typedef struct
 {
-	char   reason[12];
+	char   reason[24];
+	int	   lane;		// holdout pacing: 0 any, 1 / 2 the negative / positive side of the lane axis, 3 alternating
 	int	   groups_left; // groups still to place
 	int	   side;		// -1 per the behind share, 0 ahead, 1 behind, 2 alternate starting ahead
 	double next, expire;
@@ -135,6 +136,50 @@ typedef struct
 } burst_t;
 
 #define MAX_BURSTS 6
+
+/*
+Holdout pacing (terrain_holdout_pacing, docs/missions.md): while the drill runs, ONE scheduler places the defense.
+The mission (sv_mission.c Holdout_Frame) feeds it the drill's active seconds (only the seconds a living player is within
+the hold radius), so a stall or a pause moves nothing, and nothing bursts on resume. Waves are placed on a lane (west,
+east, then both: the two sides of the drill that the party's own near field reaches along walkable cells), each warned
+a few seconds ahead. The independent swarm, the build phase's groups and the mission's own top-ups stand down for the
+hold and a short recovery after it, and the return and the chase wait for that recovery.
+*/
+typedef struct
+{
+	qboolean on;		// a hold is running and the pacing owns it
+	qboolean seen;		// a paced hold started this mission
+	qboolean lanes_done, lanes_ok;
+	float	 drill[3];
+	int		 axis;		// 0 x (west/east), 1 y (south/north)
+	int		 lane_cells[2];
+	double	 active, end_active; // drill seconds so far; where the hold ends on that clock
+	double	 stage_t0, stage_len;
+	int		 stage, stages, nwaves;
+	float	 stage_size;
+	// the one pending wave
+	qboolean pending, warned, need_main;
+	double	 at, warn_at;
+	int		 due_since;
+	int		 kind;		// 0 stage wave, 1 top-up
+	int		 lane;		// 1 / 2 / 3, as burst_t
+	float	 mult;
+	char	 reason[24];
+	// the client-visible warning line
+	double	 warn_shown, warn_until;
+	char	 warn_text[96];
+	// after the hold
+	double	 end_t;
+	qboolean pursuit_wait;
+} hold_t;
+static hold_t hold;
+static int	  hold_lane_cur; // the lane SpawnGroup works on (0 none)
+
+static float M_DistToDrill (const float p[3])
+{
+	const float d[3] = {p[0] - hold.drill[0], p[1] - hold.drill[1], p[2] - hold.drill[2]};
+	return VectorLength (d);
+}
 static struct
 {
 	qboolean armed, active, ended, test;
@@ -600,6 +645,13 @@ static int TypeClass (const dtype_t *ty)
 	return ty->maxs[0] - ty->mins[0] > 40.0f || ty->maxs[2] - ty->mins[2] > 72.0f;
 }
 
+static cvar_t holdout_pacing = {"terrain_holdout_pacing", "1", CVAR_NONE};	  // 1: one scheduler for the drill holdout's defense; 0: the swarm, build groups and top-ups as before
+static cvar_t holdout_warn = {"terrain_holdout_warn", "4", CVAR_NONE};		  // seconds of drill time a wave is announced ahead
+static cvar_t holdout_settle = {"terrain_holdout_settle", "4", CVAR_NONE};	  // no top-up this close to a stage change, and a stage's own wave this long after it
+static cvar_t holdout_recover = {"terrain_holdout_recover", "12", CVAR_NONE}; // seconds after the drill is through before the return and the chase
+static cvar_t holdout_path_max = {"terrain_holdout_path_max", "1400", CVAR_NONE}; // farthest lane spawn, path units
+static qboolean HoldLaneOk (const float centre[3], int lane);
+
 static int anchor_why[10]; // why candidate cells were refused: field, ring, stand, side, near, start, spot, exposed, attempts, calls
 
 static qboolean FindAnchor (terrain_nav_t *nav, const dtype_t *ty, int side, float out[3], float *path_units, int *side_out)
@@ -632,7 +684,10 @@ static qboolean FindAnchor (terrain_nav_t *nav, const dtype_t *ty, int side, flo
 		return false;
 	}
 	const int	pobj = PartyObjective ();
-	const float lo = director_min.value / DIR_PATH_UNIT, hi = director_max.value / DIR_PATH_UNIT;
+	const float lo = director_min.value / DIR_PATH_UNIT;
+	float		hi = director_max.value / DIR_PATH_UNIT;
+	if (hold_lane_cur)
+		hi = q_min (hi, holdout_path_max.value / DIR_PATH_UNIT); // a defense's lane is a short walk, so a wave arrives while it matters
 	for (int attempt = 0; attempt < 70; ++attempt)
 	{
 		const int cell = f->touched[Rnd () % (uint32_t)f->num_touched];
@@ -658,6 +713,11 @@ static qboolean FindAnchor (terrain_nav_t *nav, const dtype_t *ty, int side, flo
 		}
 		float centre[3], spot[3];
 		Terrain_NavCellCenter (nav, cell, centre);
+		if (hold_lane_cur && !HoldLaneOk (centre, hold_lane_cur))
+		{
+			++anchor_why[3];
+			continue;
+		}
 		if (NearestPlayer (centre) < director_near.value)
 		{
 			++anchor_why[4];
@@ -1366,6 +1426,14 @@ static void AddBurst (const char *reason, float cost, int side)
 	J_End ();
 }
 
+static void AddBurstLane (const char *reason, float cost, int side, int lane)
+{
+	const int before = dir.nbursts;
+	AddBurst (reason, cost, side);
+	if (dir.nbursts > before)
+		dir.bursts[dir.nbursts - 1].lane = lane;
+}
+
 static void CenterPrintAll (const char *text)
 {
 	for (int i = 0; i < svs.maxclients; ++i)
@@ -1414,6 +1482,247 @@ static void SwarmGo (void)
 	AddBurst ("swarm", 2.2f * dir.target, 2); // one group from each side, alternating
 	SetPhase (PH_PEAK, "swarm");
 	dir.peak_end = qcvm->time + director_peak.value + 8.0;
+}
+
+
+/* ---------------------------------------------------------------------------------------------
+ * Holdout pacing (see hold_t)
+ * ------------------------------------------------------------------------------------------ */
+
+static const char *const lane_names[2][2] = {{"west", "east"}, {"south", "north"}};
+
+static const char *LaneName (int lane)
+{
+	if (!hold.lanes_ok || lane <= 0)
+		return "any";
+	return lane == 3 ? "both" : lane_names[hold.axis][lane - 1];
+}
+
+static qboolean HoldLaneOk (const float centre[3], int lane)
+{
+	if (!hold.lanes_ok || lane < 1 || lane > 2)
+		return true;
+	const float d = centre[hold.axis] - hold.drill[hold.axis];
+	return lane == 1 ? d <= -128.0f : d >= 128.0f;
+}
+
+static qboolean HoldOwns (void)
+{
+	return hold.on || hold.pursuit_wait || (hold.seen && qcvm->time < hold.end_t + q_max (holdout_recover.value, 0.0f));
+}
+
+static void HoldLog (const char *what, const char *why)
+{
+	J_Begin ("hold_sched");
+	J_Str ("what", what);
+	J_Str ("why", why);
+	J_Num ("active", hold.active, 1);
+	J_Int ("stage", hold.stage);
+	J_Int ("wave", hold.nwaves);
+	J_Str ("lane", LaneName (hold.lane));
+	J_End ();
+}
+
+// The two lanes: of the walkable cells the party's near field reaches at the spawn distances, the two sides of the
+// drill (on the x axis, else y) that both have approaches. A lane needs a few cells or the waves go to any side.
+static void HoldPickLanes (terrain_nav_t *nav)
+{
+	terrain_navfield_t *f = &dir.near_f[0];
+	int					cnt[2][2] = {{0, 0}, {0, 0}};
+	hold.lanes_done = true;
+	hold.lanes_ok = false;
+	if (f->num_touched && f->dist)
+	{
+		const float lo = director_min.value / DIR_PATH_UNIT, hi = q_min (director_max.value, holdout_path_max.value) / DIR_PATH_UNIT;
+		for (int i = 0; i < f->num_touched; ++i)
+		{
+			const int	cell = f->touched[i];
+			const float cost = (float)f->dist[cell];
+			if (cost < lo || cost > hi || cost >= TERRAIN_NAV_FAR || !(nav->flags[cell] & TERRAIN_NAV_STAND))
+				continue;
+			float c[3];
+			Terrain_NavCellCenter (nav, cell, c);
+			for (int ax = 0; ax < 2; ++ax)
+			{
+				const float d = c[ax] - hold.drill[ax];
+				if (d <= -128.0f)
+					++cnt[ax][0];
+				else if (d >= 128.0f)
+					++cnt[ax][1];
+			}
+		}
+	}
+	const int m0 = q_min (cnt[0][0], cnt[0][1]), m1 = q_min (cnt[1][0], cnt[1][1]);
+	hold.axis = m1 > m0 ? 1 : 0;
+	hold.lane_cells[0] = cnt[hold.axis][0];
+	hold.lane_cells[1] = cnt[hold.axis][1];
+	hold.lanes_ok = q_max (m0, m1) >= 6;
+	J_Begin ("hold_lanes");
+	J_Str ("axis", hold.axis ? "y" : "x");
+	J_Int ("ok", hold.lanes_ok);
+	J_Int ("cells_neg", hold.lane_cells[0]);
+	J_Int ("cells_pos", hold.lane_cells[1]);
+	J_Add (",\"x_neg_pos\":[%d,%d],\"y_neg_pos\":[%d,%d]", cnt[0][0], cnt[0][1], cnt[1][0], cnt[1][1]);
+	J_Str ("lane_a", lane_names[hold.axis][0]);
+	J_Str ("lane_b", lane_names[hold.axis][1]);
+	J_End ();
+}
+
+static void HoldPlan (int kind, double at, float mult)
+{
+	hold.pending = true;
+	hold.warned = false;
+	hold.kind = kind;
+	hold.at = at;
+	hold.mult = mult;
+	hold.lane = 1 + (hold.stage - 1) % 3; // west, east, both by stage: a top-up comes from the side its stage's wave did
+	hold.warn_at = q_max (at - q_max (holdout_warn.value, 0.0f), hold.active);
+	q_snprintf (hold.reason, sizeof (hold.reason), "hold%d_%s_%s", hold.stage, kind ? "top" : "wave", LaneName (hold.lane));
+	HoldLog ("planned", kind ? va ("top-up %.0f s of drill time after the last wave", at - hold.active) :
+						 va ("stage wave %.0f s after the stage change", at - hold.stage_t0));
+}
+
+static void HoldWarn (void)
+{
+	const char *from = hold.lane == 3 ? "from both sides" : va ("from the %s", LaneName (hold.lane));
+	q_snprintf (hold.warn_text, sizeof (hold.warn_text), "INCOMING %s", from);
+	CenterPrintAll (va ("Wave %d of %d\n%s", hold.stage, hold.stages, hold.warn_text));
+	SoundAll (warn_sound);
+	hold.warned = true;
+	hold.warn_shown = qcvm->time;
+	J_Begin ("hold_warn");
+	J_Str ("reason", hold.reason);
+	J_Str ("lane", LaneName (hold.lane));
+	J_Num ("lead", hold.at - hold.active, 1);
+	J_Int ("stage", hold.stage);
+	J_End ();
+}
+
+static void HoldFire (void)
+{
+	if (dir.nbursts)
+	{
+		if (hold.active < hold.at + 8.0)
+		{
+			if (!hold.due_since)
+			{
+				hold.due_since = 1;
+				HoldLog ("deferred", "an earlier burst is still placing its groups");
+			}
+			return;
+		}
+		HoldLog ("cleared", "an earlier burst still unfinished 8 s after the next wave was due");
+		dir.nbursts = 0;
+	}
+	hold.due_since = 0;
+	++dir.waves;
+	++hold.nwaves;
+	AddBurstLane (hold.reason, hold.mult * q_max (dir.target, TargetThreat ()), 1, hold.lane);
+	HoldLog ("fired", hold.kind ? "top-up due" : "stage wave due");
+	hold.pending = false;
+	hold.warn_text[0] = 0;
+	// the next top-up: one gap after this wave, but not within a few seconds of the stage's end or of the drill's
+	const double gap = Cvar_VariableValue ("mission_hold_topup");
+	if (gap <= 0)
+		return;
+	const double cand = hold.active + q_max (gap, 5.0), stage_end = hold.stage_t0 + hold.stage_len, settle = q_max (holdout_settle.value, 0.0f);
+	if (cand > stage_end - settle)
+		HoldLog ("topup dropped", va ("it would land within %.0f s of the stage change", settle));
+	else if (hold.end_active - cand < 6.0)
+		HoldLog ("topup dropped", "the drill is nearly through");
+	else
+		HoldPlan (1, cand, 0.8f * (float)q_max (Cvar_VariableValue ("mission_hold_waves"), 0.0));
+}
+
+static void HoldRun (terrain_nav_t *nav)
+{
+	if (!hold.on)
+		return;
+	if (!hold.lanes_done)
+		HoldPickLanes (nav);
+	if (hold.need_main)
+	{
+		hold.need_main = false;
+		const double at = hold.stage_t0 + q_max (holdout_settle.value, 0.0f);
+		if (hold.stage_size <= 0)
+			HoldLog ("skipped", "no wave size (mission_hold_waves 0)");
+		else if (hold.end_active - at < 6.0)
+			HoldLog ("skipped", "the drill is nearly through");
+		else
+			HoldPlan (0, at, hold.stage_size);
+	}
+	if (!hold.pending)
+		return;
+	if (!hold.warned && hold.active >= hold.warn_at)
+		HoldWarn ();
+	if (hold.warned && hold.active >= hold.at)
+		HoldFire ();
+}
+
+// The mission: a hold begins (the drill started). True when the pacing owns the defense from here.
+qboolean SV_Director_HoldBegin (const float drill[3])
+{
+	if (!dir.active || dir.ended || !holdout_pacing.value)
+		return false;
+	memset (&hold, 0, sizeof (hold));
+	hold.on = hold.seen = true;
+	VectorCopy (drill, hold.drill);
+	J_Begin ("hold_sched");
+	J_Str ("what", "begin");
+	J_Str ("why", "one scheduler: swarm, build groups and mission top-ups held; waves by drill seconds");
+	J_Add (",\"drill\":[%.0f,%.0f,%.0f]", drill[0], drill[1], drill[2]);
+	J_Num ("swarm_due_in", dir.next_swarm > 0 ? dir.next_swarm - qcvm->time : -1.0, 1);
+	J_End ();
+	return true;
+}
+
+// The mission: a stage begins. size is the stage's wave in threat targets.
+void SV_Director_HoldStage (int stage, int stages, double total, double left, float size)
+{
+	if (!hold.on)
+		return;
+	if (hold.pending)
+		HoldLog ("dropped", "the stage changed");
+	hold.pending = hold.warned = false;
+	hold.warn_text[0] = 0;
+	hold.stage = stage;
+	hold.stages = stages;
+	hold.stage_len = total / (double)q_max (stages, 1);
+	hold.stage_t0 = hold.active;
+	hold.end_active = hold.active + left;
+	hold.stage_size = size;
+	hold.need_main = true;
+	HoldLog ("stage", "stage change");
+}
+
+// The mission, every frame the hold runs: the drill seconds that passed (0 while stalled) and the seconds left.
+void SV_Director_HoldTick (double active_dt, double left)
+{
+	if (!hold.on)
+		return;
+	hold.active += active_dt;
+	hold.end_active = hold.active + left;
+}
+
+// The warning line for the countdown, empty when no wave is announced.
+const char *SV_Director_HoldWarning (void)
+{
+	return hold.on && hold.warned ? hold.warn_text : "";
+}
+
+// The mission: the hold is over (the drill is through).
+void SV_Director_HoldEnd (const char *why)
+{
+	if (!hold.on)
+		return;
+	hold.on = false;
+	hold.pending = hold.warned = false;
+	hold.warn_text[0] = 0;
+	hold.end_t = qcvm->time;
+	const double rec = q_max (holdout_recover.value, 0.0f);
+	if (dir.next_swarm > 0 && dir.next_swarm < qcvm->time + rec + 20.0)
+		dir.next_swarm = qcvm->time + rec + 20.0;
+	HoldLog ("end", va ("%s: recovery %.0f s before the return and the chase", why, rec));
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -1604,6 +1913,12 @@ static void ScanMonsters (terrain_nav_t *nav)
 			J_Int ("id", m->id);
 			J_Str ("kind", dtypes[m->type].name);
 			J_Num ("secs", qcvm->time - m->born, 1);
+			if (hold.seen)
+			{
+				J_Add (",\"pos\":[%.0f,%.0f,%.0f]", ed->v.origin[0], ed->v.origin[1], ed->v.origin[2]);
+				J_Int ("hold_d", (long)M_DistToDrill (ed->v.origin));
+				J_Str ("reason", m->reason);
+			}
 			J_End ();
 		}
 		// where it is on the grid: threat counts the awake ones within the threat ring, reclaim the ones past the ring
@@ -1853,7 +2168,9 @@ static void ProcessBursts (terrain_nav_t *nav)
 			b->next = qcvm->time + 1.0;
 			continue;
 		}
+		hold_lane_cur = hold.lanes_ok && b->lane ? (b->lane == 3 ? 1 + (b->made & 1) : b->lane) : 0;
 		const int made = SpawnGroup (nav, type, side, b->reason);
+		hold_lane_cur = 0;
 		b->next = qcvm->time + (made ? 0.8 : 0.4);
 		if (made)
 		{
@@ -1936,6 +2253,7 @@ static void Begin (void)
 	dir.next_group = qcvm->time + director_quiet.value;
 	dir.next_swarm = director_swarm.value > 0 ? qcvm->time + q_max (director_swarm.value, 40.0f) : 0.0;
 	dir.warned = false;
+	memset (&hold, 0, sizeof (hold));
 	dir.dead_seen = 0;
 	if (dir.from_save)
 	{
@@ -2033,16 +2351,40 @@ static void Tick (void)
 		else if (now == 2)
 		{
 			++dir.waves;
-			dir.return_leg = true;
-			AddBurst ("return", 2.2f * dir.target, 0); // the galleries and tunnels toward the beacon fill up, unseen
-			AddBurst ("chase", 1.2f * dir.target, 1);
-			J_Begin ("return_leg");
-			J_End ();
+			if (hold.seen)
+			{
+				hold.pursuit_wait = true; // a paced hold: the return and the chase come after the recovery window (below)
+				HoldLog ("pursuit waits", "the drill's recovery window");
+			}
+			else
+			{
+				dir.return_leg = true;
+				AddBurst ("return", 2.2f * dir.target, 0); // the galleries and tunnels toward the beacon fill up, unseen
+				AddBurst ("chase", 1.2f * dir.target, 1);
+				J_Begin ("return_leg");
+				J_End ();
+			}
 		}
 	}
+	if (hold.pursuit_wait && !hold.on && qcvm->time >= hold.end_t + q_max (holdout_recover.value, 0.0f))
+	{
+		hold.pursuit_wait = false;
+		dir.return_leg = true;
+		AddBurst ("return", 2.2f * dir.target, 0);
+		AddBurst ("chase", 1.2f * dir.target, 1);
+		J_Begin ("return_leg");
+		J_End ();
+		HoldLog ("pursuit", "recovery over");
+	}
+	HoldRun (nav);
 
 	// a swarm: the warning six seconds before, then the burst
-	if (dir.next_swarm > 0)
+	if (dir.next_swarm > 0 && HoldOwns ())
+	{
+		dir.next_swarm += dt; // the swarm clock stands still while the hold's scheduler (and the recovery after) owns the pacing
+		dir.warned = false;
+	}
+	else if (dir.next_swarm > 0)
 	{
 		if (!dir.warned && qcvm->time >= dir.next_swarm - 6.0)
 			SwarmWarn ();
@@ -2062,7 +2404,7 @@ static void Tick (void)
 			SetPhase (PH_PEAK, dir.live >= (int)director_max_live.value ? "cap" : "target");
 		else if (!quiet && qcvm->time >= dir.build_since + 60.0)
 			SetPhase (PH_PEAK, "timeout");
-		else if (!quiet && qcvm->time >= dir.next_group && dir.live < (int)director_max_live.value)
+		else if (!quiet && !HoldOwns () && qcvm->time >= dir.next_group && dir.live < (int)director_max_live.value)
 		{
 			if (dir.spawn_second_t + 1.0 <= qcvm->time)
 			{
@@ -2268,6 +2610,7 @@ void SV_Director_NewMap (void)
 	mons = NULL;
 	mons_cap = 0;
 	memset (&dir, 0, sizeof (dir));
+	memset (&hold, 0, sizeof (hold));
 	warn_sound = NULL;
 	memset (drops, 0, sizeof (drops));
 	drops_next = drops_made = 0;
@@ -2675,6 +3018,11 @@ void SV_Director_Init (void)
 	Cmd_AddCommand ("director_roster", Director_Roster_f);
 	Cvar_RegisterVariable (&terrain_director);
 	Cvar_RegisterVariable (&director_min);
+	Cvar_RegisterVariable (&holdout_pacing);
+	Cvar_RegisterVariable (&holdout_warn);
+	Cvar_RegisterVariable (&holdout_settle);
+	Cvar_RegisterVariable (&holdout_recover);
+	Cvar_RegisterVariable (&holdout_path_max);
 	Cvar_RegisterVariable (&director_max);
 	Cvar_RegisterVariable (&director_behind);
 	Cvar_RegisterVariable (&director_relax);

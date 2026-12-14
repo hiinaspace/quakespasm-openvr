@@ -427,11 +427,15 @@ static void Holdout_Activated (int targets[2])
 		(int)CLAMP (1.0f, mission_hold_stages.value, 6.0f));
 }
 
+static qboolean hold_paced; // terrain_holdout_pacing: the director's one scheduler owns this hold's defense (sv_director.c)
+
 static void Holdout_Stage (int stage, int stages)
 {
 	ms.stage = stage;
 	const float size = (0.8f + 0.5f * (float)(stage - 1)) * q_max (0.0f, mission_hold_waves.value);
-	if (size > 0)
+	if (hold_paced)
+		SV_Director_HoldStage (stage, stages, q_max (5.0f, mission_hold_time.value), ms.hold_left, size); // its waves, by drill seconds
+	else if (size > 0)
 		SV_Director_Beat (va ("hold%d", stage), size, 1); // around the arena: every cell farther from the drill than the party
 	ms.next_topup = qcvm->time + q_max (5.0f, mission_hold_topup.value);
 	M_Note ("hold_stage", va ("%d of %d", stage, stages));
@@ -517,8 +521,14 @@ static void Holdout_Through (const char *why)
 
 static void Holdout_Frame (void)
 {
-	if (!ms.drill || ms.hold == 2)
+	if (!ms.drill)
 		return;
+	if (ms.hold == 2)
+	{
+		if (hold_paced)
+			SV_Director_HoldEnd ("through"), hold_paced = false;
+		return;
+	}
 	edict_t *d = EDICT_NUM (ms.drill);
 	int near = 0;
 	for (int i = 0; i < svs.maxclients; ++i)
@@ -536,6 +546,7 @@ static void Holdout_Frame (void)
 			M_SoundAll (DRILL_SOUND);
 			M_Note ("hold_started", svs.clients[i].name);
 			Holdout_Traps (d->v.origin);
+			hold_paced = SV_Director_HoldBegin (d->v.origin);
 			Holdout_Stage (1, (int)CLAMP (1.0f, mission_hold_stages.value, 6.0f));
 		}
 		if (dist <= mission_hold_radius.value)
@@ -546,12 +557,24 @@ static void Holdout_Frame (void)
 	const int	 stages = (int)CLAMP (1.0f, mission_hold_stages.value, 6.0f);
 	const double total = q_max (5.0f, mission_hold_time.value), dt = qcvm->time - ms.hold_last;
 	ms.hold_last = qcvm->time;
+	static double stall_shown;
+	if (hold_paced)
+		SV_Director_HoldTick (near ? dt : 0.0, ms.hold_left - (near ? dt : 0.0));
 	if (!near)
 	{
 		if (!ms.stalled)
 		{
 			ms.stalled = true;
+			stall_shown = 0;
 			M_Note ("hold_stalled", NULL);
+		}
+		if (hold_paced && qcvm->time >= stall_shown + 4.0)
+		{
+			// the countdown does not change while it is stalled, so it would never say so: say it now and every few seconds
+			stall_shown = qcvm->time;
+			const int left = (int)ceil (ms.hold_left);
+			M_CenterprintAll (va ("DRILL STALLED  %d:%02d\n\nGet back to the drill!", left / 60, left % 60));
+			M_Note ("stall_shown", NULL);
 		}
 	}
 	else
@@ -566,12 +589,14 @@ static void Holdout_Frame (void)
 	if (ms.hold_left <= 0)
 	{
 		Holdout_Through ("timer");
+		if (hold_paced)
+			SV_Director_HoldEnd ("timer"), hold_paced = false;
 		return;
 	}
 	const int stage = 1 + (int)((total - ms.hold_left) / (total / stages));
 	if (stage > ms.stage && stage <= stages)
 		Holdout_Stage (stage, stages);
-	else if (mission_hold_topup.value > 0 && qcvm->time >= ms.next_topup && !ms.stalled)
+	else if (!hold_paced && mission_hold_topup.value > 0 && qcvm->time >= ms.next_topup && !ms.stalled)
 	{
 		SV_Director_Beat ("holdtop", 0.5f * q_max (0.0f, mission_hold_waves.value), 1);
 		ms.next_topup = qcvm->time + q_max (5.0f, mission_hold_topup.value);
@@ -585,8 +610,9 @@ static void Holdout_Frame (void)
 		ms.shown_stalled = ms.stalled;
 		ms.shown_at = qcvm->time;
 		M_CenterprintAll (ms.stalled ? va ("DRILL STALLED  %d:%02d\n\nGet back to the drill!", left / 60, left % 60) :
-			va ("DRILL RUNNING  %d:%02d\nWave %d of %d\nHold the area%s", left / 60, left % 60, ms.stage, stages,
-				ms.ntraps > ms.traps_dropped ? "\nShoot the icicles to drop them on them" : ""));
+			va ("DRILL RUNNING  %d:%02d\nWave %d of %d\nHold the area%s%s%s", left / 60, left % 60, ms.stage, stages,
+				ms.ntraps > ms.traps_dropped ? "\nShoot the icicles to drop them on them" : "", hold_paced && *SV_Director_HoldWarning () ? "\n" : "",
+				hold_paced ? SV_Director_HoldWarning () : ""));
 	}
 }
 

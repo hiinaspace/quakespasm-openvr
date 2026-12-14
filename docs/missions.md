@@ -59,6 +59,17 @@ four galleries instead of three, and galleries 1.35 times wider and 1.25 times t
   (`sv_terrain_ice.c`): a rigid body that crushes monsters under it and freezes back into the cave. The countdown
   says so while any hang. A remote client sees the icicle vanish and reappear where it lands; the falling body
   itself is drawn only on a listen server (as all falling ice).
+- **Pacing** (`terrain_holdout_pacing`, default 1; 0 is the old behavior above): the director owns the whole defense. The
+  independent swarm, the build phase's groups and the mission's own top-ups stand down for the hold and for
+  `terrain_holdout_recover` (12) seconds after it. Waves are scheduled by drill seconds (a stall or pause moves
+  nothing): a stage's wave `terrain_holdout_settle` (4) s after the stage change, then a 0.8-target top-up every
+  `mission_hold_topup` s unless it would land within the settle time of the stage's end. Stage 1 comes from the west,
+  stage 2 from the east, stage 3 from both (south and north when the cave offers those lanes; a lane needs 6 walkable
+  cells at spawn distances, at most `terrain_holdout_path_max` (1400) path units away). Each wave is announced
+  `terrain_holdout_warn` (4) s ahead by a centerprint, the warning sound and a line in the countdown. A stalled
+  countdown now says so at once and every 4 s. The return and the chase start after the recovery window. The telemetry
+  file has `hold_sched` (every decision with its reason), `hold_lanes`, `hold_warn`, and arrivals carry `hold_d`.
+  `tests/holdout_pacing.sh "8 80 1" "0 1"` compares the two modes.
 - When the timer ends, the beacon opens (the survey's extraction, with the director's return-leg bursts).
 
 ## Layout: Classic and Crew
