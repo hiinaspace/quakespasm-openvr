@@ -192,6 +192,20 @@ if not "$(SteamAudioSdkDir)"=="" copy /Y "$(SteamAudioSdkDir)\lib\windows-x64\ph
     <ClCompile Include="..\..\Quake\r_terrain.c" />
     <ClCompile Include="..\..\Quake\sv_terrain.c" />
     <ClCompile Include="..\..\Quake\terrain.c" />
+    <ClCompile Include="..\..\Quake\r_terrain_lava.c" />
+    <ClCompile Include="..\..\Quake\r_terrain_props.c" />
+    <ClCompile Include="..\..\Quake\r_terrain_tex.c" />
+    <ClCompile Include="..\..\Quake\sv_director.c" />
+    <ClCompile Include="..\..\Quake\sv_flight.c" />
+    <ClCompile Include="..\..\Quake\sv_hub.c" />
+    <ClCompile Include="..\..\Quake\sv_mission.c" />
+    <ClCompile Include="..\..\Quake\sv_terrain_ice.c" />
+    <ClCompile Include="..\..\Quake\sv_terrain_lava.c" />
+    <ClCompile Include="..\..\Quake\sv_terrain_toss.c" />
+    <ClCompile Include="..\..\Quake\sv_terrain_worm.c" />
+    <ClCompile Include="..\..\Quake\telemetry.c" />
+    <ClCompile Include="..\..\Quake\telemetry_mcap.c" />
+    <ClCompile Include="..\..\Quake\terrain_ice.c" />
     <ClCompile Include="..\..\Quake\terrain_glacier.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>

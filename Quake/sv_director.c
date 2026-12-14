@@ -2407,7 +2407,7 @@ static void Director_Status_f (void)
 			top = 0;
 			for (int i = 0; i < dir.near_f[c].num_touched; ++i)
 				top = q_max (top, (int)dir.near_f[c].dist[dir.near_f[c].touched[i]]);
-			Con_Printf ("\ndirector: class %d field touches %d cells, farthest %d cost units (%d path units)", c, dir.near_f[c].num_touched, top, top * DIR_PATH_UNIT);
+			Con_Printf ("\ndirector: class %d field touches %d cells, farthest %d cost units (%d path units)", c, dir.near_f[c].num_touched, top, (int)(top * DIR_PATH_UNIT));
 		}
 	}
 	Con_Printf ("\ndirector: anchor search: %d calls, %d cells; refused: no field %d, ring %d, stand %d, side %d, near %d, start %d, spot %d, exposed %d\n", anchor_why[9], anchor_why[8], anchor_why[0], anchor_why[1], anchor_why[2], anchor_why[3], anchor_why[4], anchor_why[5], anchor_why[6], anchor_why[7]);
