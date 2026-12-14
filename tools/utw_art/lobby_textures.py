@@ -267,6 +267,29 @@ def tex_sign(text, accent, w=256, h=64):
     return img, mask
 
 
+def tex_pad(accent, w=64, h=64):
+    """A portal pad: dark plate, a bright glowing border exactly at the footprint edge, a dimmer inner frame and chevrons."""
+    img = canvas(w, h, (24, 28, 38)) + noise(h, w, 3)
+    mask = np.zeros((h, w), dtype=bool)
+    rect(img, 0, 0, w, 6, accent)
+    rect(img, 0, h - 6, w, h, accent)
+    rect(img, 0, 0, 6, h, accent)
+    rect(img, w - 6, 0, w, h, accent)
+    mask[:6, :] = mask[-6:, :] = mask[:, :6] = mask[:, -6:] = True
+    inner = tuple(int(c * 0.55) for c in accent)
+    for k in range(12, 15):
+        img[k, 12:w - 12] = img[h - 1 - k, 12:w - 12] = inner
+        img[12:h - 12, k] = img[12:h - 12, w - 1 - k] = inner
+    mask[12:15, 12:w - 12] = mask[h - 15:h - 12, 12:w - 12] = True
+    mask[12:h - 12, 12:15] = mask[12:h - 12, w - 15:w - 12] = True
+    for i in range(3):  # three chevrons pointing in, to the middle
+        y = 26 + i * 6
+        for d in range(8):
+            img[y + d // 2 - 0, 24 + d] = img[y + d // 2, 40 - d] = inner
+            mask[y + d // 2, 24 + d] = mask[y + d // 2, 40 - d] = True
+    return img, mask
+
+
 SIGNS = [
     ("s_karst", "KARST SURVEY", (92, 60, 200)),
     ("s_flight", "TASTING FLIGHT", (70, 200, 130)),
@@ -285,6 +308,9 @@ TEXTURES = {
     "u_shaft": tex_shaft, "u_rock": tex_rock, "u_panel": tex_panel, "u_brass": tex_brass,
     "u_cable": tex_cable,
 }
+for _n, _c in (("karst", (150, 130, 255)), ("flight", (170, 255, 190)), ("vaults", (255, 220, 120)),
+               ("holdout", (255, 140, 70)), ("worm", (120, 190, 255)), ("titan", (255, 70, 60))):
+    TEXTURES["u_pad_" + _n] = (lambda c=_c: tex_pad(c))
 for _n, _t, _c in SIGNS:
     TEXTURES["u_" + _n] = (lambda t=_t, c=_c: tex_sign(t, c))
 
