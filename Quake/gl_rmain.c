@@ -2771,7 +2771,6 @@ static void R_DrawCoopFilledSilhouettes (cb_context_t *cbx);
 static void R_DrawCoopPlayerOutlines (cb_context_t *cbx);
 static void R_DrawCoopWheelSelectedSilhouette (cb_context_t *cbx);
 static void R_DrawObjectiveRevealOverlays (cb_context_t *cbx);
-static void R_DrawObjectiveRevealWorld (cb_context_t *cbx);
 
 static void R_DrawParticlesTask (void *unused)
 {
@@ -2891,8 +2890,8 @@ static void R_DrawCoopPlayerOutlines (cb_context_t *cbx)
  * culled or absent entity is still marked. Direction only: no path line. Nothing is drawn unless the scoreboard
  * is held, and the snapshot's targets are fresh.
  * Desktop: 2D marker at the projected point (always on top), a compact marker at the screen edge when the goal is
- * off screen (R_DrawObjectiveReveal2D, called from the HUD). VR: world-space billboards that ignore depth and are
- * projected per eye, drawn before the weapon wheel and weapon.
+ * off screen (R_DrawObjectiveReveal2D, called from the HUD). VR: only the gold silhouettes, drawn with the ally
+ * silhouettes before the weapon wheel; world-space markers need a depth-free stereo pipeline that no headset has checked.
  */
 enum { REVEAL_DIAMOND, REVEAL_RING, REVEAL_TRIANGLE };
 
@@ -3144,65 +3143,6 @@ void R_DrawObjectiveReveal2D (cb_context_t *cbx)
 	}
 }
 
-static void R_RevealQuad (cb_context_t *cbx, const vec3_t origin, float half, int shape, const vec3_t color, float alpha, float outline_scale)
-{
-	float tris[8][6];
-	const int n = R_RevealShapeTris (shape, outline_scale, tris);
-	VkBuffer vertex_buffer;
-	VkDeviceSize vertex_buffer_offset;
-	basicvertex_t *vertices = (basicvertex_t *)R_VertexAllocate (n * 3 * sizeof (basicvertex_t), &vertex_buffer, &vertex_buffer_offset);
-	const uint32_t rgba = ((uint32_t)(color[0] * 255.0f) << 24) | ((uint32_t)(color[1] * 255.0f) << 16) | ((uint32_t)(color[2] * 255.0f) << 8) |
-						  (uint32_t)(alpha * 255.0f);
-	for (int k = 0; k < n; ++k)
-		for (int v = 0; v < 3; ++v)
-		{
-			vec3_t p;
-			for (int a = 0; a < 3; ++a)
-				p[a] = origin[a] + vright[a] * tris[k][v * 2] * half + vup[a] * tris[k][v * 2 + 1] * half;
-			R_FillDebugVertex (&vertices[k * 3 + v], p, rgba);
-		}
-	R_BindGraphicsPipeline (cbx, PIPELINE_COOP_REVEAL);
-	vkCmdBindDescriptorSets (cbx->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, cbx->current_pipeline.layout.handle, 0, 1,
-		&whitetexture->descriptor_set, 0, NULL);
-	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, 16 * sizeof (float), vulkan_globals.view_projection_matrix);
-	Fog_DisableGFog (cbx);
-	vkCmdBindVertexBuffers (cbx->cb, 0, 1, &vertex_buffer, &vertex_buffer_offset);
-	vkCmdDraw (cbx->cb, n * 3, 1, 0, 0);
-}
-
-/* VR: world-space billboards at the goal, a constant angular size, ignoring depth; both eyes project them. */
-static void R_DrawObjectiveRevealWorld (cb_context_t *cbx)
-{
-	reveal_marker_t markers[REVEAL_MAX];
-	int				count;
-	const float		width = (float)r_scene_vrect.width;
-	if (!vulkan_globals.stereo_active || width <= 0 || !whitetexture)
-		return;
-	count = R_RevealCollect (markers);
-	if (!count)
-		return;
-	R_BeginDebugUtilsLabel (cbx, "co-op objective markers");
-	for (int i = 0; i < count; ++i)
-	{
-		const reveal_marker_t *m = &markers[i];
-		vec3_t				   delta, label_origin;
-		float				   depth, unit, half;
-		char				   text[24];
-		VectorSubtract (m->pos, r_origin, delta);
-		depth = DotProduct (delta, vpn);
-		if (depth <= 8.0f)
-			continue; // behind the head: turn to find it
-		unit = 2.0f * depth / width; // world units per pixel at this depth (90 degree eye frustum)
-		half = 0.02f * width * unit; // 2% of the eye width: about 1.8 degrees each side
-		R_RevealQuad (cbx, m->pos, half, m->shape, (const vec3_t){0.0f, 0.0f, 0.0f}, 0.7f, 1.35f);
-		R_RevealQuad (cbx, m->pos, half, m->shape, m->color, 1.0f, 1.0f);
-		q_snprintf (text, sizeof (text), m->tag[0] ? "%s %d" : "%s%d", m->tag, (int)VectorLength (delta));
-		VectorMA (m->pos, -half * 1.9f, vup, label_origin);
-		Draw_String_3DColorNoDepth (cbx, label_origin, vright, vup, 0.012f * width * unit, text, m->color, 1.0f);
-	}
-	R_EndDebugUtilsLabel (cbx);
-}
-
 static void R_EmitFBTOrientationAxes (cb_context_t *cbx, const vec3_t origin,
 	const vec3_t endpoints[3])
 {
@@ -3360,6 +3300,7 @@ static void R_DrawViewModelTask (void *unused)
 		cbx = vulkan_globals.secondary_cb_contexts[SCBX_WHEEL_FOREGROUND];
 		R_SetupContext (cbx);
 		R_DrawCoopPlayerOutlines (cbx);
+		R_DrawObjectiveRevealOverlays (cbx);
 		R_DrawCoopWheelSelectedSilhouette (cbx);
 		R_DrawCoopNametags (cbx);
 		R_DrawFlightLabels (cbx);

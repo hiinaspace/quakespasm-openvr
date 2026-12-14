@@ -3751,21 +3751,6 @@ static void R_CreateBasicPipelines ()
 				va ("basic_alphatest_depth%s", pass_suffix));
 		}
 
-		/* The objective reveal (R_DrawObjectiveReveal) shows goals through rock: a nametag that ignores depth. */
-		for (int variant = 0; variant < MAIN_RENDER_PASS_VARIANT_COUNT; ++variant)
-		{
-			R_CopyPipelineCreateInfos (&infos, &base);
-			R_SetPipelineRenderPassVariant (&infos, SUBPASS_MAIN, variant);
-			infos.color_blend_state.attachmentCount = MAIN_COLOR_ATTACHMENT_COUNT;
-			infos.blend_attachment_states[0].blendEnable = VK_TRUE;
-			infos.rasterization_state.cullMode = VK_CULL_MODE_NONE;
-			infos.depth_stencil_state.depthTestEnable = VK_FALSE;
-			infos.depth_stencil_state.depthWriteEnable = VK_FALSE;
-			infos.shader_stages[0].module = basic_vert_module;
-			infos.shader_stages[1].module = basic_frag_module;
-			R_CreateGraphicsPipeline (&graphics_pipelines[PIPELINE_COOP_REVEAL][SUBPASS_MAIN][variant], &infos,
-				vulkan_globals.basic_pipeline_layout, "coop_reveal_main");
-		}
 	}
 }
 
