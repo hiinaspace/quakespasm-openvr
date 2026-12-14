@@ -17,6 +17,12 @@
 #undef far
 #endif
 
+/* MSVC has no __builtin_popcount. */
+#ifdef _MSC_VER
+#include <intrin.h>
+#define __builtin_popcount __popcnt
+#endif
+
 static cvar_t terrain_director = {"terrain_director", "1", CVAR_NONE};			   // master switch
 static cvar_t director_min = {"terrain_director_min", "700", CVAR_NONE};			   // nearest spawn, path units from the nearest player
 static cvar_t director_max = {"terrain_director_max", "2200", CVAR_NONE};		   // farthest spawn (and the reclaim ring)
