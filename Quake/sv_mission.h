@@ -28,7 +28,7 @@ qboolean	SV_Mission_KarstMap (const char *map); // a shell map other than drgbox
 void		SV_Mission_KarstActivated (int targets[2], int beacon);
 void		SV_Mission_PlainActivated (const float start[3]); // a plain drg* cave's entities are placed
 unsigned	SV_Mission_Gate (unsigned dead);					 // the defeated-target mask the variant lets the mission see
-const char *SV_Mission_Message (unsigned dead, qboolean near);	 // a variant's own objective text, or NULL
+const char *SV_Mission_Message (unsigned dead, qboolean is_near);	 // a variant's own objective text, or NULL
 qboolean	SV_Mission_WantsImpacts (void);			 // the explosion sniffer should report bullet and nail hits too
 void		SV_Mission_Impact (const float pos[3]); // a broadcast explosion, bullet or nail hit at pos
 void		SV_Mission_Frame (void);							 // once a server frame, before entities think

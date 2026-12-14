@@ -13,6 +13,12 @@
 #include "sv_hub.h"
 #include "sv_mission.h"
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 unsigned terrain_epoch; // bumped whenever terrain_active is replaced or freed
 
 static terrain_op_t *sv_terrain_ops;

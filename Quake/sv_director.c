@@ -11,6 +11,12 @@
 #include "telemetry.h"
 #include <time.h>
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 static cvar_t terrain_director = {"terrain_director", "1", CVAR_NONE};			   // master switch
 static cvar_t director_min = {"terrain_director_min", "700", CVAR_NONE};			   // nearest spawn, path units from the nearest player
 static cvar_t director_max = {"terrain_director_max", "2200", CVAR_NONE};		   // farthest spawn (and the reclaim ring)

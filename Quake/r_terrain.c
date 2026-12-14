@@ -14,6 +14,12 @@
 #include "terrain.h"
 #include "r_terrain_style.h"
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 static void R_DrawTerrainTextured (cb_context_t *cbx);
 
 typedef struct

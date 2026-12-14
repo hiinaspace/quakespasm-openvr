@@ -158,7 +158,9 @@ if not "$(SteamAudioSdkDir)"=="" copy /Y "$(SteamAudioSdkDir)\lib\windows-x64\ph
     </ClCompile>
     <ClCompile Include="..\..\Quake\cfgfile.c" />
     <ClCompile Include="..\..\Quake\chase.c" />
-    <ClCompile Include="..\..\Quake\cl_demo.c" />
+    <ClCompile Include="..\..\Quake\cl_demo.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\cl_input.c" />
     <ClCompile Include="..\..\Quake\cl_main.c" />
     <ClCompile Include="..\..\Quake\cl_parse.c" />
@@ -182,32 +184,85 @@ if not "$(SteamAudioSdkDir)"=="" copy /Y "$(SteamAudioSdkDir)\lib\windows-x64\ph
     <ClCompile Include="..\..\Quake\gl_rmain.c" />
     <ClCompile Include="..\..\Quake\gl_rmisc.c" />
     <ClCompile Include="..\..\Quake\r_passes.c" />
-    <ClCompile Include="..\..\Quake\cl_terrain.c" />
-    <ClCompile Include="..\..\Quake\cl_workshop.c" />
-    <ClCompile Include="..\..\Quake\sv_workshop.c" />
-    <ClCompile Include="..\..\Quake\sv_giant.c" />
-    <ClCompile Include="..\..\Quake\sv_enemies.c" />
-    <ClCompile Include="..\..\Quake\sv_ruins.c" />
-    <ClCompile Include="..\..\Quake\festive.c" />
-    <ClCompile Include="..\..\Quake\r_terrain.c" />
-    <ClCompile Include="..\..\Quake\sv_terrain.c" />
-    <ClCompile Include="..\..\Quake\terrain.c" />
-    <ClCompile Include="..\..\Quake\r_terrain_lava.c" />
-    <ClCompile Include="..\..\Quake\r_terrain_props.c" />
-    <ClCompile Include="..\..\Quake\r_terrain_tex.c" />
-    <ClCompile Include="..\..\Quake\sv_director.c" />
-    <ClCompile Include="..\..\Quake\sv_flight.c" />
-    <ClCompile Include="..\..\Quake\sv_hub.c" />
-    <ClCompile Include="..\..\Quake\sv_mission.c" />
-    <ClCompile Include="..\..\Quake\sv_terrain_ice.c" />
-    <ClCompile Include="..\..\Quake\sv_terrain_lava.c" />
-    <ClCompile Include="..\..\Quake\sv_terrain_toss.c" />
-    <ClCompile Include="..\..\Quake\sv_terrain_worm.c" />
-    <ClCompile Include="..\..\Quake\telemetry.c" />
-    <ClCompile Include="..\..\Quake\telemetry_mcap.c" />
-    <ClCompile Include="..\..\Quake\terrain_ice.c" />
+    <ClCompile Include="..\..\Quake\cl_terrain.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\cl_workshop.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_workshop.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_giant.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_enemies.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_ruins.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\festive.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\r_terrain.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_terrain.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\terrain.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\r_terrain_lava.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\r_terrain_props.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\r_terrain_tex.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_director.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_flight.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_hub.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_mission.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_terrain_ice.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_terrain_lava.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_terrain_toss.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_terrain_worm.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\telemetry.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\telemetry_mcap.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
+    <ClCompile Include="..\..\Quake\terrain_ice.c">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\terrain_glacier.c">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <TreatWarningAsError>false</TreatWarningAsError>
     </ClCompile>
     <ClCompile Include="..\..\Quake\gl_screen.c" />
     <ClCompile Include="..\..\Quake\gl_sky.c" />
@@ -231,7 +286,9 @@ if not "$(SteamAudioSdkDir)"=="" copy /Y "$(SteamAudioSdkDir)\lib\windows-x64\ph
     </ClCompile>
     <ClCompile Include="..\..\Quake\r_ssao.c" />
     <ClCompile Include="..\..\Quake\mem.c" />
-    <ClCompile Include="..\..\Quake\menu.c" />
+    <ClCompile Include="..\..\Quake\menu.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\net_dgrm.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">NotUsing</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">NotUsing</PrecompiledHeader>

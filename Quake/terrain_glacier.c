@@ -31,6 +31,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 #define G_PI	 3.14159265358979323846
 #define G_TAU	 6.28318530717958647692
 #define TIER_DZ	 176.0

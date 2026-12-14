@@ -573,11 +573,4 @@ extern atomic_uint32_t num_vulkan_ubos_dynamic;
 extern atomic_uint32_t num_vulkan_input_attachments;
 extern atomic_uint32_t num_vulkan_storage_images;
 
-/* windef.h (pulled in through windows.h on MSVC) defines near and far as empty
-   macros; UTW code uses them as identifiers. */
-#ifdef _WIN32
-#undef near
-#undef far
-#endif
-
 #endif /* QUAKEDEFS_H */
