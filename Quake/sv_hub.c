@@ -13,6 +13,12 @@
 #include "telemetry.h"
 #include <time.h>
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 static cvar_t terrain_hub = {"terrain_hub", "", CVAR_NONE};				// map to return to after a Karst Survey; empty: no hub
 static cvar_t terrain_hub_dwell = {"terrain_hub_dwell", "15", CVAR_NONE}; // seconds the result stays up before the return
 static cvar_t terrain_hub_timeout = {"terrain_hub_timeout", "20", CVAR_NONE}; // seconds after the mission ends before the return no longer waits for every client to get the result

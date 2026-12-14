@@ -608,6 +608,26 @@ $(VULKAN_SDK)\bin\glslangValidator.exe -V -DSTEREO=1 --target-env vulkan1.1 "%(F
 $(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(SolutionDir)..\..\Shaders\Compiled\Release\sky_layer_stereo.vert.spv" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\sky_layer_stereo.vert.spv"
 "$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Release\sky_layer_stereo.vert.spv" sky_layer_stereo.vert_spv "$(SolutionDir)..\..\Shaders\Compiled\Release\sky_layer_stereo.vert.c"</Command>
     </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\terrain.vert">
+      <FileType>Document</FileType>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(SolutionDir)..\..\Shaders\stereo.inc;%(AdditionalInputs)</AdditionalInputs>
+      <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">$(SolutionDir)..\..\Shaders\stereo.inc;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">%(Outputs);$(SolutionDir)..\..\Shaders\Compiled\Debug\terrain_stereo.vert.c</Outputs>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">%(Command)
+$(VULKAN_SDK)\bin\glslangValidator.exe -g -V -DSTEREO=1 --target-env vulkan1.1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Debug\terrain_stereo.vert.spv"
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Debug\terrain_stereo.vert.spv" terrain_stereo.vert_spv "$(SolutionDir)..\..\Shaders\Compiled\Debug\terrain_stereo.vert.c"</Command>
+      <Outputs Condition="'$(Configuration)|$(Platform)'=='Release|x64'">%(Outputs);$(SolutionDir)..\..\Shaders\Compiled\Release\terrain_stereo.vert.c</Outputs>
+      <Command Condition="'$(Configuration)|$(Platform)'=='Release|x64'">%(Command)
+$(VULKAN_SDK)\bin\glslangValidator.exe -V -DSTEREO=1 --target-env vulkan1.1 "%(FullPath)" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\terrain_stereo.vert.spv"
+$(VULKAN_SDK)\bin\spirv-opt.exe -Os --canonicalize-ids --strip-debug "$(SolutionDir)..\..\Shaders\Compiled\Release\terrain_stereo.vert.spv" -o "$(SolutionDir)..\..\Shaders\Compiled\Release\terrain_stereo.vert.spv"
+"$(SolutionDir)\Build-bintoc\$(PlatformShortName)\$(Configuration)\bintoc.exe" "$(SolutionDir)..\..\Shaders\Compiled\Release\terrain_stereo.vert.spv" terrain_stereo.vert_spv "$(SolutionDir)..\..\Shaders\Compiled\Release\terrain_stereo.vert.c"</Command>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\terrain.frag">
+      <FileType>Document</FileType>
+    </CustomBuild>
+    <CustomBuild Include="..\..\Shaders\lava.frag">
+      <FileType>Document</FileType>
+    </CustomBuild>
     <CustomBuild Include="..\..\Shaders\world.vert">
       <FileType>Document</FileType>
       <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">$(SolutionDir)..\..\Shaders\stereo.inc;%(AdditionalInputs)</AdditionalInputs>

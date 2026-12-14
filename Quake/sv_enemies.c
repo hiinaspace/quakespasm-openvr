@@ -31,6 +31,12 @@
 #include "quakedef.h"
 #include "terrain.h"
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 #define SAUCER_MODEL   "progs/workshop/saucer.mdl"
 #define SAUCER_GIB	   "progs/workshop/saucergib.mdl"
 #define SNOWBALL_MODEL "progs/workshop/snowball.mdl"

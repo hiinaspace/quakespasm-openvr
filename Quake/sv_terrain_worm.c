@@ -11,6 +11,12 @@
 #include "quakedef.h"
 #include "terrain.h"
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 #define WORM_MAX_SEG  14
 #define WORM_PATH	  512
 #define WORM_PATH_GAP 8.0f

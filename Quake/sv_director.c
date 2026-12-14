@@ -11,6 +11,18 @@
 #include "telemetry.h"
 #include <time.h>
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
+/* MSVC has no __builtin_popcount. */
+#ifdef _MSC_VER
+#include <intrin.h>
+#define __builtin_popcount __popcnt
+#endif
+
 static cvar_t terrain_director = {"terrain_director", "1", CVAR_NONE};			   // master switch
 static cvar_t director_min = {"terrain_director_min", "700", CVAR_NONE};			   // nearest spawn, path units from the nearest player
 static cvar_t director_max = {"terrain_director_max", "2200", CVAR_NONE};		   // farthest spawn (and the reclaim ring)
@@ -2407,7 +2419,7 @@ static void Director_Status_f (void)
 			top = 0;
 			for (int i = 0; i < dir.near_f[c].num_touched; ++i)
 				top = q_max (top, (int)dir.near_f[c].dist[dir.near_f[c].touched[i]]);
-			Con_Printf ("\ndirector: class %d field touches %d cells, farthest %d cost units (%d path units)", c, dir.near_f[c].num_touched, top, top * DIR_PATH_UNIT);
+			Con_Printf ("\ndirector: class %d field touches %d cells, farthest %d cost units (%d path units)", c, dir.near_f[c].num_touched, top, (int)(top * DIR_PATH_UNIT));
 		}
 	}
 	Con_Printf ("\ndirector: anchor search: %d calls, %d cells; refused: no field %d, ring %d, stand %d, side %d, near %d, start %d, spot %d, exposed %d\n", anchor_why[9], anchor_why[8], anchor_why[0], anchor_why[1], anchor_why[2], anchor_why[3], anchor_why[4], anchor_why[5], anchor_why[6], anchor_why[7]);

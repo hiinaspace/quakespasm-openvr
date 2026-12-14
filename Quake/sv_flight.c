@@ -15,6 +15,12 @@
 #include "sv_hub.h"
 #include <time.h>
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 #define FLIGHT_SCHEMA	 2
 #define FLIGHT_MAX_PAIRS 16
 #define FLIGHT_MAX_CMDS	 24

@@ -35,6 +35,11 @@
 #include "snd_spatial.h"
 #endif
 
+/* MSVC: sys/stat.h declares fstat(); this file has a static struct of that name. */
+#ifdef _MSC_VER
+#define fstat telemetry_frame_stat
+#endif
+
 static cvar_t tel_record = {"tel_record", "-1", CVAR_NONE}; // -1 auto (dedicated server; client of a remote server), 0 off, 1 on
 static cvar_t tel_rate = {"tel_rate", "20", CVAR_NONE};		// per-tick topics, Hz (0 = every server frame)
 static cvar_t tel_session = {"tel_session", "", CVAR_NONE}; // the session folder's name; empty picks one per process

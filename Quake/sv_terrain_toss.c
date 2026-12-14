@@ -15,6 +15,12 @@
 #include "quakedef.h"
 #include "terrain.h"
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 // 1: the safety net above and the terrain trace's surface test (terrain.c, terrain_trace_surface_test); 0 both off,
 // the old behaviour (for comparisons)
 static void Toss_Unstick_cb (cvar_t *var)

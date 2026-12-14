@@ -25,6 +25,12 @@
 #include "objective.h"
 #include "telemetry.h"
 
+/* windef.h defines near and far as empty macros; this file uses them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 static cvar_t mission_hold_time = {"mission_hold_time", "90", CVAR_NONE};		 // seconds the drill must run
 static cvar_t mission_hold_stages = {"mission_hold_stages", "3", CVAR_NONE};	 // wave stages over the hold
 static cvar_t mission_hold_radius = {"mission_hold_radius", "700", CVAR_NONE}; // the drill runs while a living player is this close

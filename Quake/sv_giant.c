@@ -391,12 +391,12 @@ static void Giant_UpdateWeakPoints (void)
 			SV_StartSound (wp->ent, NULL, 0, "hknight/pain1.wav", 255, 0.1f);
 			for (int c = 0; c < svs.maxclients; ++c)
 			{
-				client_t *cl = &svs.clients[c];
-				if (!cl->active || !cl->spawned || cl->message.cursize + 80 > cl->message.maxsize)
+				client_t *svcl = &svs.clients[c];
+				if (!svcl->active || !svcl->spawned || svcl->message.cursize + 80 > svcl->message.maxsize)
 					continue;
-				MSG_WriteByte (&cl->message, svc_centerprint);
+				MSG_WriteByte (&svcl->message, svc_centerprint);
 				MSG_WriteString (
-					&cl->message, va ("%s struck for %d\n%d hits there, %d in all", giant_weak_spots[w].name, (int)dmg, wp->hits, giant.total_hits));
+					&svcl->message, va ("%s struck for %d\n%d hits there, %d in all", giant_weak_spots[w].name, (int)dmg, wp->hits, giant.total_hits));
 			}
 		}
 	}
@@ -493,9 +493,9 @@ static void Titan_ReadDecks (qboolean restored)
 
 static edict_t *Titan_Player (int slot)
 {
-	const client_t *cl = &svs.clients[slot];
-	edict_t		   *player = cl->edict;
-	if (!cl->active || !cl->spawned || !player || player->free || player->v.health <= 0 || player->v.deadflag)
+	const client_t *svcl = &svs.clients[slot];
+	edict_t		   *player = svcl->edict;
+	if (!svcl->active || !svcl->spawned || !player || player->free || player->v.health <= 0 || player->v.deadflag)
 		return NULL;
 	return player;
 }
