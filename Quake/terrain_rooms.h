@@ -46,7 +46,7 @@ enum
 
 #define TERRAIN_ROOM_MAX_TRAPS 8
 
-typedef struct
+typedef struct terrain_room_s
 {
 	int		kind;
 	unsigned variant;

@@ -368,6 +368,9 @@ static void Holdout_Activated (int targets[2])
 	M_PrecacheSound (DRILL_SOUND);
 	edict_t *hk = EDICT_NUM (targets[1]), *og = EDICT_NUM (targets[0]);
 	vec3_t	 at = {hk->v.origin[0], hk->v.origin[1], hk->v.origin[2] + hk->v.mins[2]};
+	float	 room_sites[8][3];
+	if (SV_Terrain_CrewRoomSites (at, room_sites, 8) >= 0) // crew layout: the drill stands in the room's clear core
+		Con_Printf ("mission: holdout drill in the crew room\n");
 	// the targets are ordinary monsters here; the death knight's spot is the drill's
 	og->v.effects = (int)og->v.effects & ~(EF_BRIGHTFIELD | EF_DIMLIGHT);
 	ED_Free (hk);
@@ -401,6 +404,20 @@ static void Holdout_Stage (int stage, int stages)
 static void Holdout_Traps (const float at[3])
 {
 	const int want = (int)CLAMP (0.0f, mission_ice_traps.value, 8.0f);
+	// crew layout: the room's own sites over its run-ins come first
+	float	  sites[8][3];
+	const int nsites = SV_Terrain_CrewRoomSites ((float[3]){0}, sites, 8);
+	for (int k = 0; k < nsites && ms.ntraps < want; ++k)
+	{
+		const vec3_t p = {sites[k][0], sites[k][1], q_max (at[2] + 96.0f, sites[k][2] - 200.0f)};
+		vec3_t		 root, tip;
+		if (SV_Terrain_IceIcicle (p, 300.0f, root, tip) > 0.0f)
+		{
+			VectorCopy (root, ms.trap[ms.ntraps].root);
+			VectorCopy (tip, ms.trap[ms.ntraps].tip);
+			ms.trap[ms.ntraps++].dropped = false;
+		}
+	}
 	for (int k = 0; k < 24 && ms.ntraps < want; ++k)
 	{
 		const float a = (float)k * 2.39996f, r = 160.0f + 260.0f * (float)((k * 7) % 11) / 10.0f;

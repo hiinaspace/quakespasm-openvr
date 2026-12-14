@@ -161,8 +161,23 @@ extern const int terrain_vault_defaults[VAULT_PARAM_COUNT];
 void Terrain_GenerateKarstVaults (terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features, const int vault[VAULT_PARAM_COUNT]);
 // Recipe 7: a glacier cave (terrain_glacier.c). The features pick the same
 // optional parts as recipe 5; relief sets warp, roughness, fractures and scallops.
+//
+// Crew layout (2-4 players): recipe 7 plus one authored room (terrain_rooms.h) stitched into its cave. The room
+// bits ride above KARST_FULL_ALL in the feature mask. On the wire the recipe is then TERRAIN_KARST_GLACIER_CREW_VERSION,
+// so a client that predates it refuses the cave loudly instead of building the classic one. Without a room bit
+// recipe 7 is unchanged (Classic, the solo scale).
+#define TERRAIN_KARST_GLACIER_CREW_VERSION 8
+enum
+{
+	KARST_GLACIER_FOUNDRY = 64,	 // Bell Foundry replaces the holdout's drill gallery (KARST_UPPER)
+	KARST_GLACIER_VIADUCT = 128, // Split Viaduct replaces the survey's junction gallery
+	KARST_GLACIER_ROOMS = KARST_GLACIER_FOUNDRY | KARST_GLACIER_VIADUCT
+};
 void Terrain_KarstGlacierLayout (const terrain_t *t, unsigned features, terrain_karst_layout_t *layout);
 void Terrain_GenerateKarstGlacier (terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features);
+struct terrain_room_s;
+// The crew room the features select, its points and icicle sites read back from t's current field. 0: none.
+int Terrain_KarstGlacierRoom (const terrain_t *t, unsigned features, struct terrain_room_s *out);
 int SV_Terrain_KarstComplete (void);
 qboolean SV_Terrain_KarstResultsSent (void);
 const char *SV_Terrain_MapEntities (const char *original);
@@ -404,6 +419,7 @@ void SV_Terrain_WormMapLoad (const float start[3]); // precache; spawn one when 
 void SV_Terrain_WormFrame (void);					// once per server frame, before entities run
 int  SV_Terrain_WormStatus (int *bursts, int *hunts); // the worm is alive; bursts and hunts since it spawned
 qboolean SV_Terrain_WormKillHead (void);			// test: the head's health to 0 (it dies on the next frame)
+int SV_Terrain_CrewRoomSites (float objective[3], float sites[][3], int max_sites); // sv_terrain.c: -1 without a crew room
 float SV_Terrain_IceIcicle (const float at[3], float want, float root[3], float tip[3]); // grows an icicle from the ceiling above at; its length or 0
 int	 SV_Terrain_WormPoints (float (*out)[3], int max); // segment centres head first, 0 when there is no worm (debug view)
 void SV_Terrain_IceInit (void);

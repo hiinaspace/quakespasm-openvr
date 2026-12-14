@@ -9,6 +9,7 @@
  */
 #include "quakedef.h"
 #include "terrain.h"
+#include "terrain_rooms.h"
 #include "sv_hub.h"
 #include "sv_mission.h"
 
@@ -36,6 +37,10 @@ static cvar_t karst_fiend_speed = {"terrain_karst_fiend_speed", "0.42", CVAR_NON
 static cvar_t karst_ground_normal = {"terrain_karst_ground_normal", "0.74", CVAR_NONE};
 static cvar_t karst_ground_climb = {"terrain_karst_ground_climb", "0", CVAR_NONE};
 static unsigned sv_karst_features;
+// The crew layout's room for the next recipe 7 cave (sv_hub.c sets it at each portal launch from the frozen party
+// size): 0 Classic, 1 Bell Foundry, 2 Split Viaduct. Other recipes ignore it.
+static cvar_t karst_room = {"terrain_karst_room", "0", CVAR_NONE};
+static terrain_room_t sv_room; // the generated cave's crew room (kind TERRAIN_ROOM_NONE when Classic)
 static cvar_t sv_vault_cvars[VAULT_PARAM_COUNT] = {
 	[VAULT_HEIGHT] = {"terrain_karst_vaults", "100", CVAR_NONE},
 	[VAULT_ARCHES] = {"terrain_karst_arches", "100", CVAR_NONE},
@@ -154,6 +159,7 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 		origin[i] = (int)floorf (center[i] / TERRAIN_CELL + 0.5f) * TERRAIN_CELL - size[i] * TERRAIN_CHUNK_UNITS / 2;
 	terrain_t	*t = Terrain_Create (origin, size, seed);
 	const double start = Sys_DoubleTime ();
+	memset (&sv_room, 0, sizeof (sv_room));
 	if (sv_terrain_arena_floor != INT_MIN)
 		Terrain_GenerateFlat (t, sv_terrain_arena_floor); // a debug arena: a flat floor, no cave
 	else if (sv_karst_version >= TERRAIN_KARST_RELIEF_VERSION)
@@ -169,7 +175,21 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 		{
 			sv_karst_features = KarstFeatureMask ();
 			if (sv_karst_version == TERRAIN_KARST_GLACIER_VERSION)
+			{
+				const int room = (int)karst_room.value;
+				sv_karst_features |= room == 1 ? KARST_GLACIER_FOUNDRY : room == 2 ? KARST_GLACIER_VIADUCT : 0;
 				Terrain_GenerateKarstGlacier (t, sv_relief, sv_karst_features);
+				if (sv_karst_features & KARST_GLACIER_ROOMS)
+				{
+					if (!Terrain_KarstGlacierRoom (t, sv_karst_features, &sv_room))
+						sv_karst_features &= ~KARST_GLACIER_ROOMS; // no site fits: the plan fell back to the classic cave
+					Con_Printf ("Karst layout: crew, %s, variant %u at %.0f %.0f %.0f, %d icicle sites\n",
+						sv_room.kind == TERRAIN_ROOM_FOUNDRY ? "Bell Foundry" : sv_room.kind == TERRAIN_ROOM_VIADUCT ? "Split Viaduct" : "no room fits (classic)",
+						sv_room.variant & 15, sv_room.at[0], sv_room.at[1], sv_room.at[2], sv_room.num_traps);
+				}
+				else
+					Con_Printf ("Karst layout: classic\n");
+			}
 			else if (sv_karst_version == TERRAIN_KARST_VAULT_VERSION)
 			{
 				for (int i = 0; i < VAULT_PARAM_COUNT; ++i)
@@ -2974,7 +2994,9 @@ void SV_Terrain_SendToClient (client_t *client)
 					sv_relief[RELIEF_WARP], sv_relief[RELIEF_ROUGHNESS], sv_relief[RELIEF_FIT], sv_relief[RELIEF_FRACTURES], sv_relief[RELIEF_ICE], sv_karst_features,
 					sv_vault[VAULT_HEIGHT], sv_vault[VAULT_ARCHES], sv_vault[VAULT_BRIDGES], sv_vault[VAULT_FRACTURE]);
 			else if (sv_karst_version >= TERRAIN_KARST_FULL_VERSION)
-				q_snprintf (recipe, sizeof (recipe), " %d %016llx %d %d %d %d %d %u", sv_karst_version, (unsigned long long)sv_terrain_base_hash,
+				// a crew cave goes out as its own recipe, so a client without it refuses the cave instead of building recipe 7
+				q_snprintf (recipe, sizeof (recipe), " %d %016llx %d %d %d %d %d %u",
+					(sv_karst_features & KARST_GLACIER_ROOMS) ? TERRAIN_KARST_GLACIER_CREW_VERSION : sv_karst_version, (unsigned long long)sv_terrain_base_hash,
 					sv_relief[RELIEF_WARP], sv_relief[RELIEF_ROUGHNESS], sv_relief[RELIEF_FIT], sv_relief[RELIEF_FRACTURES], sv_relief[RELIEF_ICE], sv_karst_features);
 			else if (sv_karst_version == TERRAIN_KARST_RELIEF_VERSION)
 				q_snprintf (recipe, sizeof (recipe), " %d %016llx %d %d %d %d %d", sv_karst_version, (unsigned long long)sv_terrain_base_hash,
@@ -3422,6 +3444,7 @@ void SV_Terrain_Init (void)
 	Cvar_RegisterVariable (&terrain_karst);
 	Cvar_RegisterVariable (&karst_finale);
 	Cvar_RegisterVariable (&karst_features);
+	Cvar_RegisterVariable (&karst_room);
 	Cvar_RegisterVariable (&karst_fiends);
 	Cvar_RegisterVariable (&karst_roster_cap);
 	Cvar_RegisterVariable (&karst_fiend_health);
@@ -3475,4 +3498,23 @@ void SV_Terrain_Init (void)
 	SV_Director_Init ();
 	Cmd_AddCommand ("terrain_spawnenemy", SV_Terrain_SpawnEnemy_f);
 	Cmd_AddCommand ("terrain_clearmonsters", SV_Terrain_ClearMonsters_f);
+}
+
+// The crew room's drill floor point and icicle sites in world coordinates. Returns how many sites it filled, or -1
+// when the cave has no crew room.
+int SV_Terrain_CrewRoomSites (float objective[3], float sites[][3], int max_sites)
+{
+	const terrain_t *t = terrain_active;
+	if (!t || sv_karst_version != TERRAIN_KARST_GLACIER_VERSION || sv_room.kind == TERRAIN_ROOM_NONE)
+		return -1;
+	float centre[3];
+	for (int a = 0; a < 3; ++a)
+		centre[a] = (float)t->origin[a] + (float)(t->size[a] * TERRAIN_CHUNK_UNITS) * 0.5f;
+	for (int a = 0; a < 3; ++a)
+		objective[a] = centre[a] + (float)sv_room.point[ROOM_PT_OBJECTIVE][a];
+	int n = 0;
+	for (int i = 0; i < sv_room.num_traps && n < max_sites; ++i, ++n)
+		for (int a = 0; a < 3; ++a)
+			sites[n][a] = centre[a] + (float)sv_room.trap[i][a];
+	return n;
 }

@@ -57,6 +57,34 @@ four galleries instead of three, and galleries 1.35 times wider and 1.25 times t
   itself is drawn only on a listen server (as all falling ice).
 - When the timer ends, the beacon opens (the survey's extraction, with the director's return-leg bursts).
 
+## Layout: Classic and Crew
+
+The cave follows the party. When a portal launches a mission the hub counts the participating players (connected and
+spawned, never the four server slots) and freezes that for the mission: later joins and drops do not change the cave.
+
+- **1 player: Classic.** Today's recipe 7 cave, the same hashes as before.
+- **2-4 players: Crew.** The same cave with one authored room (`Quake/terrain_rooms.h`) stitched in where the focal
+  gallery was: the **Bell Foundry** replaces the holdout's drill gallery (the drill stands on its objective point, in
+  the 200-unit clear core, and the icicles grow over its two run-ins first), the **Split Viaduct** replaces the
+  survey's junction gallery. The room goes at that gallery, pulled toward the region's centre until it fits; its turn
+  and mirrors point its arrival pocket at the cave's start and its exit pocket at the extraction. Inside the hall (and
+  its end pockets) the room replaces the cave; outside it, it only adds air, so cave tunnels that reach it open into its
+  wall, and its floors always hold. Tunnels join its pockets to the nearest anchors, and any anchor left cut off from
+  the start gets a tunnel to the nearest place that is reached (`CrewRepair`). Anchors inside the room move to its
+  points. All of it is derived from the seed and the region (`Terrain_GenerateKarstGlacier`, feature bits
+  `KARST_GLACIER_FOUNDRY` 64 and `KARST_GLACIER_VIADUCT` 128).
+- **Wire:** a crew cave goes out in `terrain_init` as recipe 8 (`TERRAIN_KARST_GLACIER_CREW_VERSION`) with the room bit
+  in the feature mask; a client from before it refuses the cave ("unsupported cave recipe 8") instead of building the
+  classic one. Late joiners rebuild it from the same line and replay the ops.
+- Vault Run (recipe 6) and Worm Hunt (sphere cave) are unchanged at any party size.
+
+Server cvars: `terrain_layout_players` (0: count the players; 1-4: force the count the layout uses, for local tests;
+combat scaling and slots are unchanged), `terrain_karst_room` (set by each portal launch: 0 classic, 1 Foundry, 2
+Viaduct; a direct `map` load uses whatever it holds), and per-variant seed shortlists `terrain_hub_seeds_survey`,
+`terrain_hub_seeds_vaults`, `terrain_hub_seeds_holdout`, `terrain_hub_seeds_worm` ("8 42 ..."; empty: any of the 80
+seeds). The log says `hub: layout crew|classic, players actual N effective M (terrain_layout_players X)` and
+`Karst layout: crew, Bell Foundry, variant V at X Y Z, N icicle sites`.
+
 ## Worm Hunt
 
 The plain cave (recipe 0, the sphere-carved worm cave) in `drgbig`, with the worm on (`terrain_worm`). The director
@@ -91,6 +119,9 @@ worm hunt.
   clients, its objective run through its own mechanics, the return to the hub and the mission count; after two the
   Titan portal opens.
 - `DIRECTOR_MISSION=vaults|holdout tests/director_mission.sh SEEDS`: the director gate on a variant.
+- `LAYOUT_CLIENTS=2 LAYOUT_LATE=1 LAYOUT_VARIANT=holdout tests/coop_layout_loopback.sh SEEDS`: the layout line, equal
+  terrain hashes on the server and every client, a late joiner, and digs after it, per seed (`LAYOUT_PLAYERS` forces
+  `terrain_layout_players`).
 - `tools/session/topdown.py CAVE.glb OUT.png [name:x,y,z ...]`: a top-down and side view of a cave mesh.
 
 ## Measured (sayu, 2026-12-12)

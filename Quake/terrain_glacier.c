@@ -4510,9 +4510,11 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 	}
 }
 
+static gcave_t *CrewLayout (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features, void (**stamp) (terrain_t *, const gcave_t *, const void *), void **plan);
+
 void Terrain_KarstGlacierLayout (const terrain_t *t, unsigned features, terrain_karst_layout_t *layout)
 {
-	gcave_t *c = CaveLayout (t, NULL, features);
+	gcave_t *c = (features & KARST_GLACIER_ROOMS) ? CrewLayout (t, NULL, features, NULL, NULL) : CaveLayout (t, NULL, features);
 	for (int i = 0; i < KARST_CAMPAIGN_ANCHORS; ++i)
 	{
 		const double *a = c->anchors[i];
@@ -4526,16 +4528,21 @@ void Terrain_KarstGlacierLayout (const terrain_t *t, unsigned features, terrain_
 
 void Terrain_GenerateKarstGlacier (terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features)
 {
-	gcave_t *c = CaveLayout (t, relief, features);
+	void (*crew) (terrain_t *, const gcave_t *, const void *) = NULL;
+	void	*plan = NULL;
+	gcave_t *c = (features & KARST_GLACIER_ROOMS) ? CrewLayout (t, relief, features, &crew, &plan) : CaveLayout (t, relief, features);
 	for (uint32_t attempt = 0; attempt < 3; ++attempt)
 	{
 		if (attempt)
 			ResetTerrain (t);
 		c->P.attempt = attempt;
 		BuildAttempt (t, c);
+		if (crew)
+			crew (t, c, plan);
 		if (AnchorsConnected (t, c))
 			break;
 	}
+	free (plan);
 	CaveFree (c);
 }
 
@@ -4796,39 +4803,35 @@ static void BuildViaduct (groomb_t *b)
 	}
 }
 
-int Terrain_GenerateGlacierRoom (terrain_t *t, int kind, unsigned variant, const double at[3], const int relief[RELIEF_PARAM_COUNT], terrain_room_t *out)
+// Builds the room's primitives and named points; no field is touched. Returns whether the footprint fits t's region
+// with its outer samples left solid. b->prims is left for the caller to evaluate or free.
+static bool RoomBuild (const terrain_t *t, int kind, unsigned variant, const double at[3], const int relief[RELIEF_PARAM_COUNT],
+					   terrain_room_t *out, groomb_t *b, gparams_t *P, double bb[6])
 {
-	if (kind != TERRAIN_ROOM_FOUNDRY && kind != TERRAIN_ROOM_VIADUCT)
-		return 0;
-	terrain_room_t local;
-	if (!out)
-		out = &local;
 	memset (out, 0, sizeof (*out));
 	out->kind = kind, out->variant = variant;
 	memcpy (out->at, at, sizeof (out->at));
-	gparams_t P;
-	Params (t, relief, 0, &P);
-	P.seed = Hash32 (t->seed ^ (variant << 8), (uint32_t)kind);
+	Params (t, relief, 0, P);
+	P->seed = Hash32 (t->seed ^ (variant << 8), (uint32_t)kind);
 
 	static const int rc[4] = {1, 0, -1, 0}, rs[4] = {0, 1, 0, -1};
-	groomb_t		 b;
-	memset (&b, 0, sizeof (b));
-	b.x.ox = at[0], b.x.oy = at[1], b.x.z0 = at[2];
-	b.x.rc = rc[variant & 3], b.x.rs = rs[variant & 3];
-	b.x.mu = (variant & 4) ? -1 : 1, b.x.mv = (variant & 8) ? -1 : 1;
-	b.R = Rng (Hash32 (variant >> 4, 0x5200u + (uint32_t)kind));
-	b.rough = P.rough;
-	b.out = out;
+	memset (b, 0, sizeof (*b));
+	b->x.ox = at[0], b->x.oy = at[1], b->x.z0 = at[2];
+	b->x.rc = rc[variant & 3], b->x.rs = rs[variant & 3];
+	b->x.mu = (variant & 4) ? -1 : 1, b->x.mv = (variant & 8) ? -1 : 1;
+	b->R = Rng (Hash32 (variant >> 4, 0x5200u + (uint32_t)kind));
+	b->rough = P->rough;
+	b->out = out;
 	if (kind == TERRAIN_ROOM_FOUNDRY)
-		BuildFoundry (&b);
+		BuildFoundry (b);
 	else
-		BuildViaduct (&b);
-	StagesSort (&b.prims);
+		BuildViaduct (b);
 
-	double bb[6] = {1e18, 1e18, 1e18, -1e18, -1e18, -1e18};
-	for (int i = 0; i < b.prims.n; ++i)
+	for (int a = 0; a < 3; ++a)
+		bb[a] = 1e18, bb[a + 3] = -1e18;
+	for (int i = 0; i < b->prims.n; ++i)
 		for (int a = 0; a < 3; ++a)
-			bb[a] = Mind (bb[a], b.prims.v[i].bb[a]), bb[a + 3] = Maxd (bb[a + 3], b.prims.v[i].bb[a + 3]);
+			bb[a] = Mind (bb[a], b->prims.v[i].bb[a]), bb[a + 3] = Maxd (bb[a + 3], b->prims.v[i].bb[a + 3]);
 	for (int a = 0; a < 3; ++a)
 	{
 		bb[a] -= 64, bb[a + 3] += 64;
@@ -4842,39 +4845,452 @@ int Terrain_GenerateGlacierRoom (terrain_t *t, int kind, unsigned variant, const
 		const double half = t->size[a] * TERRAIN_CHUNK_UNITS / 2.0;
 		fits = fits && bb[a] > -half + 3 * GCELL && bb[a + 3] < half - 3 * GCELL;
 	}
-	if (!fits)
-	{
-		free (b.prims.v);
-		return 0;
-	}
+	return fits;
+}
 
-	ggrid_t G;
-	{
-		G.ox = floor (bb[0] / GCELL) * GCELL, G.oy = floor (bb[1] / GCELL) * GCELL, G.oz = floor (bb[2] / GCELL) * GCELL;
-		G.nx = (int)Maxd (2, floor ((bb[3] - G.ox) / GCELL) + 1);
-		G.ny = (int)Maxd (2, floor ((bb[4] - G.oy) / GCELL) + 1);
-		G.nz = (int)Maxd (2, floor ((bb[5] - G.oz) / GCELL) + 1);
-		G.bx = (G.nx + GBS - 1) / GBS, G.by = (G.ny + GBS - 1) / GBS, G.bz = (G.nz + GBS - 1) / GBS;
-		const size_t N = (size_t)G.nx * G.ny * G.nz;
-		G.f = (float *)malloc (N * sizeof (float));
-		G.mat = (uint8_t *)malloc (N);
-	}
-	gnoise_t g = {Hash32 (P.seed, 77)};
-	EvalField (&G, &b.prims, &P, &g);
-	Stamp (t, &G, 0);
-	free (G.f);
-	free (G.mat);
-	free (b.prims.v);
+// The hall's own floor plan, region-centred: inside it the room replaces the cave outright (no pits through its
+// floor, no cave rock in its clear core); outside it the room only adds air to the cave, so cave galleries and
+// tunnels that reach the hall open into its wall.
+static bool RoomCore (const terrain_room_t *r, double x, double y)
+{
+	const double dx = x - r->at[0], dy = y - r->at[1];
+	if (r->kind == TERRAIN_ROOM_FOUNDRY)
+		return dx * dx + dy * dy < 600.0 * 600.0;
+	// the viaduct's hall is 1400 x 792 along u; turned an odd number of quarters, u runs along y
+	const bool across = (r->variant & 1) != 0;
+	const double u = across ? dy : dx, v = across ? dx : dy;
+	return fabs (u) < 660 && fabs (v) < 356;
+}
 
+// The room's end pockets (arrival, exit, the Foundry's two fronts) keep their own floor too: a cave room under one
+// would otherwise eat it.
+static bool RoomPocketCore (const terrain_room_t *r, double x, double y)
+{
+	for (int k = ROOM_PT_PARTY; k <= ROOM_PT_FRONT1; ++k)
+		if (k != ROOM_PT_OBJECTIVE && r->have_point[k] && Sq (x - r->point[k][0]) + Sq (y - r->point[k][1]) < 128.0 * 128.0)
+			return true;
+	return false;
+}
+
+// mode 0: the template overwrites every sample it reaches (Terrain_GenerateGlacierRoom). mode 1: the crew stitch,
+// replacing inside RoomCore and taking the union of air outside it.
+static void RoomStamp (terrain_t *t, const ggrid_t *G, const terrain_room_t *r, int mode)
+{
+	if (!mode)
+	{
+		Stamp (t, G, 0);
+		return;
+	}
+	for (int k = 0; k < G->nz; ++k)
+		for (int j = 0; j < G->ny; ++j)
+			for (int i = 0; i < G->nx; ++i)
+			{
+				const size_t idx = i + (size_t)G->nx * (j + (size_t)G->ny * k);
+				const double v = G->f[idx], x = G->ox + i * GCELL, y = G->oy + j * GCELL;
+				int			 l[3];
+				LatticeOf (t, 0, x, y, G->oz + k * GCELL, l);
+				const int sdf = (int)Clampd (GRound (2 * v), -TERRAIN_SDF_MAX, TERRAIN_SDF_MAX);
+				// the room's floors hold everywhere: three samples of solid under any of its air, so a cave room
+				// beneath a walkway or tunnel cannot hole it
+				bool floor = false;
+				if (v < 0)
+					for (int d = 1; d <= 3 && k + d < G->nz && !floor; ++d)
+						floor = G->f[idx + (size_t)d * G->nx * G->ny] > 0;
+				if (!floor && (mode == 2 || !(RoomCore (r, x, y) || RoomPocketCore (r, x, y))))
+				{
+					if (v <= -63.25 || sdf <= Terrain_Sample (t, l[0], l[1], l[2], NULL))
+						continue;
+				}
+				Terrain_SetSample (t, l[0], l[1], l[2], sdf, glacier_material[G->mat[idx]]);
+			}
+}
+
+static void RoomTraps (const terrain_t *t, terrain_room_t *out)
+{
 	// the ceiling over each icicle site, read back from the written field
 	const double centre[3] = {t->origin[0] + t->size[0] * TERRAIN_CHUNK_UNITS / 2.0, t->origin[1] + t->size[1] * TERRAIN_CHUNK_UNITS / 2.0,
 							  t->origin[2] + t->size[2] * TERRAIN_CHUNK_UNITS / 2.0};
 	for (int i = 0; i < out->num_traps; ++i)
 	{
-		float p[3] = {(float)(centre[0] + out->trap[i][0]), (float)(centre[1] + out->trap[i][1]), (float)(centre[2] + at[2] + 60)};
-		while (p[2] < centre[2] + at[2] + 900 && Terrain_SampleWorld (t, p) > 0)
+		float p[3] = {(float)(centre[0] + out->trap[i][0]), (float)(centre[1] + out->trap[i][1]), (float)(centre[2] + out->at[2] + 60)};
+		while (p[2] < centre[2] + out->at[2] + 900 && Terrain_SampleWorld (t, p) > 0)
 			p[2] += 8;
 		out->trap[i][2] = p[2] - centre[2];
 	}
+}
+
+static void RoomEval (terrain_t *t, groomb_t *b, const gparams_t *P, const double bb[6], const terrain_room_t *r, int mode)
+{
+	StagesSort (&b->prims);
+	ggrid_t G;
+	G.ox = floor (bb[0] / GCELL) * GCELL, G.oy = floor (bb[1] / GCELL) * GCELL, G.oz = floor (bb[2] / GCELL) * GCELL;
+	G.nx = (int)Maxd (2, floor ((bb[3] - G.ox) / GCELL) + 1);
+	G.ny = (int)Maxd (2, floor ((bb[4] - G.oy) / GCELL) + 1);
+	G.nz = (int)Maxd (2, floor ((bb[5] - G.oz) / GCELL) + 1);
+	G.bx = (G.nx + GBS - 1) / GBS, G.by = (G.ny + GBS - 1) / GBS, G.bz = (G.nz + GBS - 1) / GBS;
+	const size_t N = (size_t)G.nx * G.ny * G.nz;
+	G.f = (float *)malloc (N * sizeof (float));
+	G.mat = (uint8_t *)malloc (N);
+	gnoise_t g = {Hash32 (P->seed, 77)};
+	EvalField (&G, &b->prims, P, &g);
+	RoomStamp (t, &G, r, mode);
+	free (G.f);
+	free (G.mat);
+}
+
+int Terrain_GenerateGlacierRoom (terrain_t *t, int kind, unsigned variant, const double at[3], const int relief[RELIEF_PARAM_COUNT], terrain_room_t *out)
+{
+	if (kind != TERRAIN_ROOM_FOUNDRY && kind != TERRAIN_ROOM_VIADUCT)
+		return 0;
+	terrain_room_t local;
+	if (!out)
+		out = &local;
+	groomb_t  b;
+	gparams_t P;
+	double	  bb[6];
+	if (!RoomBuild (t, kind, variant, at, relief, out, &b, &P, bb))
+	{
+		free (b.prims.v);
+		return 0;
+	}
+	RoomEval (t, &b, &P, bb, out, 0);
+	free (b.prims.v);
+	RoomTraps (t, out);
 	return 1;
+}
+
+/* ---------------- the crew layout: one authored room stitched into recipe 7 ----------------
+ *
+ * The room goes where the mission's focal gallery was (the holdout's drill gallery, KARST_UPPER; the survey's
+ * junction), pulled toward the region's centre until it fits. Its turn and mirrors are the ones that point its
+ * arrival pocket at the cave's start and its exit pocket at the cave's extraction. Everything here is derived from
+ * the seed and the region, so every peer that builds the same recipe builds the same plan.
+ */
+typedef struct
+{
+	int		 kind;
+	unsigned variant;
+	double	 at[3];
+} gcrew_t;
+
+static int CrewKind (unsigned features)
+{
+	return (features & KARST_GLACIER_FOUNDRY) ? TERRAIN_ROOM_FOUNDRY : (features & KARST_GLACIER_VIADUCT) ? TERRAIN_ROOM_VIADUCT : TERRAIN_ROOM_NONE;
+}
+
+// cave frame (anchors, before the seed's quarter turn) to region frame, and back
+static void TurnXY (int turn, double x, double y, double out[2])
+{
+	switch (turn & 3)
+	{
+	case 0:
+		out[0] = x, out[1] = y;
+		break;
+	case 1:
+		out[0] = -y, out[1] = x;
+		break;
+	case 2:
+		out[0] = -x, out[1] = -y;
+		break;
+	default:
+		out[0] = y, out[1] = -x;
+		break;
+	}
+}
+
+static double Dist2 (const double *a, const double *b)
+{
+	return Sq (a[0] - b[0]) + Sq (a[1] - b[1]) + Sq (a[2] - b[2]);
+}
+
+static bool CrewPlan (const terrain_t *t, const gcave_t *c, unsigned features, const int relief[RELIEF_PARAM_COUNT], gcrew_t *plan, terrain_room_t *room)
+{
+	const int kind = CrewKind (features);
+	if (kind == TERRAIN_ROOM_NONE)
+		return false;
+	const int turn = c->P.turn;
+	const int site = kind == TERRAIN_ROOM_FOUNDRY ? KARST_UPPER : KARST_JUNCTION;
+	double	  focal[3], start[3], exit[3];
+	TurnXY (turn, c->anchors[site][0], c->anchors[site][1], focal);
+	TurnXY (turn, c->anchors[KARST_START][0], c->anchors[KARST_START][1], start);
+	TurnXY (turn, c->anchors[KARST_EXIT][0], c->anchors[KARST_EXIT][1], exit);
+	focal[2] = c->anchors[site][2], start[2] = c->anchors[KARST_START][2], exit[2] = c->anchors[KARST_EXIT][2];
+	// the floor height that keeps the room's vertical extent inside the region (the same for every turn)
+	const double half_z = t->size[2] * TERRAIN_CHUNK_UNITS / 2.0;
+	double		 zlo, zhi;
+	{
+		const double   at0[3] = {0, 0, 0};
+		terrain_room_t r;
+		groomb_t	   b;
+		gparams_t	   P;
+		double		   bb[6];
+		RoomBuild (t, kind, 0, at0, relief, &r, &b, &P, bb);
+		free (b.prims.v);
+		zlo = ceil ((-half_z + 4 * GCELL - bb[2]) / GCELL) * GCELL, zhi = floor ((half_z - 4 * GCELL - bb[5]) / GCELL) * GCELL;
+		if (zlo > zhi)
+			return false;
+	}
+	for (int step = 0; step <= 8; ++step)
+	{
+		const double s = 1 - step / 8.0;
+		const double at[3] = {GRound (focal[0] * s / GCELL) * GCELL, GRound (focal[1] * s / GCELL) * GCELL,
+							  Clampd (GRound (focal[2] / GCELL) * GCELL, zlo, zhi)};
+		double best = 1e30;
+		for (unsigned o = 0; o < 16; ++o)
+		{
+			const unsigned variant = TERRAIN_ROOM_VARIANT (o & 3, (o >> 2) & 1, (o >> 3) & 1, t->seed & 0xffff);
+			terrain_room_t r;
+			groomb_t	   b;
+			gparams_t	   P;
+			double		   bb[6];
+			const bool	   fits = RoomBuild (t, kind, variant, at, relief, &r, &b, &P, bb);
+			free (b.prims.v);
+			if (!fits)
+				continue;
+			const double score = Dist2 (r.point[ROOM_PT_PARTY], start) + Dist2 (r.point[ROOM_PT_EXIT], exit);
+			if (score < best)
+			{
+				best = score;
+				plan->kind = kind, plan->variant = variant;
+				memcpy (plan->at, at, sizeof (at));
+				*room = r;
+			}
+		}
+		if (best < 1e30)
+			return true;
+	}
+	return false;
+}
+
+// Anchors the room took over move to its named points (cave frame); the rest of the cave keeps its own.
+static void CrewAnchors (gcave_t *c, const terrain_room_t *r)
+{
+	const int turn = c->P.turn, inv = (4 - turn) & 3;
+	const int site = r->kind == TERRAIN_ROOM_FOUNDRY ? KARST_UPPER : KARST_JUNCTION;
+	for (int i = 0; i < KARST_CAMPAIGN_ANCHORS; ++i)
+	{
+		double xy[2];
+		TurnXY (turn, c->anchors[i][0], c->anchors[i][1], xy);
+		const bool inside = RoomCore (r, xy[0], xy[1]) && c->anchors[i][2] > r->bounds[2] && c->anchors[i][2] < r->bounds[5];
+		const bool focal = i == site || (site == KARST_UPPER && i == KARST_RIM) || c->anchor_node[i] == c->anchor_node[site];
+		// an anchor in one of the room's end pockets would lose its floor to the pocket: it takes the pocket
+		int pocket = -1;
+		for (int k = ROOM_PT_PARTY; k <= ROOM_PT_FRONT1 && pocket < 0; ++k)
+			if (k != ROOM_PT_OBJECTIVE && r->have_point[k] && Sq (xy[0] - r->point[k][0]) + Sq (xy[1] - r->point[k][1]) < 220.0 * 220.0 &&
+				fabs (c->anchors[i][2] - r->point[k][2]) < 260)
+				pocket = k;
+		if (!inside && !focal && pocket < 0)
+			continue;
+		int pt = ROOM_PT_OBJECTIVE;
+		if (!focal && !inside)
+			pt = pocket;
+		else if (!focal)
+			pt = i == KARST_START ? ROOM_PT_PARTY : i == KARST_EXIT ? ROOM_PT_EXIT : i == KARST_APPROACH ? ROOM_PT_SHELF : (i & 1) ? ROOM_PT_COVER0 : ROOM_PT_COVER1;
+		TurnXY (inv, r->point[pt][0], r->point[pt][1], c->anchors[i]);
+		c->anchors[i][2] = r->point[pt][2];
+	}
+}
+
+// Tunnels from the room's pockets into the cave: the arrival pocket to the cave's start, the exit pocket to its
+// extraction, and every pocket to the nearest anchor the room did not take, so the room joins the cave graph whatever
+// the cave did around the hall. A nearest-anchor tunnel that would cross the hall is not dug.
+static void CrewTube (groomb_t *b, const double *p, const double *to)
+{
+	const double A[3] = {p[0], p[1], p[2] + 40}, B[3] = {to[0], to[1], to[2] + 40};
+	gprim_t		*q = OTubeF (&b->prims, A, B, p[2], to[2], 84, 116);
+	Noisy (q, 8 * b->rough, 4, 24, 1, 1);
+}
+
+static void CrewConnectors (const gcave_t *c, const terrain_room_t *r, groomb_t *b)
+{
+	static const int pockets[] = {ROOM_PT_PARTY, ROOM_PT_EXIT, ROOM_PT_FRONT0, ROOM_PT_FRONT1};
+	const int		 turn = c->P.turn;
+	double			 anchor[KARST_CAMPAIGN_ANCHORS][3];
+	for (int i = 0; i < KARST_CAMPAIGN_ANCHORS; ++i)
+	{
+		TurnXY (turn, c->anchors[i][0], c->anchors[i][1], anchor[i]);
+		anchor[i][2] = c->anchors[i][2];
+	}
+	for (int k = 0; k < 4; ++k)
+	{
+		const int pt = pockets[k];
+		if (!r->have_point[pt])
+			continue;
+		const double *p = r->point[pt];
+		const int	  own = pt == ROOM_PT_PARTY ? KARST_START : pt == ROOM_PT_EXIT ? KARST_EXIT : -1;
+		int			  near = -1;
+		double		  best = 1e30;
+		for (int i = 0; i < KARST_CAMPAIGN_ANCHORS; ++i)
+		{
+			const double *a = anchor[i];
+			if (i == KARST_RIM || i == own || RoomCore (r, a[0], a[1]))
+				continue;
+			bool crosses = false;
+			for (int s = 1; s < 16 && !crosses; ++s)
+				crosses = RoomCore (r, p[0] + (a[0] - p[0]) * s / 16.0, p[1] + (a[1] - p[1]) * s / 16.0);
+			const double d = Dist2 (a, p);
+			if (crosses || d < 64.0 * 64.0 || d >= best)
+				continue;
+			best = d, near = i;
+		}
+		if (own >= 0 && Dist2 (anchor[own], p) >= 64.0 * 64.0)
+			CrewTube (b, p, anchor[own]);
+		if (near >= 0)
+			CrewTube (b, p, anchor[near]);
+	}
+}
+
+// Anchors the stitch left cut off from the start get a tunnel to the nearest place that is reached (another anchor
+// or one of the room's points), up to three rounds. Anchors with no floor are left to the retry.
+static void CrewRepair (terrain_t *t, const gcave_t *c, const terrain_room_t *r, const int relief[RELIEF_PARAM_COUNT])
+{
+	enum { NPTS = KARST_CAMPAIGN_ANCHORS + ROOM_PT_COUNT };
+	const double centre[3] = {t->origin[0] + t->size[0] * TERRAIN_CHUNK_UNITS / 2.0, t->origin[1] + t->size[1] * TERRAIN_CHUNK_UNITS / 2.0,
+							  t->origin[2] + t->size[2] * TERRAIN_CHUNK_UNITS / 2.0};
+	double		 pts[NPTS][3];
+	bool		 use[NPTS];
+	for (int i = 0; i < NPTS; ++i)
+	{
+		if (i < KARST_CAMPAIGN_ANCHORS)
+		{
+			TurnXY (c->P.turn, c->anchors[i][0], c->anchors[i][1], pts[i]);
+			pts[i][2] = c->anchors[i][2];
+			use[i] = i != KARST_RIM;
+		}
+		else
+		{
+			memcpy (pts[i], r->point[i - KARST_CAMPAIGN_ANCHORS], sizeof (pts[i]));
+			use[i] = i - KARST_CAMPAIGN_ANCHORS < ROOM_PT_COVER0 && r->have_point[i - KARST_CAMPAIGN_ANCHORS] != 0; // not the cover tops
+		}
+	}
+	for (int round = 0; round < 3; ++round)
+	{
+		terrain_nav_t nav;
+		int			  stand[NPTS];
+		Terrain_NavInit (&nav, t);
+		Terrain_NavRefreshAll (&nav, t);
+		uint16_t *dist = (uint16_t *)malloc ((size_t)nav.count * sizeof (*dist));
+		for (int i = 0; i < NPTS; ++i)
+		{
+			const float feet[3] = {(float)(centre[0] + pts[i][0]), (float)(centre[1] + pts[i][1]), (float)(centre[2] + pts[i][2] + 16)};
+			stand[i] = use[i] ? Terrain_NavFindStand (&nav, 0, feet, 1, 1) : -1;
+		}
+		int cut = 0;
+		groomb_t b;
+		memset (&b, 0, sizeof (b));
+		if (stand[KARST_START] >= 0)
+		{
+			Terrain_NavFlood (&nav, 0, &stand[KARST_START], 1, dist);
+			for (int i = 0; i < NPTS; ++i)
+			{
+				if (stand[i] < 0 || dist[stand[i]] != TERRAIN_NAV_FAR)
+					continue;
+				int	   near = -1;
+				double best = 1e30;
+				for (int j = 0; j < NPTS; ++j)
+					if (stand[j] >= 0 && dist[stand[j]] != TERRAIN_NAV_FAR && Dist2 (pts[i], pts[j]) < best)
+						best = Dist2 (pts[i], pts[j]), near = j;
+				if (near < 0)
+					continue;
+				CrewTube (&b, pts[i], pts[near]);
+				++cut;
+			}
+		}
+		free (dist);
+		Terrain_NavFree (&nav);
+		if (cut)
+		{
+			gparams_t P;
+			Params (t, relief, 0, &P);
+			P.seed = Hash32 (t->seed ^ 0x7e9a1u, (uint32_t)round);
+			double bb[6] = {1e18, 1e18, 1e18, -1e18, -1e18, -1e18};
+			for (int i = 0; i < b.prims.n; ++i)
+				for (int a = 0; a < 3; ++a)
+					bb[a] = Mind (bb[a], b.prims.v[i].bb[a] - 64), bb[a + 3] = Maxd (bb[a + 3], b.prims.v[i].bb[a + 3] + 64);
+			for (int a = 0; a < 3; ++a)
+			{
+				const double half = t->size[a] * TERRAIN_CHUNK_UNITS / 2.0;
+				bb[a] = Maxd (bb[a], -half + 2 * GCELL), bb[a + 3] = Mind (bb[a + 3], half - 3 * GCELL);
+			}
+			RoomEval (t, &b, &P, bb, r, 2);
+		}
+		free (b.prims.v);
+		if (!cut)
+			break;
+	}
+}
+
+static void CrewStamp (terrain_t *t, const gcave_t *c, const gcrew_t *plan, const int relief[RELIEF_PARAM_COUNT])
+{
+	terrain_room_t r;
+	groomb_t	   b;
+	gparams_t	   P;
+	double		   bb[6];
+	RoomBuild (t, plan->kind, plan->variant, plan->at, relief, &r, &b, &P, bb); // the plan already checked the fit
+	{
+		CrewConnectors (c, &r, &b);
+		for (int i = 0; i < b.prims.n; ++i)
+			for (int a = 0; a < 3; ++a)
+				bb[a] = Mind (bb[a], b.prims.v[i].bb[a] - 64), bb[a + 3] = Maxd (bb[a + 3], b.prims.v[i].bb[a + 3] + 64);
+		// the connectors end at anchors inside the region; keep the outer samples solid all the same
+		for (int a = 0; a < 3; ++a)
+		{
+			const double half = t->size[a] * TERRAIN_CHUNK_UNITS / 2.0;
+			bb[a] = Maxd (bb[a], -half + 2 * GCELL), bb[a + 3] = Mind (bb[a + 3], half - 3 * GCELL);
+		}
+		RoomEval (t, &b, &P, bb, &r, 1);
+	}
+	free (b.prims.v);
+	CrewRepair (t, c, &r, relief);
+}
+
+static gcave_t *CrewCave (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features, gcrew_t *plan, terrain_room_t *room, bool *crew)
+{
+	gcave_t *c = CaveLayout (t, relief, features & KARST_FULL_ALL);
+	*crew = CrewPlan (t, c, features, NULL, plan, room); // the plan reads default relief on every path
+	if (*crew)
+		CrewAnchors (c, room);
+	return c;
+}
+
+int Terrain_KarstGlacierRoom (const terrain_t *t, unsigned features, terrain_room_t *out)
+{
+	gcrew_t plan;
+	bool	crew;
+	gcave_t *c = CrewCave (t, NULL, features, &plan, out, &crew);
+	CaveFree (c);
+	if (!crew)
+		return 0;
+	RoomTraps (t, out);
+	return 1;
+}
+
+// the crew hooks the recipe 7 entry points above reach through (they come before the room code)
+typedef struct
+{
+	gcrew_t plan;
+	int		relief[RELIEF_PARAM_COUNT];
+} gcrewrun_t;
+
+static void CrewRun (terrain_t *t, const gcave_t *c, const void *arg)
+{
+	const gcrewrun_t *run = (const gcrewrun_t *)arg;
+	CrewStamp (t, c, &run->plan, run->relief);
+}
+
+static gcave_t *CrewLayout (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features, void (**stamp) (terrain_t *, const gcave_t *, const void *), void **plan)
+{
+	gcrewrun_t	  *run = (gcrewrun_t *)calloc (1, sizeof (gcrewrun_t));
+	terrain_room_t room;
+	bool		   crew;
+	memcpy (run->relief, relief ? relief : terrain_relief_defaults, sizeof (run->relief));
+	gcave_t *c = CrewCave (t, run->relief, features, &run->plan, &room, &crew);
+	if (crew && stamp && plan)
+	{
+		*stamp = CrewRun;
+		*plan = run;
+	}
+	else
+		free (run);
+	return c;
 }
