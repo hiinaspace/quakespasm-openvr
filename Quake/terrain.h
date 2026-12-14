@@ -456,6 +456,12 @@ int SV_Director_TelState (const char **phase, int *live, float *pressure, float 
 /* mission variants (sv_mission.c, docs/missions.md): scripted beats through the director's own burst queue */
 qboolean SV_Director_Active (void); // a mission's director is running (it starts with the first living player)
 void	 SV_Director_Beat (const char *reason, float target_mult, int side); // a burst of target_mult threat targets; side 0 ahead, 1 behind, 2 alternate
+// Holdout pacing (terrain_holdout_pacing): the drill holdout's one defense scheduler, fed by sv_mission.c's Holdout_Frame.
+qboolean	 SV_Director_HoldBegin (const float drill[3]);																	 // true when the scheduler owns the defense
+void		 SV_Director_HoldStage (int stage, int stages, double total, double left, float size);						 // a stage began
+void		 SV_Director_HoldTick (double active_dt, double left);														 // drill seconds that passed (0 stalled), seconds left
+const char *SV_Director_HoldWarning (void);																				 // the countdown's warning line, "" when none
+void		 SV_Director_HoldEnd (const char *why);																		 // the drill is through
 void	 SV_Director_MissionNote (const char *variant, const char *phase, const char *detail); // a "mission" record in the director's file
 void	 SV_Terrain_MissionComplete (double started); // a variant without a Karst beacon ends the level the way the beacon does
 /* sv_terrain.c: what the director reads and the few things it touches */
