@@ -1,0 +1,90 @@
+{
+ "mission": "holdout",
+ "seed": 80,
+ "revision": "1635c646",
+ "cave_hash": "c77874bd065a62fa",
+ "marks": {
+  "start": [
+   -332.0,
+   -634.0,
+   -25.0
+  ],
+  "drill": [
+   555.0,
+   466.0,
+   -170.0
+  ],
+  "beacon": [
+   -1050.0,
+   -895.0,
+   -356.0
+  ]
+ },
+ "views": [
+  {
+   "name": "approach",
+   "why": "800 units of walking before the drill, looking along the route",
+   "origin": [
+    145.3634033203125,
+    -170.960205078125,
+    -115.0
+   ],
+   "pitch": 4.0,
+   "yaw": 48.01278750418334
+  },
+  {
+   "name": "eye_at_drill",
+   "why": "player eye height, 110 units short of the drill",
+   "origin": [
+    529.3634033203125,
+    373.039794921875,
+    -195.0
+   ],
+   "pitch": -17.821308486682497,
+   "yaw": 74.58219050542513
+  },
+  {
+   "name": "lane_back",
+   "why": "at the drill, looking back down the lane the party came by",
+   "origin": [
+    529.3634033203125,
+    437.039794921875,
+    -195.0
+   ],
+   "pitch": 0.0,
+   "yaw": -116.56505117707799
+  },
+  {
+   "name": "retreat",
+   "why": "at the drill, looking down the way out to the beacon",
+   "origin": [
+    529.3634033203125,
+    437.039794921875,
+    -195.0
+   ],
+   "pitch": 0.0,
+   "yaw": -113.45902408146156
+  }
+ ],
+ "metrics": {
+  "nodes": 35217,
+  "goal_floor": -171.0,
+  "reachable": 33687,
+  "snap_start": 26.150977722513478,
+  "snap_goal": 21.363000403361443,
+  "goal": "drill",
+  "path_start_goal": 1541.6288711004884,
+  "path_goal_beacon": 3933.6994151287486,
+  "walk_area": 5750016.0,
+  "reach_area": 5655040.0,
+  "near_area": 991488.0,
+  "footprint": 1024.0,
+  "blocked_cells": 11504
+ },
+ "seconds": {
+  "marks_pass": 11.4,
+  "engine_stills": 15.6,
+  "total": 27.5
+ },
+ "stills_captured": 4
+}

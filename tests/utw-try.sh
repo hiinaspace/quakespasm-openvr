@@ -4,7 +4,7 @@
 #
 #   tests/utw-try.sh holdout 8              Drill Holdout, seed 8, player put next to the drill
 #   tests/utw-try.sh survey 80              Karst Survey, seed 80 (player stays at the start)
-#   tests/utw-try.sh vault 71               Vault Run, seed 71 (player put next to the key guardian)
+#   tests/utw-try.sh vault 71               Vault Run, seed 71 (player put next to the warded guardian)
 #   tests/utw-try.sh worm 5                 Worm Hunt, seed 5
 #   tests/utw-try.sh titan                  the Glacier Titan (hub_portal titan, unlocked)
 #   tests/utw-try.sh hub                    the workhub, nothing else
@@ -19,7 +19,7 @@
 #                                    set); headless: a client in a headless sway on the GPU (no window on anyone's
 #                                    screen); none: server only, join it yourself (the joining line is printed)
 #   --at start|drill|beacon|key|ward   where mission_goto puts the first player once in (default: holdout drill,
-#                                    vault key, otherwise start). Ignored by hub, titan and free
+#                                    vault ward guardian, otherwise start). Ignored by hub, titan and free
 #   --port N                         default 26010; 26010-26019 only (26000 is the live server)
 #   --name NAME                      client player name (default utw)
 #   --cvar NAME=VALUE                extra server cvar, repeatable (e.g. --cvar terrain_layout_players=2)
@@ -88,7 +88,7 @@ case "$client" in desktop|headless|none) ;; *) die "--client desktop|headless|no
 recipe="" map="" mission="" hubmode=0 default_at="start" label=""
 case "$mode" in
 	survey)  recipe=7; map=drgbox; mission=survey; label="Karst Survey" ;;
-	vault|vaults) mode=vault; recipe=6; map=drgbox; mission=vaults; default_at=key; label="Vault Run" ;;
+	vault|vaults) mode=vault; recipe=6; map=drgbox; mission=vaults; default_at=ward; label="Vault Run" ;;
 	holdout) recipe=7; map=drgbig; mission=holdout; default_at=drill; label="Drill Holdout" ;;
 	worm)    recipe=0; map=drgbig; mission=worm; label="Worm Hunt" ;;
 	titan)   hubmode=1; map=workhub; label="Glacier Titan (via hub_portal titan)" ;;
