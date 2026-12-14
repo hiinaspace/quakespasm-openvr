@@ -31,6 +31,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--views", nargs="*", default=[])
     ap.add_argument("--map", default="workhub")
+    ap.add_argument("--override", nargs="*", default=[], help="progs/NAME=FILE: put FILE in the private basedir as progs/NAME (shadows the pak's)")
+    ap.add_argument("--pitch-fov", default="100")
     ap.add_argument("--noclip", action="store_true", help="fly to each view (default for all but spawn)")
     a = ap.parse_args()
     views = dict(DEFAULT_VIEWS) if not a.views else {}
@@ -41,8 +43,16 @@ def main():
     (base / "id1/maps").mkdir(parents=True)
     run = REPO / "run/id1"
     (base / "id1/pak0.pak").symlink_to((run / "pak0.pak").resolve())
+    gamedir = "id1"
+    if a.override:  # a Quake pak outranks loose files in the same gamedir, so shadowed files go in a second gamedir
+        gamedir = "utwx"
+        (base / "utwx/progs").mkdir(parents=True)
+        for o in a.override:
+            n, f = o.split("=")
+            shutil.copy(f, base / "utwx/progs" / n)
     (base / "id1/progs").symlink_to((run / "progs").resolve())
-    for f in Path(a.bsp).glob("workhub.*"):
+
+    for f in Path(a.bsp).glob(a.map + ".*"):
         if f.suffix in (".bsp", ".lit"):
             shutil.copy(f, base / "id1/maps" / f.name)
     g = ["set pagination off", "set confirm off", "set debuginfod enabled off",
@@ -57,11 +67,11 @@ def main():
               'call (void)Cbuf_AddText("screenshot\\n")', "ignore 1 12", "continue"]
     g += ['call (void)Cbuf_AddText("condump; quit\\n")', "ignore 1 30", "continue"]
     (base / "shots.gdb").write_text("\n".join(g) + "\n")
-    env = dict(os.environ, DRG_MAP=a.map, DRG_LOG=str(base / "engine.log"))
+    env = dict(os.environ, DRG_MAP=a.map, DRG_ARGS=("-game " + gamedir) if a.override else "", DRG_LOG=str(base / "engine.log"))
     cmd = ["sayu-run", "--small", "--wait", "--", str(REPO / "tests/run-headless.sh"), str(base / "shots.gdb"), str(base)]
     r = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True, timeout=600)
     sys.stdout.write(r.stdout[-600:] + r.stderr[-600:])
-    shots = sorted(f for f in (base / "id1").glob("*.png"))
+    shots = sorted((f for f in (base / gamedir).glob("*.png")), key=lambda f: f.stat().st_mtime_ns)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     print(len(shots), "screenshots for", len(order), "views")
