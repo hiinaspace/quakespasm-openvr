@@ -28,6 +28,17 @@ static cvar_t terrain_hub_flight = {"terrain_hub_flight", "first", CVAR_NONE}; /
 static cvar_t terrain_hub_boss_after = {"terrain_hub_boss_after", "2", CVAR_NONE}; // missions completed in this server session before the Titan portal opens
 // what every player starts a hub-launched level with (see SV_Hub_StartLoadout); empty: carry the weapons over as before
 static cvar_t terrain_hub_loadout = {"terrain_hub_loadout", "axe shotgun shells 25", CVAR_NONE};
+// The cave layout follows the party: the participating (connected, spawned) players counted when a portal launches a
+// mission, frozen for that mission whatever joins or drops later. 1: Classic (the solo cave). 2-4: Crew, where the
+// holdout's drill gallery is the Bell Foundry and the survey's junction gallery the Split Viaduct. A local test
+// switch: 0 counts the players, 1-4 forces the count the layout uses (only the layout; combat and slots unchanged).
+// Ships at 1 (Classic) until the engine sync checks have run; 0 turns autoscale on.
+static cvar_t terrain_layout_players = {"terrain_layout_players", "0", CVAR_NONE};
+// Server-side seed shortlists per variant ("8 42 ..."): a launch picks one of them; empty: any of the 80 seeds.
+static cvar_t terrain_hub_seeds_survey = {"terrain_hub_seeds_survey", "", CVAR_NONE};
+static cvar_t terrain_hub_seeds_vaults = {"terrain_hub_seeds_vaults", "", CVAR_NONE};
+static cvar_t terrain_hub_seeds_holdout = {"terrain_hub_seeds_holdout", "", CVAR_NONE};
+static cvar_t terrain_hub_seeds_worm = {"terrain_hub_seeds_worm", "", CVAR_NONE};
 
 #define HUB_TITAN_MAP "giant_glacier"
 #define HUB_MAX_PORTALS 8
@@ -133,6 +144,49 @@ static unsigned Hub_NewSeed (void)
 	return hub_last_seed = seed;
 }
 
+// A seed from the variant's shortlist (another one than last time when it has more than one), or 0 when it is empty.
+static unsigned Hub_ShortlistSeed (int mission)
+{
+	const cvar_t *list = mission == MISSION_SURVEY ? &terrain_hub_seeds_survey : mission == MISSION_VAULTS ? &terrain_hub_seeds_vaults :
+						 mission == MISSION_HOLDOUT ? &terrain_hub_seeds_holdout : mission == MISSION_WORM ? &terrain_hub_seeds_worm : NULL;
+	if (!list || !*list->string)
+		return 0;
+	unsigned	seeds[32];
+	int			n = 0;
+	const char *p = list->string;
+	while (*p && n < 32)
+	{
+		char		 *end;
+		unsigned long v = strtoul (p, &end, 10);
+		if (end == p)
+		{
+			++p;
+			continue;
+		}
+		if (v >= 1 && v <= 0x7fffffff)
+			seeds[n++] = (unsigned)v;
+		p = end;
+	}
+	if (!n)
+		return 0;
+	const unsigned previous = hub_last_seed ? hub_last_seed : (unsigned)Cvar_VariableValue ("terrain_seed");
+	const unsigned pick = Hub_NewSeed (); // advances the same generator; any 1..80
+	unsigned	   seed = seeds[pick % n];
+	if (n > 1 && seed == previous)
+		seed = seeds[(pick + 1) % n];
+	return hub_last_seed = seed;
+}
+
+// The players taking part in the launch: connected and spawned into the level, never the server's slot count.
+static int Hub_PartySize (void)
+{
+	int n = 0;
+	for (int i = 0; i < svs.maxclients; ++i)
+		if (svs.clients[i].active && svs.clients[i].spawned)
+			++n;
+	return n;
+}
+
 // A cave mission: the settings M_KarstLaunch applies for the row's cave type (every feature on), a new seed,
 // and the current maxplayers and coop. Skill and the crawler count stay as the server has them.
 static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
@@ -148,10 +202,23 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 	}
 	if (deathmatch.value)
 		Con_Printf ("hub: deathmatch is on, so the cave map will not get a cave (use coop 1, deathmatch 0)\n");
-	const unsigned seed = Hub_NewSeed ();
+	const unsigned listed = Hub_ShortlistSeed (entry->mission);
+	const unsigned seed = listed ? listed : Hub_NewSeed ();
 	Cvar_SetValue ("terrain_karst", (float)entry->recipe);
 	Cvar_SetValue ("terrain_karst_features", KARST_FULL_ALL);
 	Cvar_SetValue ("terrain_seed", (float)seed);
+	// the layout, frozen for this mission: recipe 7 survey and holdout only (Vault's recipe 6 and the worm's sphere
+	// cave stay as they are)
+	{
+		const int actual = Hub_PartySize ();
+		const int forced = (int)CLAMP (0.0f, terrain_layout_players.value, 4.0f);
+		const int effective = forced ? forced : q_max (1, actual);
+		const qboolean crew_cave = entry->recipe == TERRAIN_KARST_GLACIER_VERSION && (entry->mission == MISSION_HOLDOUT || entry->mission == MISSION_SURVEY);
+		const int room = effective >= 2 && crew_cave ? (entry->mission == MISSION_HOLDOUT ? 1 : 2) : 0;
+		Cvar_SetValue ("terrain_karst_room", (float)room);
+		Con_Printf ("hub: layout %s, players actual %d effective %d (terrain_layout_players %d)%s%s\n", room ? "crew" : "classic", actual, effective, forced,
+			room == 1 ? ", Bell Foundry" : room == 2 ? ", Split Viaduct" : "", listed ? ", seed from the shortlist" : "");
+	}
 	SV_Mission_Prepare (entry->mission);
 	if (entry->mission == MISSION_SURVEY)
 		Con_Printf ("hub: new Karst cave on %s, seed %u, %d players, coop %d\n", cave, seed, svs.maxclients, (int)coop.value);
@@ -643,6 +710,11 @@ void SV_Hub_Init (void)
 	Cvar_RegisterVariable (&terrain_hub_flight);
 	Cvar_RegisterVariable (&terrain_hub_boss_after);
 	Cvar_RegisterVariable (&terrain_hub_loadout);
+	Cvar_RegisterVariable (&terrain_layout_players);
+	Cvar_RegisterVariable (&terrain_hub_seeds_survey);
+	Cvar_RegisterVariable (&terrain_hub_seeds_vaults);
+	Cvar_RegisterVariable (&terrain_hub_seeds_holdout);
+	Cvar_RegisterVariable (&terrain_hub_seeds_worm);
 	Cmd_AddCommand ("hub_loadout", Hub_Loadout_f);
 	Cmd_AddCommand ("hub_return", Hub_Return_f);
 	Cmd_AddCommand ("hub_portal", Hub_Portal_f);

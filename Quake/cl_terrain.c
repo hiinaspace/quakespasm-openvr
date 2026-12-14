@@ -60,14 +60,17 @@ static void CL_Terrain_Init_f (void)
 		}
 	}
 	const uint32_t seed = (uint32_t)strtoul (Cmd_Argv (1), NULL, 10);
-	const int recipe = argc >= 12 ? atoi (Cmd_Argv (10)) : 0;
+	const int wire_recipe = argc >= 12 ? atoi (Cmd_Argv (10)) : 0;
+	// recipe 8 on the wire is recipe 7 with a crew room; its feature mask must name exactly one room
+	const qboolean crew = wire_recipe == TERRAIN_KARST_GLACIER_CREW_VERSION;
+	const int recipe = crew ? TERRAIN_KARST_GLACIER_VERSION : wire_recipe;
 	const qboolean vault = recipe == TERRAIN_KARST_VAULT_VERSION;
 	const qboolean full = recipe >= TERRAIN_KARST_FULL_VERSION;
 	const qboolean use_relief = recipe >= TERRAIN_KARST_RELIEF_VERSION;
 	if ((argc >= 12 && (recipe < TERRAIN_KARST_VERSION || recipe > TERRAIN_KARST_GLACIER_VERSION)) ||
 		(use_relief != (argc == (full ? 13 : 12) + RELIEF_PARAM_COUNT + (vault ? VAULT_PARAM_COUNT : 0))))
 	{
-		Con_Warning ("terrain_init: unsupported cave recipe %d or wrong parameter count\n", recipe);
+		Con_Warning ("terrain_init: unsupported cave recipe %d or wrong parameter count\n", wire_recipe);
 		return;
 	}
 	int relief[RELIEF_PARAM_COUNT];
@@ -90,7 +93,9 @@ static void CL_Terrain_Init_f (void)
 		const char *arg = Cmd_Argv (12 + RELIEF_PARAM_COUNT);
 		char *end;
 		const unsigned long value = strtoul (arg, &end, 10);
-		if (arg == end || *end || value > KARST_FULL_ALL)
+		const unsigned long rooms = value & KARST_GLACIER_ROOMS;
+		if (arg == end || *end || value > (crew ? (unsigned long)(KARST_FULL_ALL | KARST_GLACIER_ROOMS) : KARST_FULL_ALL) ||
+			(crew && rooms != KARST_GLACIER_FOUNDRY && rooms != KARST_GLACIER_VIADUCT))
 		{
 			Con_Warning ("terrain_init: bad Karst feature mask\n");
 			return;
