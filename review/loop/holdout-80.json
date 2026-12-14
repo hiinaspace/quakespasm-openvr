@@ -1,7 +1,7 @@
 {
  "mission": "holdout",
  "seed": 80,
- "revision": "1635c646",
+ "revision": "5cc89f10+dirty",
  "cave_hash": "c77874bd065a62fa",
  "marks": {
   "start": [
@@ -23,47 +23,58 @@
  "views": [
   {
    "name": "approach",
-   "why": "800 units of walking before the drill, looking along the route",
+   "why": "on the route about 800 units before the drill, looking at the route 317 units on (clear line of sight)",
    "origin": [
     145.3634033203125,
     -170.960205078125,
     -115.0
    ],
-   "pitch": 4.0,
-   "yaw": 48.01278750418334
+   "pitch": 15.524864822520442,
+   "yaw": 45.0
   },
   {
    "name": "eye_at_drill",
-   "why": "player eye height, 110 units short of the drill",
+   "why": "player eye height, 130+ units short of the drill",
    "origin": [
     529.3634033203125,
-    373.039794921875,
-    -195.0
+    309.039794921875,
+    -203.0
    ],
-   "pitch": -17.821308486682497,
-   "yaw": 74.58219050542513
+   "pitch": -13.778258048029853,
+   "yaw": 80.72368598871557
   },
   {
    "name": "lane_back",
-   "why": "at the drill, looking back down the lane the party came by",
+   "why": "96-128 units from the drill on the side the party came from, looking back down the lane (clear 823 units ahead)",
    "origin": [
-    529.3634033203125,
-    437.039794921875,
-    -195.0
+    609.3634033203125,
+    357.039794921875,
+    -203.0
    ],
    "pitch": 0.0,
-   "yaw": -116.56505117707799
+   "yaw": -13.484062069749477
   },
   {
    "name": "retreat",
-   "why": "at the drill, looking down the way out to the beacon",
+   "why": "96-128 units from the drill on the side of the way out, looking down it (clear 578 units ahead)",
    "origin": [
-    529.3634033203125,
-    437.039794921875,
-    -195.0
+    657.3634033203125,
+    421.039794921875,
+    -203.0
    ],
    "pitch": 0.0,
-   "yaw": -113.45902408146156
+   "yaw": -73.71211266680828
+  },
+  {
+   "name": "from_drill_wide",
+   "why": "249 units from the drill, 48 above eye height, looking at it with clear space around the camera",
+   "origin": [
+    657.3634033203125,
+    693.039794921875,
+    -155.0
+   ],
+   "pitch": 2.069624891870625,
+   "yaw": -114.26875935956443
   }
  ],
  "metrics": {
@@ -83,8 +94,8 @@
  },
  "seconds": {
   "marks_pass": 11.4,
-  "engine_stills": 15.6,
-  "total": 27.5
+  "engine_stills": 198.8,
+  "total": 211.2
  },
- "stills_captured": 4
+ "stills_captured": 5
 }
