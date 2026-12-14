@@ -57,6 +57,8 @@ static struct
 	int		 key;			   // the key on the ground (edict), 0 when nobody dropped one
 	int		 holder;		   // client slot + 1 of the key's carrier, 0 none
 	qboolean key_spawned, ward_on, return_armed, return_sent;
+	qboolean key_used;		   // the key broke the ward: it is spent, nobody carries or drops it any more
+	int		 key_user;		   // client slot + 1 of whoever carried it to the ward (the return ambush follows them)
 	vec3_t	 key_from;
 	double	 key_at;
 	double	 next_fx;
@@ -65,7 +67,8 @@ static struct
 	int		 hold;	 // 0 waiting, 1 running, 2 through
 	double	 hold_left, hold_last, next_topup;
 	int		 stage, shown;
-	qboolean stalled;
+	qboolean stalled, shown_stalled;
+	double	 shown_at;
 	struct
 	{
 		vec3_t	 root, tip;
@@ -269,10 +272,29 @@ static void Vaults_TakeKey (int slot)
 	M_Note ("key_taken", svs.clients[slot].name);
 }
 
+// The key is spent on the ward: the carrier keeps nothing to drop, and a key still on the ground goes away. The
+// return ambush, if it has not gone out yet, keeps following whoever brought the key.
+static void Vaults_RetireKey (void)
+{
+	if (ms.key_used)
+		return;
+	ms.key_used = true;
+	ms.key_user = ms.holder;
+	if (ms.key)
+	{
+		edict_t *k = EDICT_NUM (ms.key);
+		if (!k->free)
+			ED_Free (k);
+	}
+	ms.key = 0;
+	ms.holder = 0;
+}
+
 static void Vaults_BreakWard (const char *why)
 {
 	edict_t *w = EDICT_NUM (ms.warded);
 	ms.ward_on = false;
+	Vaults_RetireKey ();
 	if (!w->free && w->v.health > 0)
 	{
 		w->v.nextthink = qcvm->time + 0.1; // the progs' own start runs now: it drops to the floor and can be hurt
@@ -294,8 +316,8 @@ static void Vaults_Frame (void)
 		Vaults_DropKey (g->v.origin, "guardian");
 		M_CenterprintAll ("The ogre guardian dropped the vault key\n\nTake it.");
 	}
-	// the carrier dies or leaves: the key falls where they were
-	if (ms.holder)
+	// the carrier dies or leaves: the key falls where they were (until it has been used on the ward)
+	if (ms.holder && !ms.key_used)
 	{
 		edict_t *pl = EDICT_NUM (ms.holder);
 		client_t *c = &svs.clients[ms.holder - 1];
@@ -307,7 +329,7 @@ static void Vaults_Frame (void)
 		}
 	}
 	// pick up: any living player at the key
-	if (ms.key)
+	if (ms.key && !ms.key_used)
 	{
 		edict_t *k = EDICT_NUM (ms.key);
 		for (int i = 0; i < svs.maxclients && ms.key; ++i)
@@ -321,17 +343,20 @@ static void Vaults_Frame (void)
 				Vaults_TakeKey (i);
 		}
 	}
-	// the return ambush: released once the carrier has walked away from where the key was taken
-	if (ms.return_armed && !ms.return_sent && ms.holder)
+	// the return ambush: released once the carrier has walked away from where the key was taken. After the key
+	// broke the ward it still comes (the guardians can stand close together), following whoever used the key.
+	const int carrier = ms.key_used ? ms.key_user : ms.holder;
+	if (ms.return_armed && !ms.return_sent && (carrier || ms.key_used))
 	{
-		edict_t *pl = EDICT_NUM (ms.holder);
-		if (M_Dist (pl->v.origin, ms.key_from) >= mission_key_return.value || qcvm->time - ms.key_at > 45.0)
+		edict_t	   *pl = carrier ? EDICT_NUM (carrier) : NULL;
+		const float far = pl ? M_Dist (pl->v.origin, ms.key_from) : 0.0f;
+		if (far >= mission_key_return.value || qcvm->time - ms.key_at > 45.0)
 		{
 			ms.return_sent = true;
 			SV_Director_Beat ("keyreturn", mission_key_wave.value, 0); // ahead, toward the warded guardian
 			SV_Director_Beat ("keychase", 0.8f * mission_key_wave.value, 1);
-			M_CenterprintAll ("They are coming for the key");
-			M_Note ("return_ambush", va ("%.0f units from the key", M_Dist (pl->v.origin, ms.key_from)));
+			M_CenterprintAll (ms.key_used ? "They are coming for you" : "They are coming for the key");
+			M_Note ("return_ambush", va ("%.0f units from the key", far));
 		}
 	}
 	if (!ms.ward_on)
@@ -339,6 +364,7 @@ static void Vaults_Frame (void)
 	if (w->free || w->v.health <= 0)
 	{
 		ms.ward_on = false;
+		Vaults_RetireKey ();
 		return;
 	}
 	w->v.takedamage = DAMAGE_NO;
@@ -518,10 +544,14 @@ static void Holdout_Frame (void)
 		SV_Director_Beat ("holdtop", 0.5f * q_max (0.0f, mission_hold_waves.value), 1);
 		ms.next_topup = qcvm->time + q_max (5.0f, mission_hold_topup.value);
 	}
+	// the stall state is its own change (the seconds do not move while it stalls), and a stalled drill says so again
+	// every few seconds rather than going quiet
 	const int left = (int)ceil (ms.hold_left);
-	if (left != ms.shown)
+	if (left != ms.shown || ms.stalled != ms.shown_stalled || (ms.stalled && qcvm->time - ms.shown_at >= 3.0))
 	{
 		ms.shown = left;
+		ms.shown_stalled = ms.stalled;
+		ms.shown_at = qcvm->time;
 		M_CenterprintAll (ms.stalled ? va ("DRILL STALLED  %d:%02d\n\nGet back to the drill!", left / 60, left % 60) :
 			va ("DRILL RUNNING  %d:%02d\nWave %d of %d\nHold the area%s", left / 60, left % 60, ms.stage, stages,
 				ms.ntraps > ms.traps_dropped ? "\nShoot the icicles to drop them on them" : ""));
@@ -692,7 +722,10 @@ const char *SV_Mission_Message (unsigned dead, qboolean near)
 		if ((dead & 3) == 3)
 			return "Both guardians defeated\nGet to the extraction beacon.";
 		if (near)
-			return "Extraction locked\nDefeat the ogre guardian, carry its key\nto the warded death knight and defeat it.";
+			return ms.ward_on ? "Extraction locked\nDefeat the ogre guardian, carry its key\nto the warded death knight and defeat it."
+							  : "Extraction locked\nThe ward is down: defeat the death knight first.";
+		if (!ms.ward_on && ms.warded)
+			return "The ward is down\nDefeat the death knight.";
 		if (dead & 1)
 			return "The ogre guardian is down\nCarry its key to the warded death knight.";
 		return "Vault Run\nDefeat the glowing ogre guardian and take its key.\nThe death knight in the vaults is warded until the key comes.";
@@ -754,7 +787,7 @@ static void Mission_Status_f (void)
 		return;
 	Con_Printf ("mission: %s", mission_names[ms.type]);
 	if (ms.type == MISSION_VAULTS)
-		Con_Printf (" key %s holder %d ward %s return %s", ms.key ? "on the ground" : ms.key_spawned ? "carried" : "not dropped", ms.holder,
+		Con_Printf (" key %s holder %d ward %s return %s", ms.key_used ? "used" : ms.key ? "on the ground" : ms.key_spawned ? "carried" : "not dropped", ms.holder,
 			ms.ward_on ? "on" : "broken", ms.return_sent ? "sent" : ms.return_armed ? "armed" : "no");
 	else if (ms.type == MISSION_HOLDOUT)
 		Con_Printf (" drill %d hold %s left %.0f stage %d%s", ms.drill, ms.hold == 0 ? "waiting" : ms.hold == 1 ? "running" : "through", ms.hold_left, ms.stage,
@@ -778,7 +811,9 @@ static void Mission_Key_f (void)
 	}
 	PR_SwitchQCVM (&sv.qcvm);
 	int slot;
-	if (ms.holder)
+	if (ms.key_used)
+		Con_Printf ("mission_key: the key was used on the ward\n");
+	else if (ms.holder)
 		Con_Printf ("mission_key: %s already has the key\n", svs.clients[ms.holder - 1].name);
 	else if (M_FirstPlayer (&slot))
 	{

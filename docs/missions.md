@@ -26,9 +26,11 @@ the second guardian.
 
 - **O1:** the glowing ogre. When it dies it drops the vault key (the gold key model) where it fell.
 - **The key:** any player who walks over it carries it. If the carrier dies or leaves, it falls where they were.
+  Once it breaks the ward it is spent: nobody carries it, it never drops again and cannot be taken again.
 - **The return ambush:** taking the key arms it. Once the carrier is `mission_key_return` (900) units from where the
   key was taken, or 45 s have passed, the director gets two bursts: `keyreturn` ahead of the party (toward the
-  warded guardian) of `mission_key_wave` (2) threat targets, and `keychase` behind it of 0.8 times that.
+  warded guardian) of `mission_key_wave` (2) threat targets, and `keychase` behind it of 0.8 times that. If the
+  key breaks the ward first, the ambush still comes on the same rule, measured from whoever brought the key.
 - **O2:** the glowing death knight is warded: it stands frozen (its think never runs, so its own start has not run
   and it takes no damage) with blue sparks around it. When the key carrier comes within `mission_ward_range` (220)
   units with a clear line, the ward breaks and the progs' own start runs, so it fights like any other.
@@ -43,11 +45,12 @@ four galleries instead of three, and galleries 1.35 times wider and 1.25 times t
 - **The drill** (the Titan's relay model, `progs/titan/relay.mdl`) stands where the death knight target would; that
   monster is removed, and the ogre target is an ordinary monster. The director's objective field leads to the drill
   (both mission targets point at it), so `director_goto target0` goes there.
-- **Start:** a living player within 96 units of the drill.
+- **Start:** a living player within 200 units of the drill.
 - **The hold:** `mission_hold_time` (90) seconds in `mission_hold_stages` (3) stages. Each stage starts with a burst
   of (0.8 + 0.5 x (stage - 1)) x `mission_hold_waves` threat targets from behind the party, which around the drill
   means any unseen spot on the director's ring; every `mission_hold_topup` (15) seconds within a stage another 0.5.
-  The timer runs only while a living player is within `mission_hold_radius` (700) units ("DRILL STALLED" otherwise).
+  The timer runs only while a living player is within `mission_hold_radius` (700) units ("DRILL STALLED" otherwise,
+  shown as soon as it stalls and again every 3 s while it stays stalled).
   Every player sees a centerprint countdown with the stage.
 - **Ice traps:** when the drill starts, up to `mission_ice_traps` (5) icicles grow from the ceiling within about
   160 to 420 units of it (fill ops, so every client gets them; a spot needs room under the tip). Any shot near one
