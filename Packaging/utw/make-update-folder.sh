@@ -18,7 +18,7 @@ short=${rev:0:12}
 out=$(mkdir -p "$2" && realpath "$2")
 [[ -z "$(ls -A "$out")" ]] || { echo "out-dir must be empty: $out" >&2; exit 2; }
 cache=${UTW_CACHE:-$HOME/.cache/utw-dist}
-maps_dir=${UTW_MAPS_DIR:-/home/s/code/Quakespasm-VR-weekend/run/id1/maps}
+maps_dir=${UTW_MAPS_DIR:-/home/s/code/Quakespasm-VR-monday/run/id1/maps} # symlinks are resolved
 MAPS=(workhub drgbox drgbig drgarena)
 
 linux_pkg=${UTW_LINUX_PKG:-}
@@ -47,7 +47,10 @@ if [[ -n "${UTW_WIN_DIR:-}" ]]; then
 else
 	rmdir "$out/win-x64"; echo "WARNING: no UTW_WIN_DIR, update folder has no Windows engine" >&2
 fi
-for m in "${MAPS[@]}"; do cp "$maps_dir/$m.bsp" "$out/id1/maps/$m.bsp"; done
+for m in "${MAPS[@]}"; do
+	cp -L "$maps_dir/$m.bsp" "$out/id1/maps/$m.bsp"
+	[[ ! -e "$maps_dir/$m.lit" ]] || cp -L "$maps_dir/$m.lit" "$out/id1/maps/$m.lit" # lit files ride along with their map
+done
 if git -C "$repo" cat-file -e "$rev:Packaging/utw/utw.cfg" 2>/dev/null; then
 	git -C "$repo" show "$rev:Packaging/utw/utw.cfg" > "$out/id1/utw.cfg"
 else
@@ -84,6 +87,6 @@ with open(os.path.join(out, 'manifest.tsv'), 'w', newline='\n') as f:
         f.write(f'{h}\tfile\t{rel}\t{dest}\t{rt}\n')
 PY
 echo "revision: $rev"
-for m in "${MAPS[@]}"; do echo "map $(sha256sum "$out/id1/maps/$m.bsp" | cut -c1-16)  $m.bsp"; done
+for f in "$out"/id1/maps/*; do echo "map $(sha256sum "$f" | cut -c1-16)  $(basename "$f")"; done
 echo "files: $(( $(wc -l < "$out/manifest.tsv") )), size: $(du -sh "$out" | cut -f1)"
 echo "manifest sha256: $(sha256sum "$out/manifest.tsv" | cut -d' ' -f1)"
