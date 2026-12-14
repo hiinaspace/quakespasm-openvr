@@ -2,9 +2,11 @@
 # Loopback check of the objective snapshot (Quake/objective.h, docs/missions.md "Objective snapshot") and the
 # Vault/Drill rule fixes: a dedicated coop server on 127.0.0.1 and two headless clients (sway, as
 # tests/coop_variants_loopback.sh), each driven through its own cl_test_cmdfile. Every step is checked on the
-# CLIENTS' logs ("mission_obj: received ..."), not only on what the server sent.
+# CLIENTS' logs ("mission_obj: received ...", printed with cl_objective_debug 1), not only on what the server sent.
 #   tests/coop_objective_loopback.sh [port] [vault seed] [holdout seed]     defaults 26030, 71, 8
 #   h  hub: both clients get kind 1 (hub) phase 1 (pick a portal)
+#   s  Karst Survey (recipe 7, seed 42): both targets, the survivor, the beacon, complete; then recipe 3 (seed 5)
+#      still gets both targets
 #   v  Vault Run on the given seed: guardian, key on the ground, carried (carrier slot), the carrier dies before
 #      the ward breaks (the key drops, clients see it on the ground), retaken, the ward breaks (ward down), the
 #      carrier dies after it (no drop, no retake, clients stay on "ward down"), the return ambush still comes;
@@ -69,7 +71,7 @@ export SDL_VIDEODRIVER=wayland
 unset DISPLAY
 start() {
 	timeout 1400 nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$T/client\$1" -novr -nosound -window \\
-		-width 640 -height 360 +name "Player\$1" +cl_terrain_probe 1 +cl_test_cmdfile "$T/cmd\$1.txt" +connect 127.0.0.1:$port > "$T/client\$1.log" 2>&1 &
+		-width 640 -height 360 +name "Player\$1" +cl_terrain_probe 1 +cl_objective_debug 1 +cl_test_cmdfile "$T/cmd\$1.txt" +connect 127.0.0.1:$port > "$T/client\$1.log" 2>&1 &
 	echo \$! >> "$T/clients.pids"
 }
 start A; sleep 3; start B
@@ -84,6 +86,28 @@ wait_for "$srv" "entered the game" 120 2 || fail "h: two clients did not join th
 M_A=0; M_B=0
 got "h" "A B" "kind 1 phase 1 " 30
 echo "ok h: both clients have the hub snapshot ($(last "$T/clientB.log" '^mission_obj: received'))"
+
+# ---- s: the Karst Survey (the hub's karst_new recipe), then an older recipe ---------------------------
+mark
+level s survey 7 42 drgbox
+expect "s" "^terrain: seed 42," 90
+on_map "s" "A B" drgbox
+got "s" "A B" "kind 2 phase 3 count 0/2 .* targets 2 " 40
+echo "ok s1: survey (recipe 7): both targets ($(lastafter "$T/clientA.log" "$M_A" '^mission_obj: received'))"
+expect "s" "mission: survey start" 40
+mark; say "director_kill target0"
+got "s" "A B" "kind 2 phase 3 count 1/2 .* targets 1 " 15
+mark; say "director_kill target1"
+got "s" "A B" "kind 2 phase 4 .* targets 1 " 15
+echo "ok s2: then the survivor, then the beacon ($(lastafter "$T/clientB.log" "$M_B" '^mission_obj: received'))"
+mark; say "director_goto beacon"
+got "s" "A B" "kind 2 phase 5 " 20
+echo "ok s3: extracted: mission complete on both clients"
+mark
+level s4 none 3 5 drgbox
+expect "s4" "^terrain: seed 5," 90
+got "s4" "A B" "kind 2 phase 3 count 0/2 .* targets 2 " 40
+echo "ok s4: recipe 3 (no director) still has both targets: $(lastafter "$T/clientA.log" "$M_A" '^mission_obj: received')"
 
 # ---- v: the vault on its seed ------------------------------------------------------------------------
 mark

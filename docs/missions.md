@@ -30,7 +30,8 @@ the second guardian.
 - **The return ambush:** taking the key arms it. Once the carrier is `mission_key_return` (900) units from where the
   key was taken, or 45 s have passed, the director gets two bursts: `keyreturn` ahead of the party (toward the
   warded guardian) of `mission_key_wave` (2) threat targets, and `keychase` behind it of 0.8 times that. If the
-  key breaks the ward first, the ambush still comes on the same rule, measured from whoever brought the key.
+  key breaks the ward first, the ambush still comes on the same rule, measured from where the key was used (a fixed
+  spot, so a player who later takes the carrier's client slot cannot set it off).
 - **O2:** the glowing death knight is warded: it stands frozen (its think never runs, so its own start has not run
   and it takes no damage) with blue sparks around it. When the key carrier comes within `mission_ward_range` (220)
   units with a clear line, the ward breaks and the progs' own start runs, so it fights like any other.
@@ -96,7 +97,8 @@ cave's own `//terrain_init`:
   the next. `generation` counts map loads on the server; the client clears its snapshot on every new map, so nothing
   crosses maps. A client drops a snapshot that is malformed, of another version or out of range, and keeps the last
   good one; a client without the command ignores it (unknown hidden commands print only with `developer`).
-- Works in the hub, every cave variant and the Titan (none of it depends on `terrain_active`).
+- Works in the hub, the Karst Survey on any recipe (1-7), every cave variant and the Titan (none of it depends on
+  `terrain_active`).
 - The client draws `action` as one quiet line under the middle of the view (`cl_objective_line 0` hides it). The
   centerprints stay as they were for transitions and warnings; the Titan's pulse warning keeps its centerprint.
   The vault key's carrier sees "You have the key - go to the blue knight" instead of the escort line.
@@ -107,7 +109,7 @@ cave's own `//terrain_init`:
   1/2", then per relay the deck it opens from ("Ride the lifts to the ...") until a player stands on it, then the
   relay ("Break the ...").
 - Logs: the server prints `objective: gen .. seq .. kind .. phase ..` at each step (not each second of a countdown);
-  each client prints `mission_obj: received ...` at each step, and its `cl_terrain_probe` line ends with
+  with `cl_objective_debug 1` each client prints `mission_obj: received ...` at each step, and its `cl_terrain_probe` line ends with
   `obj <generation>/<seq> phase <phase>`. `mission_status` prints the current snapshot.
 - Other client code reads it only through `CL_Objective_Get` (`cl_terrain.c`).
 
@@ -150,3 +152,7 @@ worm hunt.
   gives a plain Karst survey, and a Vault Run's warded guardian stays frozen in it.
 - Vault Run: when the two guardians stand close together the key breaks the ward the moment it is taken.
 - Ice traps: a remote client sees a falling icicle vanish and reappear where it lands (as all falling ice).
+- Objective snapshot: a demo played backwards or seeked, or recorded from mid-map, has only the snapshots in its own
+  stream (the line can be stale or missing until the next change or 5 s heartbeat); a listen server catching up
+  several ticks in one frame sends at most one snapshot for them; a vault key handed over while the server is
+  paused shows the old carrier until it runs again.
