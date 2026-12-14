@@ -78,7 +78,7 @@ spawned, never the four server slots) and freezes that for the mission: later jo
   classic one. Late joiners rebuild it from the same line and replay the ops.
 - Vault Run (recipe 6) and Worm Hunt (sphere cave) are unchanged at any party size.
 
-Server cvars: `terrain_layout_players` (0: count the players; 1-4: force the count the layout uses, for local tests;
+Server cvars: `terrain_layout_players` (ships at 1, Classic for everyone, until the engine checks in `tests/coop_layout_loopback.sh` pass; set 0 for autoscale. 0: count the players; 1-4: force the count the layout uses, for local tests;
 combat scaling and slots are unchanged), `terrain_karst_room` (set by each portal launch: 0 classic, 1 Foundry, 2
 Viaduct; a direct `map` load uses whatever it holds), and per-variant seed shortlists `terrain_hub_seeds_survey`,
 `terrain_hub_seeds_vaults`, `terrain_hub_seeds_holdout`, `terrain_hub_seeds_worm` ("8 42 ..."; empty: any of the 80
