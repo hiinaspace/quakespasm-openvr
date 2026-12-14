@@ -46,6 +46,9 @@ if [[ -n "${UTW_WIN_DIR:-}" ]]; then
 	cp -aL "$UTW_WIN_DIR/." "$out/win-x64/"
 	# the MSVC project names it vkQuake.exe; the launcher looks for quakespasm-openvr.exe
 	[[ ! -f "$out/win-x64/vkQuake.exe" ]] || mv "$out/win-x64/vkQuake.exe" "$out/win-x64/quakespasm-openvr.exe"
+	# app-local MSVC runtime (Windows/msvc/PROVENANCE.md): a clean Windows has no VC++ redist and the exe
+	# plus libcurl/openssl/nghttp2/z import VCRUNTIME140/MSVCP140 (0xC0000135 at launch without them)
+	cp -n "$repo/Windows/msvc/x64/"*.dll "$out/win-x64/"
 else
 	rmdir "$out/win-x64"; echo "WARNING: no UTW_WIN_DIR, update folder has no Windows engine" >&2
 fi
