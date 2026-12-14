@@ -10,7 +10,8 @@ $runtime = @(
   'vkQuake.exe', 'SDL3.dll', 'phonon.dll', 'libcurl.dll', 'nghttp2.dll', 'z.dll',
   'libcrypto-3-x64.dll', 'libssl-3-x64.dll', 'libFLAC-8.dll', 'libmad-0.dll', 'libmikmod-3.dll',
   'libmpg123-0.dll', 'libogg-0.dll', 'libopus-0.dll', 'libopusfile-0.dll', 'libvorbis-0.dll',
-  'libvorbisfile-3.dll', 'libxmp.dll', 'LICENSE.opus.txt'
+  'libvorbisfile-3.dll', 'libxmp.dll', 'LICENSE.opus.txt',
+  'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll'
 )
 if ($Revision -notmatch '^[0-9a-f]{40}$') { throw "Revision must be a 40-digit commit id" }
 $release = Join-Path $Destination 'Release'

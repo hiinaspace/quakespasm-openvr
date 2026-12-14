@@ -61,6 +61,18 @@ jobs:
           /p:PlatformToolset=v143 /p:PreferredToolArchitecture=x64 "/p:SteamAudioSdkDir=$PWD\steamaudio" `
           /m /v:minimal /nologo
         if ($LASTEXITCODE -ne 0) { throw "MSBuild failed" }
+    - name: App-local MSVC runtime
+      run: |
+        # a clean Windows has no VC++ redist: ship the runner toolset's own CRT next to the exe
+        # (msvcp140 imports vcruntime140_1, so all three)
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & "$vswhere" -latest -property installationPath
+        $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
+        if (-not $crt) { throw "no Microsoft.VC143.CRT redist folder" }
+        foreach ($f in "vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll") {
+          Copy-Item "$($crt.FullName)\$f" Windows\VisualStudio\Build-vkQuake\x64\Release\ -Force
+        }
+        Get-ChildItem Windows\VisualStudio\Build-vkQuake\x64\Release\*140*.dll | Format-Table Name,Length
     - name: Package
       run: Packaging\Windows\ci-package.ps1 -Source Windows\VisualStudio\Build-vkQuake\x64\Release -Destination dist -Revision $env:GITHUB_SHA
     - name: Upload runtime
