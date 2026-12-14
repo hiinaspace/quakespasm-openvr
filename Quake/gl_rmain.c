@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "vr_weapon_calibration.h"
 #include "r_vrik_render.h"
 #include "vr_weapon_menu.h"
+#include "objective.h"
 #include "voice.h"
 
 #include <float.h>
@@ -116,6 +117,7 @@ static struct
 
 cvar_t r_drawentities = {"r_drawentities", "1", CVAR_NONE};
 cvar_t cl_coop_nametags = {"cl_coop_nametags", "1", CVAR_ARCHIVE};
+cvar_t r_coop_objective_reveal = {"r_coop_objective_reveal", "1", CVAR_ARCHIVE}; // hold the scoreboard: allies and the current goal through rock
 cvar_t r_drawviewmodel = {"r_drawviewmodel", "1", CVAR_NONE};
 cvar_t scr_speeds = {"scr_speeds", "0", CVAR_NONE};
 cvar_t r_pos = {"r_pos", "0", CVAR_NONE};
@@ -2768,6 +2770,7 @@ qboolean	SV_Flight_TargetLabel (int index, vec3_t origin, const char **label); /
 static void R_DrawCoopFilledSilhouettes (cb_context_t *cbx);
 static void R_DrawCoopPlayerOutlines (cb_context_t *cbx);
 static void R_DrawCoopWheelSelectedSilhouette (cb_context_t *cbx);
+static void R_DrawObjectiveRevealOverlays (cb_context_t *cbx);
 
 static void R_DrawParticlesTask (void *unused)
 {
@@ -2790,6 +2793,7 @@ static void R_DrawParticlesTask (void *unused)
 	PScript_DrawParticles (fte_blend_cbx);
 	R_SceneViewport (fte_blend_cbx, 0.0f);
 	R_DrawCoopFilledSilhouettes (fte_blend_cbx);
+	R_DrawObjectiveRevealOverlays (fte_blend_cbx);
 	if (!vulkan_globals.stereo_active)
 	{
 		R_DrawCoopNametags (fte_blend_cbx);
@@ -2875,6 +2879,268 @@ static void R_DrawCoopPlayerOutlines (cb_context_t *cbx)
 	}
 	if (began)
 		R_EndDebugUtilsLabel (cbx);
+}
+
+/*
+ * Objective reveal. While the scoreboard is held in co-op, the current goal (the objective snapshot, objective.h) is
+ * shown through rock, in a language that cannot be mistaken for an ally: allies keep their shirt-coloured
+ * silhouettes; goals are gold diamonds (monsters, ward, drill, relay, lift, portal), a mint triangle for the
+ * extraction, a gold ring for the vault key (on the ground or on its carrier). A goal whose entity is present
+ * also gets a gold silhouette (R_DrawAliasCoopOverlay). Everything else comes from the snapshot's position, so a
+ * culled or absent entity is still marked. Direction only: no path line. Nothing is drawn unless the scoreboard
+ * is held, and the snapshot's targets are fresh.
+ * Desktop: 2D marker at the projected point (always on top), a compact marker at the screen edge when the goal is
+ * off screen (R_DrawObjectiveReveal2D, called from the HUD). VR: only the gold silhouettes, drawn with the ally
+ * silhouettes before the weapon wheel; world-space markers need a depth-free stereo pipeline that no headset has checked.
+ */
+enum { REVEAL_DIAMOND, REVEAL_RING, REVEAL_TRIANGLE };
+
+typedef struct
+{
+	int		shape;
+	vec3_t	pos;   // where the marker sits (above the goal's head when it is a creature)
+	vec3_t	color;
+	char	tag[8];
+	entity_t *entity; // a present alias entity to silhouette, or NULL
+} reveal_marker_t;
+
+#define REVEAL_MAX 8
+#define REVEAL_COLOR(c, r, g, b) ((c)[0] = (r), (c)[1] = (g), (c)[2] = (b))
+
+static const obj_snapshot_t *R_RevealSnapshot (void)
+{
+	double			rt;
+	qboolean		fresh = false;
+	const obj_snapshot_t *o;
+	if (!r_coop_objective_reveal.value || !Sbar_IsShowingScores () || cl.gametype != GAME_COOP || cls.state != ca_connected ||
+		cls.signon != SIGNONS || cl.intermission || key_dest != key_game)
+		return NULL;
+	o = CL_Objective_Get (&rt, &fresh);
+	if (!o || !fresh || o->kind == OBJ_KIND_NONE || o->num_targets <= 0 || o->num_targets > OBJ_MAX_TARGETS)
+		return NULL;
+	return o;
+}
+
+static entity_t *R_RevealEntity (const obj_target_t *t)
+{
+	entity_t *e;
+	vec3_t	  d;
+	if (t->id <= 0 || t->id >= cl.num_entities || t->id == cl.viewentity)
+		return NULL;
+	e = &cl.entities[t->id];
+	if (!e->model || e->model->type != mod_alias)
+		return NULL;
+	if (t->type == OBJ_TARGET_CARRIER ? !R_CoopOverlayPlayerValid (t->id) : t->id <= cl.maxclients)
+		return NULL;
+	VectorSubtract (e->origin, t->pos, d);
+	if (!(DotProduct (d, d) < 512.0f * 512.0f)) // a stale id (the edict was reused) must not be silhouetted
+		return NULL;
+	return e;
+}
+
+static double reveal_log_time; // r_coop_objective_reveal 2: log the markers once a second
+
+static int R_RevealCollect (reveal_marker_t *out)
+{
+	const obj_snapshot_t *o = R_RevealSnapshot ();
+	int					  n = 0;
+	if (!o)
+		return 0;
+	for (int i = 0; i < o->num_targets && n < REVEAL_MAX; ++i)
+	{
+		const obj_target_t *t = &o->targets[i];
+		reveal_marker_t	   *m = &out[n];
+		float				lift = 0.0f;
+		if (!isfinite (t->pos[0]) || !isfinite (t->pos[1]) || !isfinite (t->pos[2]))
+			continue;
+		memset (m, 0, sizeof (*m));
+		switch (t->type)
+		{
+		case OBJ_TARGET_MONSTER:
+		case OBJ_TARGET_WARD:
+		case OBJ_TARGET_DRILL:
+		case OBJ_TARGET_RELAY:
+		case OBJ_TARGET_LIFT:
+		case OBJ_TARGET_PORTAL:
+			m->shape = REVEAL_DIAMOND;
+			REVEAL_COLOR (m->color, 1.0f, 0.78f, 0.12f);
+			lift = (t->type == OBJ_TARGET_MONSTER || t->type == OBJ_TARGET_WARD) ? 24.0f : 0.0f;
+			break;
+		case OBJ_TARGET_EXTRACT:
+			m->shape = REVEAL_TRIANGLE;
+			REVEAL_COLOR (m->color, 0.35f, 1.0f, 0.72f);
+			q_strlcpy (m->tag, "EXIT", sizeof (m->tag));
+			break;
+		case OBJ_TARGET_KEY:
+		case OBJ_TARGET_CARRIER:
+			if (t->type == OBJ_TARGET_CARRIER && t->id == cl.viewentity)
+				continue; // you carry it: the reminder line says so
+			m->shape = REVEAL_RING;
+			REVEAL_COLOR (m->color, 1.0f, 0.62f, 0.1f);
+			q_strlcpy (m->tag, "KEY", sizeof (m->tag));
+			lift = t->type == OBJ_TARGET_CARRIER ? 24.0f : 0.0f;
+			break;
+		default:
+			continue;
+		}
+		VectorCopy (t->pos, m->pos);
+		// only creatures get the silhouette: a drill or beacon model, solid gold up close, would hide what it marks
+		m->entity = (t->type == OBJ_TARGET_MONSTER || t->type == OBJ_TARGET_WARD) ? R_RevealEntity (t) : NULL;
+		if (m->entity)
+		{
+			const float scale = ENTSCALE_DECODE (m->entity->netstate.scale);
+			VectorCopy (m->entity->origin, m->pos);
+			if (isfinite (scale) && scale > 0 && isfinite (m->entity->model->maxs[2]))
+				lift = m->entity->model->maxs[2] * scale + 14.0f;
+		}
+		m->pos[2] += lift;
+		if (t->type == OBJ_TARGET_CARRIER)
+			m->entity = NULL; // the carrier keeps the ally silhouette, in shirt colour
+		++n;
+	}
+	if (r_coop_objective_reveal.value >= 2.0f && realtime >= reveal_log_time)
+	{
+		reveal_log_time = realtime + 1.0;
+		for (int i = 0; i < n; ++i)
+			Con_Printf ("reveal: shape %d pos %.0f %.0f %.0f dist %.0f entity %s\n", out[i].shape, out[i].pos[0], out[i].pos[1], out[i].pos[2],
+				sqrtf ((out[i].pos[0] - r_origin[0]) * (out[i].pos[0] - r_origin[0]) + (out[i].pos[1] - r_origin[1]) * (out[i].pos[1] - r_origin[1]) +
+					   (out[i].pos[2] - r_origin[2]) * (out[i].pos[2] - r_origin[2])),
+				out[i].entity ? "yes" : "no");
+	}
+	return n;
+}
+
+/* The shape as triangles in unit coordinates (x right, y up, within [-1, 1]); returns the count (at most 8). */
+static int R_RevealShapeTris (int shape, float scale, float tris[8][6])
+{
+	const float a = scale;
+	if (shape == REVEAL_TRIANGLE)
+	{
+		const float v[6] = {-a, a * 0.8f, a, a * 0.8f, 0.0f, -a};
+		memcpy (tris[0], v, sizeof (v));
+		return 1;
+	}
+	if (shape == REVEAL_RING)
+	{
+		const float o[4][2] = {{0, a}, {a, 0}, {0, -a}, {-a, 0}};
+		const float in[4][2] = {{0, a * 0.5f}, {a * 0.5f, 0}, {0, -a * 0.5f}, {-a * 0.5f, 0}};
+		for (int i = 0; i < 4; ++i)
+		{
+			const int j = (i + 1) & 3;
+			const float q1[6] = {o[i][0], o[i][1], o[j][0], o[j][1], in[i][0], in[i][1]};
+			const float q2[6] = {o[j][0], o[j][1], in[j][0], in[j][1], in[i][0], in[i][1]};
+			memcpy (tris[i * 2], q1, sizeof (q1));
+			memcpy (tris[i * 2 + 1], q2, sizeof (q2));
+		}
+		return 8;
+	}
+	{
+		const float t0[6] = {0, a, a, 0, -a, 0}, t1[6] = {a, 0, 0, -a, -a, 0};
+		memcpy (tris[0], t0, sizeof (t0));
+		memcpy (tris[1], t1, sizeof (t1));
+		return 2;
+	}
+}
+
+static void R_DrawObjectiveRevealOverlays (cb_context_t *cbx)
+{
+	reveal_marker_t markers[REVEAL_MAX];
+	const int		count = R_RevealCollect (markers);
+	qboolean		began = false;
+	for (int i = 0; i < count; ++i)
+	{
+		if (!markers[i].entity)
+			continue;
+		if (!began)
+		{
+			R_BeginDebugUtilsLabel (cbx, "co-op objective silhouettes");
+			began = true;
+		}
+		R_DrawAliasCoopOverlay (cbx, markers[i].entity, markers[i].color, 0.4f, 1.05f, false);
+	}
+	if (began)
+		R_EndDebugUtilsLabel (cbx);
+}
+
+/* Desktop: screen-space markers, called from the HUD pass (gl_screen.c). Depth never applies. */
+void R_DrawObjectiveReveal2D (cb_context_t *cbx)
+{
+	reveal_marker_t markers[REVEAL_MAX];
+	int				count;
+	if (vulkan_globals.stereo_active)
+		return;
+	count = R_RevealCollect (markers);
+	if (!count)
+		return;
+	const float ui = CLAMP (1.0f, (float)glheight / 420.0f, 4.0f);
+	const float half = 11.0f * ui, tscale = ui * 1.25f, text_h = 8.0f * tscale, bottom_inset = 30.0f * ui + text_h;
+	const float margin = half + 6.0f * ui;
+	const float cx = r_refdef.vrect.x + r_refdef.vrect.width * 0.5f, cy = r_refdef.vrect.y + r_refdef.vrect.height * 0.5f;
+	const float tanx = tanf (DEG2RAD (r_fovx) * 0.5f), tany = tanf (DEG2RAD (r_fovy) * 0.5f);
+	GL_SetCanvas (cbx, CANVAS_DEFAULT);
+	for (int i = 0; i < count; ++i)
+	{
+		const reveal_marker_t *m = &markers[i];
+		vec3_t				   delta;
+		float				   z, dx, dy, sx, sy;
+		char				   text[24];
+		float				   tris[8][6];
+		VectorSubtract (m->pos, r_origin, delta);
+		z = DotProduct (delta, vpn);
+		dx = DotProduct (delta, vright);
+		dy = DotProduct (delta, vup);
+		if (z > 1.0f)
+		{
+			sx = cx + 0.5f * r_refdef.vrect.width * dx / (z * tanx);
+			sy = cy - 0.5f * r_refdef.vrect.height * dy / (z * tany);
+		}
+		else
+		{
+			// behind us: only the side to turn to matters; the edge is the left or right one, at a height that follows the elevation
+			sx = cx + (dx >= 0.0f ? 10000.0f : -10000.0f);
+			sy = cy - CLAMP (-6000.0f, 10000.0f * dy / q_max (fabsf (dx), 1.0f), 6000.0f);
+		}
+		if (!(sx >= margin && sx <= glwidth - margin && sy >= margin && sy <= glheight - margin - bottom_inset) || z <= 1.0f)
+		{
+			// off screen: the point where the line from the screen centre to the goal meets the inset border
+			const float ddx = sx - cx, ddy = sy - cy;
+			const float right_room = (ddx > 0 ? glwidth - margin : margin) - cx;
+			const float down_room = (ddy > 0 ? glheight - margin - bottom_inset : margin) - cy;
+			const float ex = right_room / (ddx != 0.0f ? ddx : 0.001f);
+			const float ey = down_room / (ddy != 0.0f ? ddy : 0.001f);
+			const float t = q_min (ex, ey);
+			sx = cx + ddx * t;
+			sy = cy + ddy * t;
+		}
+		q_snprintf (text, sizeof (text), m->tag[0] ? "%s %d" : "%s%d", m->tag, (int)VectorLength (delta));
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			const float scale = pass ? 1.0f : 1.35f;
+			const int	n = R_RevealShapeTris (m->shape, half * scale, tris);
+			byte		rgba[12];
+			for (int v = 0; v < 3; ++v)
+			{
+				rgba[v * 4 + 0] = pass ? (byte)(m->color[0] * 255.0f) : 0;
+				rgba[v * 4 + 1] = pass ? (byte)(m->color[1] * 255.0f) : 0;
+				rgba[v * 4 + 2] = pass ? (byte)(m->color[2] * 255.0f) : 0;
+				rgba[v * 4 + 3] = pass ? 255 : 170;
+			}
+			for (int k = 0; k < n; ++k)
+			{
+				const float xy[6] = {sx + tris[k][0], sy - tris[k][1], sx + tris[k][2], sy - tris[k][3], sx + tris[k][4], sy - tris[k][5]};
+				Draw_Triangle (cbx, xy, rgba);
+			}
+		}
+		{
+			const float tx = CLAMP (2.0f, sx - strlen (text) * 4.0f * tscale, glwidth - 2.0f - strlen (text) * 8.0f * tscale);
+			const float ty = sy + half * 1.4f + 2.0f * ui;
+			GL_SetCanvasColor (0.0f, 0.0f, 0.0f, 0.8f);
+			Draw_String_Scaled (cbx, tx + ui, ty + ui, text, tscale);
+			GL_SetCanvasColor (m->color[0], m->color[1], m->color[2], 1.0f);
+			Draw_String_Scaled (cbx, tx, ty, text, tscale);
+			GL_SetCanvasColor (1.0f, 1.0f, 1.0f, 1.0f);
+		}
+	}
 }
 
 static void R_EmitFBTOrientationAxes (cb_context_t *cbx, const vec3_t origin,
@@ -3034,6 +3300,7 @@ static void R_DrawViewModelTask (void *unused)
 		cbx = vulkan_globals.secondary_cb_contexts[SCBX_WHEEL_FOREGROUND];
 		R_SetupContext (cbx);
 		R_DrawCoopPlayerOutlines (cbx);
+		R_DrawObjectiveRevealOverlays (cbx);
 		R_DrawCoopWheelSelectedSilhouette (cbx);
 		R_DrawCoopNametags (cbx);
 		R_DrawFlightLabels (cbx);

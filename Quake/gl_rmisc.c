@@ -53,6 +53,7 @@ extern cvar_t r_oldskyleaf;
 extern cvar_t r_drawworld;
 extern cvar_t r_showtris;
 extern cvar_t cl_coop_nametags;
+extern cvar_t r_coop_objective_reveal;
 extern cvar_t r_showskel;
 extern cvar_t r_showbboxes;
 extern cvar_t r_showbboxes_think;
@@ -3749,6 +3750,7 @@ static void R_CreateBasicPipelines ()
 				&graphics_pipelines[PIPELINE_BASIC_ALPHATEST_DEPTH][SUBPASS_MAIN][variant], &infos, vulkan_globals.basic_pipeline_layout,
 				va ("basic_alphatest_depth%s", pass_suffix));
 		}
+
 	}
 }
 
@@ -5608,6 +5610,7 @@ void R_Init (void)
 	Cvar_RegisterVariable (&r_drawworld);
 	Cvar_RegisterVariable (&r_showtris);
 	Cvar_RegisterVariable (&cl_coop_nametags);
+	Cvar_RegisterVariable (&r_coop_objective_reveal);
 	Cvar_RegisterVariable (&r_showskel);
 	Cvar_RegisterVariable (&r_showbboxes);
 	{

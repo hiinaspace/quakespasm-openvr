@@ -1006,6 +1006,7 @@ void R_DrawAliasModel_ShowTris (cb_context_t *cbx, entity_t *e);
 qboolean R_DrawAliasCoopOverlay (cb_context_t *cbx, entity_t *e, const vec3_t color,
 	float alpha, float inflate, qboolean ring);
 void R_DrawAliasModel_ShowSkel (cb_context_t *cbx, entity_t *e);
+void R_DrawObjectiveReveal2D (cb_context_t *cbx); // gl_rmain.c: desktop objective markers while scores are held
 void R_DrawParticles_ShowTris (cb_context_t *cbx);
 void R_DrawSpriteModel_ShowTris (cb_context_t *cbx, entity_t *e);
 

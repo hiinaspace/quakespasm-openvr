@@ -2210,6 +2210,7 @@ static void SCR_DrawTextPopupCenterString (cb_context_t *cbx)
 		GL_BeginUIPanel (cbx, vr_text_popup_panel.world_from_ndc);
 	SCR_CheckDrawCenterString (cbx);
 	CL_Objective_DrawLine (cbx); // the team's next action, one quiet line (objective.h)
+	R_DrawObjectiveReveal2D (cbx); // scoreboard held: goals through rock (gl_rmain.c)
 	if (vr_text_popup_panel.valid)
 		GL_EndUIPanel (cbx);
 }
