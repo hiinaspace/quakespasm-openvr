@@ -8,6 +8,7 @@
 #include "quakedef.h"
 #include "terrain.h"
 #include "objective.h"
+#include <errno.h>
 
 static int cl_terrain_ops_applied;
 static cvar_t cl_terrain_probe = {"cl_terrain_probe", "0", CVAR_NONE}; // test aid: print the map and cave hash once a second
@@ -307,6 +308,7 @@ range or older than what is held is dropped without touching the held snapshot. 
 ==============================================================================
 */
 static cvar_t		  cl_objective_line = {"cl_objective_line", "1", CVAR_ARCHIVE}; // the one-line reminder of the team's next action
+static cvar_t		  cl_objective_debug = {"cl_objective_debug", "0", CVAR_NONE}; // print each received step (tests)
 static obj_snapshot_t cl_obj;
 static qboolean		  cl_obj_valid;
 static double		  cl_obj_realtime;
@@ -331,8 +333,9 @@ static qboolean CL_Obj_Int (int arg, int lo, int hi, int *out)
 {
 	const char *s = Cmd_Argv (arg);
 	char	   *end;
-	const long	v = strtol (s, &end, 10);
-	if (s == end || *end || v < lo || v > hi)
+	errno = 0;
+	const long long v = strtoll (s, &end, 10); // 64-bit on every platform (long is 32-bit on Windows)
+	if (s == end || *end || errno == ERANGE || v < lo || v > hi)
 		return false;
 	*out = (int)v;
 	return true;
@@ -391,7 +394,7 @@ static void CL_Mission_Obj_f (void)
 	cl_obj = o;
 	cl_obj_valid = true;
 	cl_obj_realtime = realtime;
-	if (step)
+	if (step && cl_objective_debug.value)
 		Con_Printf ("mission_obj: received gen %d seq %d kind %d phase %d count %d/%d timer %d carrier %d targets %d \"%s\"\n", o.generation, o.seq, o.kind,
 			o.phase, o.count, o.total, o.timer, o.carrier, o.num_targets, o.action);
 }
@@ -447,6 +450,7 @@ void CL_Terrain_Init (void)
 	Cmd_AddCommand_ServerCommand ("terrain_ops", CL_Terrain_Ops_f);
 	Cmd_AddCommand_ServerCommand ("mission_obj", CL_Mission_Obj_f);
 	Cvar_RegisterVariable (&cl_objective_line);
+	Cvar_RegisterVariable (&cl_objective_debug);
 	Cmd_AddCommand ("terrain_clhash", CL_Terrain_Hash_f);
 	Cvar_RegisterVariable (&cl_terrain_probe);
 	Cvar_RegisterVariable (&cl_test_cmdfile);

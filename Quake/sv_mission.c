@@ -59,7 +59,7 @@ static struct
 	int		 holder;		   // client slot + 1 of the key's carrier, 0 none
 	qboolean key_spawned, ward_on, return_armed, return_sent;
 	qboolean key_used;		   // the key broke the ward: it is spent, nobody carries or drops it any more
-	int		 key_user;		   // client slot + 1 of whoever carried it to the ward (the return ambush follows them)
+	vec3_t	 key_used_at;	   // where the carrier stood when the key broke the ward (the return ambush is measured from it)
 	vec3_t	 key_from;
 	double	 key_at;
 	double	 next_fx;
@@ -283,7 +283,11 @@ static void Vaults_RetireKey (void)
 	if (ms.key_used)
 		return;
 	ms.key_used = true;
-	ms.key_user = ms.holder;
+	// a fixed spot, not a client slot: a player who later takes over the slot must not set off the ambush
+	if (ms.holder)
+		VectorCopy (EDICT_NUM (ms.holder)->v.origin, ms.key_used_at);
+	else
+		VectorCopy (ms.key_from, ms.key_used_at);
 	if (ms.key)
 	{
 		edict_t *k = EDICT_NUM (ms.key);
@@ -348,12 +352,10 @@ static void Vaults_Frame (void)
 		}
 	}
 	// the return ambush: released once the carrier has walked away from where the key was taken. After the key
-	// broke the ward it still comes (the guardians can stand close together), following whoever used the key.
-	const int carrier = ms.key_used ? ms.key_user : ms.holder;
-	if (ms.return_armed && !ms.return_sent && (carrier || ms.key_used))
+	// broke the ward it still comes (the guardians can stand close together), measured from where it was used.
+	if (ms.return_armed && !ms.return_sent && (ms.holder || ms.key_used))
 	{
-		edict_t	   *pl = carrier ? EDICT_NUM (carrier) : NULL;
-		const float far = pl ? M_Dist (pl->v.origin, ms.key_from) : 0.0f;
+		const float far = M_Dist (ms.key_used ? ms.key_used_at : EDICT_NUM (ms.holder)->v.origin, ms.key_from);
 		if (far >= mission_key_return.value || qcvm->time - ms.key_at > 45.0)
 		{
 			ms.return_sent = true;
@@ -835,8 +837,10 @@ static void Obj_Build (obj_snapshot_t *o)
 		return;
 	unsigned  dead = 0;
 	int		  targets[2] = {0, 0}, beacon = 0;
-	const int karst = SV_Terrain_KarstState (&dead, targets, &beacon);
-	const int type = ms.type;
+	SV_Terrain_KarstState (&dead, targets, &beacon);
+	// any Karst recipe (1-7): its targets and beacon exist (KarstState's return is only nonzero from recipe 5 up)
+	const qboolean karst = beacon > 0 && targets[0] > 0 && targets[1] > 0;
+	const int	   type = ms.type;
 	if (!karst && type != MISSION_WORM)
 	{
 		SV_Hub_Objective (o); // the hub, or nothing (kind none)
