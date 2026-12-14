@@ -39,7 +39,7 @@ static cvar_t mission_worm_bursts = {"mission_worm_bursts", "8", CVAR_NONE};	 //
 #define KEY_MODEL	"progs/w_g_key.mdl"
 #define KEY_SOUND	"misc/medkey.wav"
 #define WARD_SOUND	"misc/runekey.wav"
-#define DRILL_MODEL "progs/titan/relay.mdl"
+#define DRILL_MODEL "progs/utw/drill.mdl" // skins: 0 idle, 1 running, 2 stalled; frames 1 and 2 turn the auger
 #define DRILL_SOUND "misc/power.wav"
 #define BEACON_MODEL "progs/suit.mdl"
 #define M_SET(v, a, b, c) ((v)[0] = (a), (v)[1] = (b), (v)[2] = (c))
@@ -406,7 +406,7 @@ static void Holdout_Activated (int targets[2])
 	pr_global_struct->total_monsters -= 1;
 	edict_t *d = M_Marker ("mission_drill", DRILL_MODEL, at);
 	d->v.health = 1; // the survey's own loop takes a target at 0 health as defeated
-	d->v.skin = 1;	 // the relay's closed look
+	d->v.skin = 0; // idle until someone stands by it
 	d->v.effects = EF_BRIGHTFIELD | EF_DIMLIGHT;
 	M_SET (d->v.mins, -16, -16, 0);
 	M_SET (d->v.maxs, 16, 16, 56);
@@ -484,7 +484,8 @@ static void Holdout_Through (const char *why)
 	ms.hold = 2;
 	ms.hold_left = 0;
 	edict_t *d = EDICT_NUM (ms.drill);
-	d->v.skin = 1;
+	d->v.skin = 0;
+	d->v.frame = 0;
 	d->v.effects = EF_DIMLIGHT;
 	M_CenterprintAll ("The drill is through\n\nGet to the extraction beacon.");
 	M_SoundAll (DRILL_SOUND);
@@ -507,7 +508,7 @@ static void Holdout_Frame (void)
 		{
 			ms.hold = 1;
 			ms.hold_last = qcvm->time;
-			d->v.skin = 0;
+			d->v.skin = 1;
 			d->v.effects = EF_BRIGHTFIELD | EF_BRIGHTLIGHT;
 			M_SoundAll (DRILL_SOUND);
 			M_Note ("hold_started", svs.clients[i].name);
@@ -537,6 +538,8 @@ static void Holdout_Frame (void)
 		ms.stalled = false;
 		ms.hold_left -= dt;
 	}
+	d->v.skin = ms.stalled ? 2 : 1;
+	d->v.frame = ms.stalled ? 0 : 1 + ((int)(qcvm->time * 4.0) & 1);
 	if (ms.hold_left <= 0)
 	{
 		Holdout_Through ("timer");
