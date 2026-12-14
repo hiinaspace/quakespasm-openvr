@@ -81,11 +81,41 @@ beats. Phases: `start`; vaults `key_dropped`, `key_taken`, `return_ambush`, `war
 `hold_stage`, `hold_stalled`, `hold_resumed`, `ice_traps`, `ice_trap_dropped`, `hold_done`; worm `worm_seen`, `worm_burst`, `worm_missing`, `worm_done`,
 `extracted`. The director's own bursts carry the reasons `keyreturn`, `keychase`, `hold1`..`hold3`, `holdtop`.
 
+## Objective snapshot
+
+So a late or returning player can name the team's next action, the server sends every pinned-protocol client a
+small snapshot of the current objective (`Quake/objective.h`), derived each frame from the same state the rules
+above act on (`Obj_Build` in `sv_mission.c`, `SV_Hub_Objective` in `sv_hub.c`, `SV_Giant_Objective` in
+`sv_giant.c`); there is no second quest script. It rides the reliable channel as a hidden stuffed command, like the
+cave's own `//terrain_init`:
+
+    //mission_obj <version 1> <generation> <seq> <kind> <phase> <count> <total> <timer> <carrier> <n> {<type> <id> <x> <y> <z>}*n "<action>"
+
+- Sent after signon (a new, rejoining or late client gets it at once), on every change, a target's move alone at most
+  every 0.5 s (and only past 24 units), and again every 5 s unchanged. A send that does not fit this frame is retried
+  the next. `generation` counts map loads on the server; the client clears its snapshot on every new map, so nothing
+  crosses maps. A client drops a snapshot that is malformed, of another version or out of range, and keeps the last
+  good one; a client without the command ignores it (unknown hidden commands print only with `developer`).
+- Works in the hub, every cave variant and the Titan (none of it depends on `terrain_active`).
+- The client draws `action` as one quiet line under the middle of the view (`cl_objective_line 0` hides it). The
+  centerprints stay as they were for transitions and warnings; the Titan's pulse warning keeps its centerprint.
+  The vault key's carrier sees "You have the key - go to the blue knight" instead of the escort line.
+- Per variant: Survey shows both live targets, then the survivor, then the beacon. Vaults: the ogre, the key on the
+  ground, the carrier (and the ward), then "Ward down - kill the knight", then the beacon. Holdout: the drill, then
+  "Stay by the drill - 0:42 - wave 2/3" or "Paused - return to the drill - 0:42", then the beacon. Worm: "Kill the
+  worm or outlast it - 3/8" (the worm's position is never sent), then the drop point. Titan: "Shoot both knee locks -
+  1/2", then per relay the deck it opens from ("Ride the lifts to the ...") until a player stands on it, then the
+  relay ("Break the ...").
+- Logs: the server prints `objective: gen .. seq .. kind .. phase ..` at each step (not each second of a countdown);
+  each client prints `mission_obj: received ...` at each step, and its `cl_terrain_probe` line ends with
+  `obj <generation>/<seq> phase <phase>`. `mission_status` prints the current snapshot.
+- Other client code reads it only through `CL_Objective_Get` (`cl_terrain.c`).
+
 ## Console (server)
 
 `mission_status`, `mission_next <survey|vaults|holdout|worm|none>` (the next map loaded is that variant, without
 touching cvars; for tests), `mission_key` (the first player takes the key), `mission_goto <key|ward|drill|beacon>`,
-`holdout_finish` (the drill is through now), `mission_trap [n]` (a shot at ice trap n), `worm_kill` (the worm's head to 0 health). `karst_finish` also ends a
+`holdout_finish` (the drill is through now), `giant_break <0-4>` (breaks one Titan lock), `mission_trap [n]` (a shot at ice trap n), `worm_kill` (the worm's head to 0 health). `karst_finish` also ends a
 worm hunt.
 
 ## Tests
@@ -94,6 +124,9 @@ worm hunt.
   clients, its objective run through its own mechanics, the return to the hub and the mission count; after two the
   Titan portal opens.
 - `DIRECTOR_MISSION=vaults|holdout tests/director_mission.sh SEEDS`: the director gate on a variant.
+- `tests/coop_objective_loopback.sh [port] [vault seed] [holdout seed]`: the objective snapshot as two headless clients
+  receive it through the hub, a vault (deaths before and after the ward, rejoin), a holdout (mid-hold join, stall),
+  a map reset and the Titan's phases.
 - `tools/session/topdown.py CAVE.glb OUT.png [name:x,y,z ...]`: a top-down and side view of a cave mesh.
 
 ## Measured (sayu, 2026-12-12)

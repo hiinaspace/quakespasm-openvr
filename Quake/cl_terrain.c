@@ -7,6 +7,7 @@
  */
 #include "quakedef.h"
 #include "terrain.h"
+#include "objective.h"
 
 static int cl_terrain_ops_applied;
 static cvar_t cl_terrain_probe = {"cl_terrain_probe", "0", CVAR_NONE}; // test aid: print the map and cave hash once a second
@@ -28,6 +29,7 @@ void CL_Terrain_Clear (void)
 {
 	CL_Workshop_Clear ();
 	CL_Terrain_Free ();
+	CL_Objective_Clear ();
 }
 
 /*
@@ -283,9 +285,140 @@ void CL_Terrain_Probe (void)
 	if (!cl_terrain_probe.value || realtime < next)
 		return;
 	next = realtime + 1.0;
+	double		   obj_at;
+	qboolean	   obj_fresh;
+	const obj_snapshot_t *obj = CL_Objective_Get (&obj_at, &obj_fresh);
 	Con_Printf (
-		"probe: map %s signon %d client %016llx ops %d\n", cl.mapname[0] ? cl.mapname : "-", cls.signon,
-		terrain_client ? (unsigned long long)Terrain_Hash (terrain_client) : 0ull, cl_terrain_ops_applied);
+		"probe: map %s signon %d client %016llx ops %d obj %d/%d phase %d\n", cl.mapname[0] ? cl.mapname : "-", cls.signon,
+		terrain_client ? (unsigned long long)Terrain_Hash (terrain_client) : 0ull, cl_terrain_ops_applied, obj ? obj->generation : 0, obj ? obj->seq : 0,
+		obj ? obj->phase : -1);
+}
+
+/*
+==============================================================================
+
+OBJECTIVE SNAPSHOT (objective.h)
+
+//mission_obj <version> <generation> <seq> <kind> <phase> <count> <total> <timer> <carrier> <n> {<type> <id> <x> <y> <z>}*n "<action>"
+
+The server's derived objective state, replaced whole by each one. Anything malformed, of another version, out of
+range or older than what is held is dropped without touching the held snapshot. Cleared on every new map.
+
+==============================================================================
+*/
+static cvar_t		  cl_objective_line = {"cl_objective_line", "1", CVAR_ARCHIVE}; // the one-line reminder of the team's next action
+static obj_snapshot_t cl_obj;
+static qboolean		  cl_obj_valid;
+static double		  cl_obj_realtime;
+
+void CL_Objective_Clear (void)
+{
+	memset (&cl_obj, 0, sizeof (cl_obj));
+	cl_obj_valid = false;
+	cl_obj_realtime = 0;
+}
+
+const obj_snapshot_t *CL_Objective_Get (double *received_realtime, qboolean *targets_fresh)
+{
+	if (received_realtime)
+		*received_realtime = cl_obj_realtime;
+	if (targets_fresh)
+		*targets_fresh = cl_obj_valid && realtime - cl_obj_realtime < OBJ_TARGET_EXPIRE;
+	return cl_obj_valid ? &cl_obj : NULL;
+}
+
+static qboolean CL_Obj_Int (int arg, int lo, int hi, int *out)
+{
+	const char *s = Cmd_Argv (arg);
+	char	   *end;
+	const long	v = strtol (s, &end, 10);
+	if (s == end || *end || v < lo || v > hi)
+		return false;
+	*out = (int)v;
+	return true;
+}
+
+static qboolean CL_Obj_Float (int arg, float *out)
+{
+	const char	*s = Cmd_Argv (arg);
+	char		*end;
+	const double v = strtod (s, &end);
+	if (s == end || *end || !isfinite (v) || fabs (v) > 1.0e6)
+		return false;
+	*out = (float)v;
+	return true;
+}
+
+static void CL_Mission_Obj_f (void)
+{
+	const int argc = Cmd_Argc ();
+	int		  version, n;
+	if (argc < 12 || !CL_Obj_Int (1, 0, 0x7fffffff, &version) || version != OBJ_VERSION || !CL_Obj_Int (10, 0, OBJ_MAX_TARGETS, &n) || argc != 12 + 5 * n)
+	{
+		Con_DPrintf ("mission_obj: ignored a malformed or unknown snapshot (%d args)\n", argc);
+		return;
+	}
+	obj_snapshot_t o;
+	memset (&o, 0, sizeof (o));
+	if (!CL_Obj_Int (2, 0, 0x7fffffff, &o.generation) || !CL_Obj_Int (3, 1, 0x7fffffff, &o.seq) || !CL_Obj_Int (4, 0, OBJ_KIND_COUNT - 1, &o.kind) ||
+		!CL_Obj_Int (5, 0, OBJ_PHASE_COUNT - 1, &o.phase) || !CL_Obj_Int (6, -1000000, 1000000, &o.count) || !CL_Obj_Int (7, -1000000, 1000000, &o.total) ||
+		!CL_Obj_Int (8, -1, 1000000, &o.timer) || !CL_Obj_Int (9, 0, MAX_SCOREBOARD, &o.carrier))
+	{
+		Con_DPrintf ("mission_obj: ignored a snapshot with a bad field\n");
+		return;
+	}
+	for (int i = 0; i < n; ++i)
+	{
+		obj_target_t *t = &o.targets[i];
+		const int	  a = 11 + 5 * i;
+		if (!CL_Obj_Int (a, 1, OBJ_TARGET_COUNT - 1, &t->type) || !CL_Obj_Int (a + 1, 0, 0x7fffffff, &t->id) || !CL_Obj_Float (a + 2, &t->pos[0]) ||
+			!CL_Obj_Float (a + 3, &t->pos[1]) || !CL_Obj_Float (a + 4, &t->pos[2]))
+		{
+			Con_DPrintf ("mission_obj: ignored a snapshot with a bad target\n");
+			return;
+		}
+	}
+	o.num_targets = n;
+	const char *action = Cmd_Argv (11 + 5 * n);
+	size_t		len = 0;
+	for (; action[len] && len + 1 < sizeof (o.action); ++len)
+		o.action[len] = ((unsigned char)action[len] < 32) ? ' ' : action[len];
+	o.action[len] = 0;
+	if (cl_obj_valid && o.generation == cl_obj.generation && o.seq < cl_obj.seq)
+		return; // older than the one held (cannot happen on one reliable stream; kept as a guard)
+	const qboolean step = !cl_obj_valid || o.generation != cl_obj.generation || o.kind != cl_obj.kind || o.phase != cl_obj.phase ||
+						  o.count != cl_obj.count || o.carrier != cl_obj.carrier;
+	cl_obj = o;
+	cl_obj_valid = true;
+	cl_obj_realtime = realtime;
+	if (step)
+		Con_Printf ("mission_obj: received gen %d seq %d kind %d phase %d count %d/%d timer %d carrier %d targets %d \"%s\"\n", o.generation, o.seq, o.kind,
+			o.phase, o.count, o.total, o.timer, o.carrier, o.num_targets, o.action);
+}
+
+// The reminder line: under the middle of the view, above the status bar, quiet (dimmed), one line. Centerprints
+// keep their place and priority (the Titan's pulse warning, transitions); this only restates the current step.
+void CL_Objective_DrawLine (cb_context_t *cbx)
+{
+	if (!cl_obj_valid || cl_obj.kind == OBJ_KIND_NONE || !cl_objective_line.value || cls.state != ca_connected || cls.signon != SIGNONS || cl.intermission ||
+		key_dest != key_game)
+		return;
+	char text[OBJ_ACTION_SIZE];
+	if (cl_obj.phase == OBJ_PHASE_KEY_CARRIED && cl_obj.carrier && cl_obj.carrier == cl.viewentity)
+		q_strlcpy (text, "You have the key - go to the blue knight", sizeof (text));
+	else
+		q_strlcpy (text, cl_obj.action, sizeof (text));
+	int l = (int)strlen (text);
+	if (l > 40)
+		l = 40;
+	if (!l)
+		return;
+	GL_SetCanvas (cbx, CANVAS_MENU);
+	Draw_SetOpacity (0.8f);
+	int x = (320 - l * 8) / 2;
+	for (int j = 0; j < l; ++j, x += 8)
+		Draw_Character (cbx, x, 200 - 14, (unsigned char)text[j]);
+	Draw_SetOpacity (1.0f);
 }
 
 static void CL_Karst_Result_f (void)
@@ -312,6 +445,8 @@ void CL_Terrain_Init (void)
 	Cmd_AddCommand_ServerCommand ("terrain_init", CL_Terrain_Init_f);
 	Cmd_AddCommand_ServerCommand ("karst_result", CL_Karst_Result_f);
 	Cmd_AddCommand_ServerCommand ("terrain_ops", CL_Terrain_Ops_f);
+	Cmd_AddCommand_ServerCommand ("mission_obj", CL_Mission_Obj_f);
+	Cvar_RegisterVariable (&cl_objective_line);
 	Cmd_AddCommand ("terrain_clhash", CL_Terrain_Hash_f);
 	Cvar_RegisterVariable (&cl_terrain_probe);
 	Cvar_RegisterVariable (&cl_test_cmdfile);

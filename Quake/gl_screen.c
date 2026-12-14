@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // screen.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "quakedef.h"
+#include "objective.h"
 
 #include "cfgfile.h"
 #include "vr_input.h"
@@ -2208,6 +2209,7 @@ static void SCR_DrawTextPopupCenterString (cb_context_t *cbx)
 	if (vr_text_popup_panel.valid)
 		GL_BeginUIPanel (cbx, vr_text_popup_panel.world_from_ndc);
 	SCR_CheckDrawCenterString (cbx);
+	CL_Objective_DrawLine (cbx); // the team's next action, one quiet line (objective.h)
 	if (vr_text_popup_panel.valid)
 		GL_EndUIPanel (cbx);
 }
