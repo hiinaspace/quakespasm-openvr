@@ -1,0 +1,14 @@
+--- a/tests/coop-join.sh	2026-12-14 13:57:04.361897301 -0700
++++ b/tests/coop-join.sh	2026-12-14 13:57:04.358732042 -0700
+@@ -13,5 +13,11 @@
+ session="run/id1/sessions/$stamp"
+ mkdir -p "$session"
+ echo "telemetry session folder: $PWD/$session"
++# Video backend: on a Wayland session use native Wayland (pointer-constraints) instead of XWayland.
++# COOP_VIDEO_DRIVER=x11 restores the old choice; any other SDL driver name is passed through.
++if [ -z "${SDL_VIDEODRIVER:-}" ]; then
++	if [ -n "${COOP_VIDEO_DRIVER:-}" ]; then export SDL_VIDEODRIVER="$COOP_VIDEO_DRIVER"
++	elif [ -n "${WAYLAND_DISPLAY:-}" ]; then export SDL_VIDEODRIVER=wayland; fi
++fi
+ nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$PWD/run" -novr +tel_session "$stamp" +tel_demo 1 "$@" +connect "$target" 2>&1 \
+ 	| tee -a "$session/client-console.log"

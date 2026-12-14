@@ -26,6 +26,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #ifdef USE_SDL3
 
+/* Capture diagnostics (in_debug_capture); defined in in_sdl.c. */
+void	 IN_CaptureLog (const char *fmt, ...) FUNC_PRINTF (1, 2);
+void	 IN_CaptureLogState (const char *why);
+qboolean IN_CaptureLogLevel (int level);
+
 extern cvar_t in_debugkeys;
 
 static SDL_JoystickID joy_active_instaceid = 0; // in SDL3, 0 is the invalid joystick ID
@@ -150,6 +155,22 @@ void IN_SendKeyEvents (void)
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
 			IN_WindowFocusChanged (false);
 			break;
+		case SDL_EVENT_WINDOW_MOUSE_ENTER:
+			IN_CaptureLog ("SDL event: WINDOW_MOUSE_ENTER");
+			break;
+		case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+			IN_CaptureLogState ("SDL event: WINDOW_MOUSE_LEAVE (pointer left the window)");
+			break;
+		case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+		case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+		case SDL_EVENT_WINDOW_MINIMIZED:
+		case SDL_EVENT_WINDOW_RESTORED:
+		case SDL_EVENT_WINDOW_HIDDEN:
+		case SDL_EVENT_WINDOW_SHOWN:
+		case SDL_EVENT_WINDOW_OCCLUDED:
+			IN_CaptureLog ("SDL window event type 0x%x", (unsigned)event.type);
+			IN_CaptureLogState ("  state");
+			break;
 		// data1/data2 are in pixels, matching vid.width/height, and this also
 		// fires when only the display scale changes
 		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -174,6 +195,8 @@ void IN_SendKeyEvents (void)
 		case SDL_EVENT_KEY_UP:
 			IN_SetGamepadInputActive (false);
 			down = event.key.down;
+			if (down && IN_CaptureLogLevel (2))
+				IN_CaptureLog ("key down scancode=%s -> key_dest=%d", SDL_GetScancodeName (event.key.scancode), (int)key_dest);
 
 			if (in_debugkeys.value)
 				IN_DebugKeyEvent (&event);

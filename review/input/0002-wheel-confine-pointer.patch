@@ -1,0 +1,28 @@
+--- a/Quake/in_sdl.c	2026-12-14 13:57:04.365897339 -0700
++++ b/Quake/in_sdl.c	2026-12-14 13:56:52.941766763 -0700
+@@ -527,18 +527,24 @@
+ 	if (open)
+ 	{
+ 		/* The wheel follows the cursor's motion from wherever it is, so it
+-		 * is only hidden, not moved (Wayland often refuses moves anyway). */
++		 * is only hidden, not moved (Wayland often refuses moves anyway).
++		 * Relative mode is off while it is open, so confine the free
++		 * pointer to the window: a fast flick must not leave it. */
+ #ifdef USE_SDL3
++		SDL_SetWindowMouseGrab (window, true);
+ 		SDL_HideCursor ();
+ #else
++		SDL_SetWindowGrab (window, SDL_TRUE);
+ 		SDL_ShowCursor (SDL_DISABLE);
+ #endif
+ 	}
+ 	else
+ 	{
+ #ifdef USE_SDL3
++		SDL_SetWindowMouseGrab (window, false);
+ 		SDL_ShowCursor ();
+ #else
++		SDL_SetWindowGrab (window, SDL_FALSE);
+ 		SDL_ShowCursor (SDL_ENABLE);
+ #endif
+ 	}

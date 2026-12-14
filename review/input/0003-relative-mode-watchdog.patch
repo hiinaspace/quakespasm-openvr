@@ -1,0 +1,31 @@
+--- a/Quake/in_sdl.c	2026-12-14 13:57:04.365897339 -0700
++++ b/Quake/in_sdl.c	2026-12-14 13:57:04.358479566 -0700
+@@ -1351,9 +1351,28 @@
+ 	IN_CaptureLogState (focused ? "FOCUS gained (after)" : "FOCUS lost (after)");
+ }
+ 
++/* Relative mode is requested once per transition. If SDL (or the compositor
++ * under XWayland) silently drops it while the game owns the mouse, ask again,
++ * at most once a second, so a lost lock cannot persist until the next menu. */
++static void IN_ReassertRelativeMode (void)
++{
++	static double last_try;
++	const double  now = Sys_DoubleTime ();
++	if (no_mouse || vulkan_globals.stereo_active || !IN_DesktopWeaponMenuCaptureAllowed ())
++		return;
++	if (VR_WeaponMenu_IsOpen () && !VR_WeaponMenu_IsOpenVR ())
++		return;
++	if (IN_CaptureSDLRelative () || now - last_try < 1.0)
++		return;
++	last_try = now;
++	IN_CaptureLog ("watchdog: game owns mouse but SDL relative mode is off; re-asserting");
++	IN_Activate ();
++}
++
+ void IN_UpdateInputMode (void)
+ {
+ 	IN_UpdateDesktopWeaponMenu ();
++	IN_ReassertRelativeMode ();
+ 	IN_CaptureWatch ();
+ 	qboolean want_textmode = Key_TextEntry ();
+ 	IN_UpdateSoundFocus ();

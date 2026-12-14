@@ -26,6 +26,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #ifndef USE_SDL3
 
+/* Capture diagnostics (in_debug_capture); defined in in_sdl.c. */
+void	 IN_CaptureLog (const char *fmt, ...) FUNC_PRINTF (1, 2);
+void	 IN_CaptureLogState (const char *why);
+qboolean IN_CaptureLogLevel (int level);
+
 extern cvar_t in_debugkeys;
 
 static SDL_JoystickID joy_active_instaceid = -1;
@@ -162,6 +167,10 @@ void IN_SendKeyEvents (void)
 			{
 				IN_WindowFocusChanged (false);
 			}
+			else if (event.window.event == SDL_WINDOWEVENT_ENTER)
+				IN_CaptureLog ("SDL event: WINDOW_MOUSE_ENTER");
+			else if (event.window.event == SDL_WINDOWEVENT_LEAVE)
+				IN_CaptureLogState ("SDL event: WINDOW_MOUSE_LEAVE (pointer left the window)");
 			else if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
 			{
 				VID_WindowSizeChanged (event.window.data1, event.window.data2);

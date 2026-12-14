@@ -279,11 +279,172 @@ static void IN_JoyDefaultBindings_f (void)
 		Key_SetBinding (joy_default_bindings[i].key, joy_default_bindings[i].binding);
 }
 
+/*
+ * Capture diagnostics (in_debug_capture, default 0; 2 also logs key-downs).
+ * Logging only: nothing here changes capture policy. Lines are prefixed
+ * "[incap <seconds>]" and go to stdout (Sys_Printf), so a launcher's tee
+ * keeps them without filling the in-game notify area.
+ */
+cvar_t in_debug_capture = {"in_debug_capture", "0", CVAR_NONE};
+
+static qboolean want_relative_mode;	  /* what the engine last asked SDL for */
+static int		cap_motion_events;
+static int		cap_motion_dropped;
+static int		cap_motion_outside;
+static float	cap_sum_dx, cap_sum_dy, cap_max_abs;
+static float	cap_min_x = 1e9f, cap_max_x = -1e9f, cap_min_y = 1e9f, cap_max_y = -1e9f;
+static double	cap_last_flush;
+
+void IN_CaptureLog (const char *fmt, ...)
+{
+	va_list argptr;
+	char	msg[480];
+	if (!in_debug_capture.value)
+		return;
+	va_start (argptr, fmt);
+	q_vsnprintf (msg, sizeof (msg), fmt, argptr);
+	va_end (argptr);
+	Sys_Printf ("[incap %.3f] %s\n", Sys_DoubleTime (), msg);
+}
+
+qboolean IN_CaptureLogLevel (int level)
+{
+	return in_debug_capture.value >= level;
+}
+
+static qboolean IN_CaptureSDLRelative (void)
+{
+	SDL_Window *w = (SDL_Window *)VID_GetWindow ();
+	if (!w)
+		return false;
+#ifdef USE_SDL3
+	return SDL_GetWindowRelativeMouseMode (w);
+#else
+	return SDL_GetRelativeMouseMode () != SDL_FALSE;
+#endif
+}
+
+static qboolean IN_CaptureSDLGrab (void)
+{
+	SDL_Window *w = (SDL_Window *)VID_GetWindow ();
+	if (!w)
+		return false;
+#ifdef USE_SDL3
+	return SDL_GetWindowMouseGrab (w);
+#else
+	return SDL_GetWindowGrab (w) != SDL_FALSE;
+#endif
+}
+
+static const char *IN_CaptureDestName (void)
+{
+	switch (key_dest)
+	{
+	case key_game:
+		return "game";
+	case key_console:
+		return "console";
+	case key_message:
+		return "message";
+	case key_menu:
+		return "menu";
+	default:
+		return "other";
+	}
+}
+
+static void IN_CaptureStateString (char *buf, size_t size)
+{
+	SDL_Window *w = (SDL_Window *)VID_GetWindow ();
+#ifdef USE_SDL3
+	const Uint64 flags = w ? SDL_GetWindowFlags (w) : 0;
+	const int	 flag_rel = (flags & SDL_WINDOW_MOUSE_RELATIVE_MODE) != 0;
+	const int	 flag_grab = (flags & SDL_WINDOW_MOUSE_GRABBED) != 0;
+	const int	 cursor_visible = SDL_CursorVisible ();
+#else
+	const Uint32 flags = w ? SDL_GetWindowFlags (w) : 0;
+	const int	 flag_rel = -1;
+	const int	 flag_grab = -1;
+	const int	 cursor_visible = SDL_ShowCursor (SDL_QUERY) == SDL_ENABLE;
+#endif
+	q_snprintf (
+		buf, size,
+		"drv=%s focus(engine=%d sdl_input=%d sdl_mouse=%d) rel(want=%d sdl=%d flag=%d) grab(sdl=%d flag=%d) cursor_visible=%d "
+		"dest=%s wheel=%d wheel_vr=%d conn=%d signon=%d fullscreen=%d stereo=%d",
+		SDL_GetCurrentVideoDriver () ? SDL_GetCurrentVideoDriver () : "?", window_has_focus, (flags & SDL_WINDOW_INPUT_FOCUS) != 0,
+		(flags & SDL_WINDOW_MOUSE_FOCUS) != 0, want_relative_mode, IN_CaptureSDLRelative (), flag_rel, IN_CaptureSDLGrab (), flag_grab, cursor_visible,
+		IN_CaptureDestName (), VR_WeaponMenu_IsOpen () != 0, VR_WeaponMenu_IsOpenVR () != 0, cls.state == ca_connected, cls.signon,
+		(flags & SDL_WINDOW_FULLSCREEN) != 0, vulkan_globals.stereo_active != 0);
+}
+
+void IN_CaptureLogState (const char *why)
+{
+	char state[400];
+	if (!in_debug_capture.value)
+		return;
+	IN_CaptureStateString (state, sizeof (state));
+	IN_CaptureLog ("%s: %s", why, state);
+}
+
+static void IN_CaptureFlushMotion (qboolean force)
+{
+	const double now = Sys_DoubleTime ();
+	int			 w = 0, h = 0;
+	if (!in_debug_capture.value)
+		return;
+	if (!force && now - cap_last_flush < 1.0)
+		return;
+	cap_last_flush = now;
+	if (!cap_motion_events && !cap_motion_dropped)
+		return;
+	SDL_GetWindowSize ((SDL_Window *)VID_GetWindow (), &w, &h);
+	IN_CaptureLog (
+		"motion 1s: events=%d dropped=%d sum=(%.1f,%.1f) max_abs_delta=%.1f pos_x=[%.0f..%.0f] pos_y=[%.0f..%.0f] win=%dx%d pos_outside_window=%d "
+		"rel_sdl=%d dest=%s wheel=%d",
+		cap_motion_events, cap_motion_dropped, cap_sum_dx, cap_sum_dy, cap_max_abs, cap_min_x, cap_max_x, cap_min_y, cap_max_y, w, h, cap_motion_outside,
+		IN_CaptureSDLRelative (), IN_CaptureDestName (), VR_WeaponMenu_IsOpen () != 0);
+	cap_motion_events = cap_motion_dropped = cap_motion_outside = 0;
+	cap_sum_dx = cap_sum_dy = cap_max_abs = 0.f;
+	cap_min_x = cap_min_y = 1e9f;
+	cap_max_x = cap_max_y = -1e9f;
+}
+
+/* Called every frame from IN_UpdateInputMode: log whenever any capture-relevant
+ * state changes, and flag want/have mismatches for relative mode. */
+static void IN_CaptureWatch (void)
+{
+	static int	  last_dest = -1, last_wheel = -1, last_focus = -1, last_rel = -1, last_grab = -1, last_conn = -1, last_mismatch = -1;
+	const int	  dest = (int)key_dest;
+	const int	  wheel = VR_WeaponMenu_IsOpen () != 0;
+	const int	  rel = IN_CaptureSDLRelative ();
+	const int	  grab = IN_CaptureSDLGrab ();
+	const int	  conn = cls.state == ca_connected;
+	const int	  mismatch = want_relative_mode != (qboolean)rel;
+	if (!in_debug_capture.value)
+		return;
+	if (dest != last_dest || wheel != last_wheel || (int)window_has_focus != last_focus || rel != last_rel || grab != last_grab || conn != last_conn ||
+		mismatch != last_mismatch)
+	{
+		IN_CaptureLogState (mismatch ? "STATE-CHANGE (want!=sdl relative mode)" : "STATE-CHANGE");
+		last_dest = dest;
+		last_wheel = wheel;
+		last_focus = window_has_focus;
+		last_rel = rel;
+		last_grab = grab;
+		last_conn = conn;
+		last_mismatch = mismatch;
+	}
+	IN_CaptureFlushMotion (false);
+}
+
 void IN_Activate (void)
 {
 	/* Other UI transitions must not recapture a desktop wheel's cursor. */
 	if (VR_WeaponMenu_IsOpen () && !VR_WeaponMenu_IsOpenVR ())
+	{
+		IN_CaptureLog ("IN_Activate skipped: desktop wheel open");
 		return;
+	}
 	if (no_mouse)
 		return;
 
@@ -300,13 +461,17 @@ void IN_Activate (void)
 	if (!SDL_SetWindowRelativeMouseMode ((SDL_Window *)VID_GetWindow (), true))
 	{
 		Con_Printf ("WARNING: SDL_SetWindowRelativeMouseMode(true) failed.\n");
+		IN_CaptureLog ("IN_Activate: SDL_SetWindowRelativeMouseMode(true) FAILED: %s", SDL_GetError ());
 	}
 #else
 	if (SDL_SetRelativeMouseMode (SDL_TRUE) != 0)
 	{
 		Con_Printf ("WARNING: SDL_SetRelativeMouseMode(SDL_TRUE) failed.\n");
+		IN_CaptureLog ("IN_Activate: SDL_SetRelativeMouseMode(TRUE) FAILED: %s", SDL_GetError ());
 	}
 #endif
+	want_relative_mode = true;
+	IN_CaptureLogState ("IN_Activate" ": requested relative=1, resulting");
 
 	IN_EndIgnoringMouseEvents ();
 
@@ -327,7 +492,11 @@ void IN_Deactivate (qboolean free_cursor)
 #else
 		SDL_SetRelativeMouseMode (SDL_FALSE);
 #endif
+		want_relative_mode = false;
 	}
+	IN_CaptureLog ("IN_Deactivate(free_cursor=%d)", (int)free_cursor);
+	if (free_cursor)
+		IN_CaptureLogState ("IN_Deactivate: requested relative=0, resulting");
 
 	/* discard all mouse events when input is deactivated */
 	IN_BeginIgnoringMouseEvents ();
@@ -338,6 +507,23 @@ void IN_DesktopWeaponMenuCursor (qboolean open)
 	SDL_Window *window = (SDL_Window *)VID_GetWindow ();
 	if (no_mouse || !window)
 		return;
+	if (in_debug_capture.value)
+	{
+		float px = 0, py = 0;
+		int	  ww = 0, wh = 0;
+#ifdef USE_SDL3
+		SDL_GetMouseState (&px, &py);
+#else
+		{
+			int ix = 0, iy = 0;
+			SDL_GetMouseState (&ix, &iy);
+			px = ix;
+			py = iy;
+		}
+#endif
+		SDL_GetWindowSize (window, &ww, &wh);
+		IN_CaptureLog ("WHEEL %s: cursor at (%.0f,%.0f) in %dx%d window; relative mode stays as set (wheel uses absolute pointer)", open ? "OPEN" : "CLOSE", px, py, ww, wh);
+	}
 	if (open)
 	{
 		/* The wheel follows the cursor's motion from wherever it is, so it
@@ -407,13 +593,17 @@ void IN_HideCursor ()
 	if (!SDL_SetWindowRelativeMouseMode ((SDL_Window *)VID_GetWindow (), true))
 	{
 		Con_Printf ("WARNING: SDL_SetWindowRelativeMouseMode(true) failed.\n");
+		IN_CaptureLog ("IN_HideCursor: SDL_SetWindowRelativeMouseMode(true) FAILED: %s", SDL_GetError ());
 	}
 #else
 	if (SDL_SetRelativeMouseMode (SDL_TRUE) != 0)
 	{
 		Con_Printf ("WARNING: SDL_SetRelativeMouseMode(SDL_TRUE) failed.\n");
+		IN_CaptureLog ("IN_HideCursor: SDL_SetRelativeMouseMode(TRUE) FAILED: %s", SDL_GetError ());
 	}
 #endif
+	want_relative_mode = true;
+	IN_CaptureLogState ("IN_HideCursor" ": requested relative=1, resulting");
 }
 
 void IN_Init (void)
@@ -433,6 +623,7 @@ void IN_Init (void)
 	}
 
 	Cvar_RegisterVariable (&in_debugkeys);
+	Cvar_RegisterVariable (&in_debug_capture);
 	Cvar_RegisterVariable (&joy_sensitivity_yaw);
 	Cvar_RegisterVariable (&joy_sensitivity_pitch);
 	Cvar_RegisterVariable (&joy_deadzone_look);
@@ -494,9 +685,19 @@ extern cvar_t scr_fov;
 
 void IN_MouseMotion (float dx, float dy)
 {
+	if (in_debug_capture.value)
+	{
+		const float a = fabsf (dx) > fabsf (dy) ? fabsf (dx) : fabsf (dy);
+		++cap_motion_events;
+		cap_sum_dx += dx;
+		cap_sum_dy += dy;
+		if (a > cap_max_abs)
+			cap_max_abs = a;
+	}
 	if ((VR_WeaponMenu_IsOpen () && !VR_WeaponMenu_IsOpenVR ()) ||
 		cls.state != ca_connected || cls.signon != SIGNONS || key_dest != key_game || CL_AngleLocked ())
 	{
+		++cap_motion_dropped;
 		total_dx = 0;
 		total_dy = 0;
 		return;
@@ -509,6 +710,21 @@ void IN_DesktopMouseMotion (float x, float y)
 {
 	int pointer_x, pointer_y;
 
+	if (in_debug_capture.value)
+	{
+		int ww = 0, wh = 0;
+		SDL_GetWindowSize ((SDL_Window *)VID_GetWindow (), &ww, &wh);
+		if (x < cap_min_x)
+			cap_min_x = x;
+		if (x > cap_max_x)
+			cap_max_x = x;
+		if (y < cap_min_y)
+			cap_min_y = y;
+		if (y > cap_max_y)
+			cap_max_y = y;
+		if (x < 0 || y < 0 || x >= ww || y >= wh)
+			++cap_motion_outside;
+	}
 	IN_ScaleMouseCoords (x, y, &pointer_x, &pointer_y);
 	pointer_x = vid.width > 0 ? (int)((double)pointer_x * glwidth / vid.width) : -1;
 	pointer_y = vid.height > 0 ? (int)((double)pointer_y * glheight / vid.height) : -1;
@@ -1109,6 +1325,7 @@ static void IN_UpdateSoundFocus (void)
 
 void IN_WindowFocusChanged (qboolean focused)
 {
+	IN_CaptureLogState (focused ? "FOCUS gained (before)" : "FOCUS lost (before)");
 	if (window_has_focus != focused)
 		Con_DPrintf ("SDL mirror focus %s at %.3f (OpenXR stereo %s)\n",
 			focused ? "gained" : "lost", Sys_DoubleTime (),
@@ -1131,11 +1348,13 @@ void IN_WindowFocusChanged (qboolean focused)
 			IN_Activate ();
 	}
 	IN_UpdateSoundFocus ();
+	IN_CaptureLogState (focused ? "FOCUS gained (after)" : "FOCUS lost (after)");
 }
 
 void IN_UpdateInputMode (void)
 {
 	IN_UpdateDesktopWeaponMenu ();
+	IN_CaptureWatch ();
 	qboolean want_textmode = Key_TextEntry ();
 	IN_UpdateSoundFocus ();
 	if (textmode != want_textmode)
