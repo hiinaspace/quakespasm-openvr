@@ -67,7 +67,8 @@ def main():
     rows.sort()
     for r in rows:
         print(f"{L}:   burst {r[2]:<18} starts {r[0]:7.2f} last group {r[1]:7.2f} ({r[3]} groups)")
-    stacked = [(a, b) for a, b in zip(rows, rows[1:]) if b[0] - a[0] < OVERLAP_START_GAP or b[0] < a[1]]
+    pursuit = ('return', 'chase')  # the return and the chase are one beat by design
+    stacked = [(a, b) for a, b in zip(rows, rows[1:]) if (b[0] - a[0] < OVERLAP_START_GAP or b[0] < a[1]) and not (a[2] in pursuit and b[2] in pursuit)]
     print(f"{L}: bursts starting within {OVERLAP_START_GAP:.0f} s of the previous or inside its span: {len(stacked)} "
           f"{[(a[2], b[2], round(b[0] - a[0], 1)) for a, b in stacked]}")
     if stacked:
