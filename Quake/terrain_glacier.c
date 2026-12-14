@@ -4510,6 +4510,18 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 	}
 }
 
+static void TurnXY (int turn, double x, double y, double out[2]);
+// sv_terrain.c's KarstFloor for an item: a 32-unit box from 58 above the point finds a floor within 96 below it
+static bool AnchorFloorOk (const terrain_t *t, const float p[3])
+{
+	const float	  mins[3] = {-16, -16, -24}, maxs[3] = {16, 16, 64};
+	const float	  from[3] = {p[0], p[1], p[2] + 58}, end[3] = {p[0], p[1], p[2] - 38};
+	terrain_hit_t hit;
+	if (!Terrain_TraceBox (t, from, mins, maxs, end, &hit) || hit.startsolid || hit.normal[2] < 0.75f)
+		return false;
+	const float at[3] = {from[0], from[1], from[2] - 96 * hit.fraction + 2};
+	return !Terrain_BoxOverlaps (t, at, mins, maxs);
+}
 static gcave_t *CrewLayout (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features, void (**stamp) (terrain_t *, const gcave_t *, const void *), void **plan);
 
 void Terrain_KarstGlacierLayout (const terrain_t *t, unsigned features, terrain_karst_layout_t *layout)
@@ -4523,6 +4535,33 @@ void Terrain_KarstGlacierLayout (const terrain_t *t, unsigned features, terrain_
 		layout->point[i][2] = (int)GRound (a[2]) + 8;
 	}
 	layout->graph = 0; // one mission graph; the server only logs this
+	// a crew cave's stitch can move a floor near an anchor a little (a room floor laid over a cave room): an anchor
+	// whose spot fails the server's floor test (sv_terrain.c KarstFloor) moves onto the floor that is there now, read
+	// from t's field (the server's generated cave), when that one passes
+	if ((features & KARST_GLACIER_ROOMS) && t->chunks)
+		for (int i = 0; i < KARST_CAMPAIGN_ANCHORS; ++i)
+		{
+			double xy[2];
+			TurnXY (c->P.turn, c->anchors[i][0], c->anchors[i][1], xy);
+			const double cz = t->origin[2] + t->size[2] * TERRAIN_CHUNK_UNITS / 2.0;
+			float		 p[3] = {(float)(t->origin[0] + t->size[0] * TERRAIN_CHUNK_UNITS / 2.0 + xy[0]),
+								 (float)(t->origin[1] + t->size[1] * TERRAIN_CHUNK_UNITS / 2.0 + xy[1]), (float)(cz + layout->point[i][2])};
+			if (AnchorFloorOk (t, p))
+				continue;
+			const float z0 = p[2];
+			while (p[2] < z0 + 160 && Terrain_SampleWorld (t, p) <= 0)
+				p[2] += 4;
+			if (Terrain_SampleWorld (t, p) <= 0)
+				continue;
+			const float top = p[2];
+			while (p[2] > top - 200 && Terrain_SampleWorld (t, p) > 0)
+				p[2] -= 4;
+			if (Terrain_SampleWorld (t, p) > 0)
+				continue;
+			p[2] += 4 + 8;
+			if (AnchorFloorOk (t, p))
+				layout->point[i][2] = (int)GRound (p[2] - cz);
+		}
 	CaveFree (c);
 }
 
