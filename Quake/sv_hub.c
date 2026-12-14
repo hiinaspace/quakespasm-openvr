@@ -9,6 +9,7 @@
 #include "terrain.h"
 #include "sv_hub.h"
 #include "sv_mission.h"
+#include "objective.h"
 #include "telemetry.h"
 #include <time.h>
 
@@ -582,6 +583,38 @@ static void Hub_Return_f (void)
 int SV_Hub_RunActive (void)
 {
 	return hub_run;
+}
+
+// The hub's part of the objective snapshot (objective.h): on a map with hub portals, what to do next there.
+// Returns false on any other map.
+qboolean SV_Hub_Objective (obj_snapshot_t *o)
+{
+	if (!hub_num_portals)
+		return false;
+	o->kind = OBJ_KIND_HUB;
+	o->count = hub_missions;
+	o->total = q_max (0, (int)terrain_hub_boss_after.value);
+	const int left = Hub_MissionsLeft ();
+	if (left)
+	{
+		o->phase = OBJ_PHASE_HUB_PICK;
+		q_snprintf (o->action, sizeof (o->action), "Pick a portal - Titan after %d more", left);
+		return true;
+	}
+	o->phase = OBJ_PHASE_HUB_TITAN;
+	q_strlcpy (o->action, "Titan portal open - step in together", sizeof (o->action));
+	for (int p = 0; p < hub_num_portals && o->num_targets < OBJ_MAX_TARGETS; ++p)
+	{
+		edict_t *portal = EDICT_NUM (hub_portals[p].edict);
+		if (portal->free || hub_table[hub_portals[p].entry].action != Hub_Titan)
+			continue;
+		obj_target_t *t = &o->targets[o->num_targets++];
+		t->type = OBJ_TARGET_PORTAL;
+		t->id = hub_portals[p].edict;
+		for (int i = 0; i < 3; ++i)
+			t->pos[i] = 0.5f * (portal->v.absmin[i] + portal->v.absmax[i]);
+	}
+	return true;
 }
 
 // A new server (the map command), as opposed to a changelevel, starts the mission count over.

@@ -9,6 +9,7 @@
  */
 #include "quakedef.h"
 #include "terrain.h"
+#include "objective.h"
 #include "sv_hub.h"
 #include "sv_mission.h"
 
@@ -2950,6 +2951,7 @@ void SV_Terrain_SendToClient (client_t *client)
 	const int slot = (int)(client - svs.clients);
 	if (slot < 0 || slot >= MAX_SCOREBOARD)
 		return;
+	SV_Objective_SendToClient (client); // first: small, and on every map (hub and Titan too), cave or not
 	__typeof__ (sv_terrain_sent[0]) *sent = &sv_terrain_sent[slot];
 	if (!client->active || !client->spawned || !client->netconnection || client->protocol_qsvr != QSVR_PROTOCOL_PINNED)
 	{

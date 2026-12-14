@@ -16,6 +16,7 @@
  */
 #include "quakedef.h"
 #include "terrain.h"
+#include "objective.h"
 #include <float.h>
 
 #define TITAN_MAP			 "giant_glacier"
@@ -785,6 +786,67 @@ static void Titan_Frame (void)
 	}
 }
 
+// The Titan's part of the objective snapshot (objective.h), from the same state Titan_Frame acts on: knees first,
+// then for each relay the deck it opens from (until a player stands on it) or the relay itself. The pulse warning
+// stays a centerprint of its own. Returns false when no Titan fight runs.
+qboolean SV_Giant_Objective (obj_snapshot_t *o)
+{
+	if (!giant.finale || !SV_Giant_Active ())
+		return false;
+	for (int i = 0; i < NUM_WEAK; ++i)
+		if (!giant.weak[i].ent || giant.weak[i].ent->free)
+			return false;
+	o->kind = OBJ_KIND_TITAN;
+	const int phase = Titan_Phase ();
+	if (phase == 4)
+	{
+		o->phase = OBJ_PHASE_TITAN_FALLEN;
+		q_strlcpy (o->action, "The Titan has fallen", sizeof (o->action));
+		return true;
+	}
+	if (phase == 0)
+	{
+		o->phase = OBJ_PHASE_TITAN_KNEES;
+		o->total = 2;
+		for (int i = 0; i < 2; ++i)
+		{
+			edict_t *e = giant.weak[i].ent;
+			if (e->v.health > WEAK_HEALTH)
+			{
+				obj_target_t *t = &o->targets[o->num_targets++];
+				t->type = OBJ_TARGET_RELAY;
+				t->id = NUM_FOR_EDICT (e);
+				VectorCopy (e->v.origin, t->pos);
+			}
+			else
+				++o->count;
+		}
+		q_snprintf (o->action, sizeof (o->action), "Shoot both knee locks - %d/2", o->count);
+		return true;
+	}
+	edict_t *relay = giant.weak[phase + 1].ent, *deck = giant.decks[titan_gate_decks[phase]].ent;
+	obj_target_t *t = &o->targets[o->num_targets++];
+	if (Titan_DeckOccupied (titan_gate_decks[phase]) || !deck || deck->free)
+	{
+		o->phase = OBJ_PHASE_TITAN_RELAY;
+		t->type = OBJ_TARGET_RELAY;
+		t->id = NUM_FOR_EDICT (relay);
+		VectorCopy (relay->v.origin, t->pos);
+		q_snprintf (o->action, sizeof (o->action), "Break the %s", titan_names[phase + 1]);
+	}
+	else
+	{
+		o->phase = OBJ_PHASE_TITAN_LIFT;
+		t->type = OBJ_TARGET_LIFT;
+		t->id = NUM_FOR_EDICT (deck);
+		VectorCopy (deck->v.origin, t->pos);
+		q_snprintf (o->action, sizeof (o->action), "Ride the lifts to the %s", titan_names[phase + 1]);
+	}
+	o->count = phase;
+	o->total = 3;
+	return true;
+}
+
 /* Before any entity thinks in a server frame: advance the animation and move the body. */
 void SV_Giant_Frame (void)
 {
@@ -1097,8 +1159,24 @@ static void SV_Giant_Defeat_f (void)
 	Con_Printf ("giant_defeat: every lock broken\n");
 }
 
+// Debug: breaks one lock (0, 1 the knees, 2 gauntlet, 3 chest, 4 heart), for tests of a single phase change.
+static void SV_Giant_Break_f (void)
+{
+	if (!sv.active || !giant.finale || !SV_Giant_Active () || Cmd_Argc () < 2)
+	{
+		Con_Printf ("giant_break <lock 0-4>: no Glacier Titan running\n");
+		return;
+	}
+	const int i = atoi (Cmd_Argv (1));
+	if (i < 0 || i >= NUM_WEAK || !giant.weak[i].ent || giant.weak[i].ent->free)
+		return;
+	giant.weak[i].ent->v.health = WEAK_HEALTH;
+	Con_Printf ("giant_break: %s broken\n", titan_names[i]);
+}
+
 void SV_Giant_Init (void)
 {
+	Cmd_AddCommand ("giant_break", SV_Giant_Break_f);
 	Cvar_RegisterVariable (&giant_rate);
 	Cvar_RegisterVariable (&giant_circle);
 	Cvar_RegisterVariable (&giant_stride);

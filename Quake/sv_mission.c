@@ -22,6 +22,7 @@
 #include "terrain.h"
 #include "sv_hub.h"
 #include "sv_mission.h"
+#include "objective.h"
 #include "telemetry.h"
 
 static cvar_t mission_hold_time = {"mission_hold_time", "90", CVAR_NONE};		 // seconds the drill must run
@@ -57,6 +58,8 @@ static struct
 	int		 key;			   // the key on the ground (edict), 0 when nobody dropped one
 	int		 holder;		   // client slot + 1 of the key's carrier, 0 none
 	qboolean key_spawned, ward_on, return_armed, return_sent;
+	qboolean key_used;		   // the key broke the ward: it is spent, nobody carries or drops it any more
+	int		 key_user;		   // client slot + 1 of whoever carried it to the ward (the return ambush follows them)
 	vec3_t	 key_from;
 	double	 key_at;
 	double	 next_fx;
@@ -65,7 +68,8 @@ static struct
 	int		 hold;	 // 0 waiting, 1 running, 2 through
 	double	 hold_left, hold_last, next_topup;
 	int		 stage, shown;
-	qboolean stalled;
+	qboolean stalled, shown_stalled;
+	double	 shown_at;
 	struct
 	{
 		vec3_t	 root, tip;
@@ -189,10 +193,13 @@ void SV_Mission_Prepare (int type)
 	ms.pending = CLAMP (MISSION_NONE, type, MISSION_COUNT - 1);
 }
 
+static void Obj_NewMap (void);
+
 void SV_Mission_NewMap (void)
 {
 	const int type = ms.pending;
 	memset (&ms, 0, sizeof (ms));
+	Obj_NewMap ();
 	if (!strncmp (sv.name, "drg", 3) && strncmp (sv.name, "drgarena", 8))
 		ms.type = type;
 	if (ms.type)
@@ -269,10 +276,29 @@ static void Vaults_TakeKey (int slot)
 	M_Note ("key_taken", svs.clients[slot].name);
 }
 
+// The key is spent on the ward: the carrier keeps nothing to drop, and a key still on the ground goes away. The
+// return ambush, if it has not gone out yet, keeps following whoever brought the key.
+static void Vaults_RetireKey (void)
+{
+	if (ms.key_used)
+		return;
+	ms.key_used = true;
+	ms.key_user = ms.holder;
+	if (ms.key)
+	{
+		edict_t *k = EDICT_NUM (ms.key);
+		if (!k->free)
+			ED_Free (k);
+	}
+	ms.key = 0;
+	ms.holder = 0;
+}
+
 static void Vaults_BreakWard (const char *why)
 {
 	edict_t *w = EDICT_NUM (ms.warded);
 	ms.ward_on = false;
+	Vaults_RetireKey ();
 	if (!w->free && w->v.health > 0)
 	{
 		w->v.nextthink = qcvm->time + 0.1; // the progs' own start runs now: it drops to the floor and can be hurt
@@ -294,8 +320,8 @@ static void Vaults_Frame (void)
 		Vaults_DropKey (g->v.origin, "guardian");
 		M_CenterprintAll ("The ogre guardian dropped the vault key\n\nTake it.");
 	}
-	// the carrier dies or leaves: the key falls where they were
-	if (ms.holder)
+	// the carrier dies or leaves: the key falls where they were (until it has been used on the ward)
+	if (ms.holder && !ms.key_used)
 	{
 		edict_t *pl = EDICT_NUM (ms.holder);
 		client_t *c = &svs.clients[ms.holder - 1];
@@ -307,7 +333,7 @@ static void Vaults_Frame (void)
 		}
 	}
 	// pick up: any living player at the key
-	if (ms.key)
+	if (ms.key && !ms.key_used)
 	{
 		edict_t *k = EDICT_NUM (ms.key);
 		for (int i = 0; i < svs.maxclients && ms.key; ++i)
@@ -321,17 +347,20 @@ static void Vaults_Frame (void)
 				Vaults_TakeKey (i);
 		}
 	}
-	// the return ambush: released once the carrier has walked away from where the key was taken
-	if (ms.return_armed && !ms.return_sent && ms.holder)
+	// the return ambush: released once the carrier has walked away from where the key was taken. After the key
+	// broke the ward it still comes (the guardians can stand close together), following whoever used the key.
+	const int carrier = ms.key_used ? ms.key_user : ms.holder;
+	if (ms.return_armed && !ms.return_sent && (carrier || ms.key_used))
 	{
-		edict_t *pl = EDICT_NUM (ms.holder);
-		if (M_Dist (pl->v.origin, ms.key_from) >= mission_key_return.value || qcvm->time - ms.key_at > 45.0)
+		edict_t	   *pl = carrier ? EDICT_NUM (carrier) : NULL;
+		const float far = pl ? M_Dist (pl->v.origin, ms.key_from) : 0.0f;
+		if (far >= mission_key_return.value || qcvm->time - ms.key_at > 45.0)
 		{
 			ms.return_sent = true;
 			SV_Director_Beat ("keyreturn", mission_key_wave.value, 0); // ahead, toward the warded guardian
 			SV_Director_Beat ("keychase", 0.8f * mission_key_wave.value, 1);
-			M_CenterprintAll ("They are coming for the key");
-			M_Note ("return_ambush", va ("%.0f units from the key", M_Dist (pl->v.origin, ms.key_from)));
+			M_CenterprintAll (ms.key_used ? "They are coming for you" : "They are coming for the key");
+			M_Note ("return_ambush", va ("%.0f units from the key", far));
 		}
 	}
 	if (!ms.ward_on)
@@ -339,6 +368,7 @@ static void Vaults_Frame (void)
 	if (w->free || w->v.health <= 0)
 	{
 		ms.ward_on = false;
+		Vaults_RetireKey ();
 		return;
 	}
 	w->v.takedamage = DAMAGE_NO;
@@ -518,10 +548,14 @@ static void Holdout_Frame (void)
 		SV_Director_Beat ("holdtop", 0.5f * q_max (0.0f, mission_hold_waves.value), 1);
 		ms.next_topup = qcvm->time + q_max (5.0f, mission_hold_topup.value);
 	}
+	// the stall state is its own change (the seconds do not move while it stalls), and a stalled drill says so again
+	// every few seconds rather than going quiet
 	const int left = (int)ceil (ms.hold_left);
-	if (left != ms.shown)
+	if (left != ms.shown || ms.stalled != ms.shown_stalled || (ms.stalled && qcvm->time - ms.shown_at >= 3.0))
 	{
 		ms.shown = left;
+		ms.shown_stalled = ms.stalled;
+		ms.shown_at = qcvm->time;
 		M_CenterprintAll (ms.stalled ? va ("DRILL STALLED  %d:%02d\n\nGet back to the drill!", left / 60, left % 60) :
 			va ("DRILL RUNNING  %d:%02d\nWave %d of %d\nHold the area%s", left / 60, left % 60, ms.stage, stages,
 				ms.ntraps > ms.traps_dropped ? "\nShoot the icicles to drop them on them" : ""));
@@ -692,7 +726,10 @@ const char *SV_Mission_Message (unsigned dead, qboolean near)
 		if ((dead & 3) == 3)
 			return "Both guardians defeated\nGet to the extraction beacon.";
 		if (near)
-			return "Extraction locked\nDefeat the ogre guardian, carry its key\nto the warded death knight and defeat it.";
+			return ms.ward_on ? "Extraction locked\nDefeat the ogre guardian, carry its key\nto the warded death knight and defeat it."
+							  : "Extraction locked\nThe ward is down: defeat the death knight first.";
+		if (!ms.ward_on && ms.warded)
+			return "The ward is down\nDefeat the death knight.";
 		if (dead & 1)
 			return "The ogre guardian is down\nCarry its key to the warded death knight.";
 		return "Vault Run\nDefeat the glowing ogre guardian and take its key.\nThe death knight in the vaults is warded until the key comes.";
@@ -732,6 +769,287 @@ void SV_Mission_Frame (void)
 }
 
 /* ---------------------------------------------------------------------------------------------
+ * The objective snapshot (objective.h): derived each frame from the state above, the Karst Survey's, the hub's
+ * and the Titan's; never a second script. Sent to each pinned client as "//mission_obj".
+ * ------------------------------------------------------------------------------------------ */
+
+static struct
+{
+	int			   generation;
+	obj_snapshot_t cur;	   // the last committed snapshot (what clients are sent)
+	double		   cur_at; // server realtime it was committed
+	int			   built_frame;
+	int			   logged_kind, logged_phase, logged_count, logged_carrier;
+	struct
+	{
+		qboolean live;
+		int		 seq;
+		double	 at;
+	} sent[MAX_SCOREBOARD];
+} obj;
+
+static void Obj_NewMap (void)
+{
+	const int generation = obj.generation + 1;
+	memset (&obj, 0, sizeof (obj));
+	obj.generation = generation;
+	obj.built_frame = -1;
+	obj.logged_kind = obj.logged_phase = -1;
+	obj.cur.generation = generation;
+	obj.cur.timer = -1;
+}
+
+static void Obj_Target (obj_snapshot_t *o, int type, int id, const float pos[3])
+{
+	if (o->num_targets >= OBJ_MAX_TARGETS)
+		return;
+	obj_target_t *t = &o->targets[o->num_targets++];
+	t->type = type;
+	t->id = id;
+	VectorCopy (pos, t->pos);
+}
+
+// an edict that still stands for something (not freed, alive if it can die)
+static void Obj_EdictTarget (obj_snapshot_t *o, int type, int e)
+{
+	if (e <= 0 || e >= qcvm->num_edicts)
+		return;
+	edict_t *ed = EDICT_NUM (e);
+	if (ed->free || (ed->v.takedamage && ed->v.health <= 0))
+		return;
+	Obj_Target (o, type, e, ed->v.origin);
+}
+
+static void Obj_Clock (char *out, size_t size, int seconds)
+{
+	seconds = q_max (0, seconds);
+	q_snprintf (out, size, "%d:%02d", seconds / 60, seconds % 60);
+}
+
+static void Obj_Build (obj_snapshot_t *o)
+{
+	memset (o, 0, sizeof (*o));
+	o->generation = obj.generation;
+	o->timer = -1;
+	if (SV_Giant_Objective (o))
+		return;
+	unsigned  dead = 0;
+	int		  targets[2] = {0, 0}, beacon = 0;
+	const int karst = SV_Terrain_KarstState (&dead, targets, &beacon);
+	const int type = ms.type;
+	if (!karst && type != MISSION_WORM)
+	{
+		SV_Hub_Objective (o); // the hub, or nothing (kind none)
+		return;
+	}
+	o->kind = type == MISSION_VAULTS ? OBJ_KIND_VAULTS : type == MISSION_HOLDOUT ? OBJ_KIND_HOLDOUT : type == MISSION_WORM ? OBJ_KIND_WORM : OBJ_KIND_SURVEY;
+	if (SV_Terrain_KarstComplete ())
+	{
+		o->phase = OBJ_PHASE_DONE;
+		q_strlcpy (o->action, SV_Hub_RunActive () ? "Mission complete - back to the hub" : "Mission complete", sizeof (o->action));
+		return;
+	}
+	char clock[16];
+	if (type == MISSION_WORM)
+	{
+		if (ms.worm_done)
+		{
+			o->phase = OBJ_PHASE_EXTRACT;
+			q_strlcpy (o->action, "Return to the drop point", sizeof (o->action));
+			Obj_EdictTarget (o, OBJ_TARGET_EXTRACT, ms.beacon);
+		}
+		else if (ms.worm_timer)
+		{
+			o->phase = OBJ_PHASE_WORM_TIMER;
+			o->timer = (int)ceil (q_max (0.0, ms.worm_deadline - qcvm->time));
+			Obj_Clock (clock, sizeof (clock), o->timer);
+			q_snprintf (o->action, sizeof (o->action), "Hold out - %s", clock);
+		}
+		else
+		{
+			// the worm's position is never in the snapshot: a buried worm stays hidden
+			o->phase = OBJ_PHASE_WORM_HUNT;
+			o->count = ms.worm_bursts_seen;
+			o->total = q_max (1, (int)mission_worm_bursts.value);
+			q_snprintf (o->action, sizeof (o->action), "Kill the worm or outlast it - %d/%d", o->count, o->total);
+		}
+		return;
+	}
+	if ((dead & 3) == 3)
+	{
+		o->phase = OBJ_PHASE_EXTRACT;
+		q_strlcpy (o->action, "Get to the extraction beacon", sizeof (o->action));
+		Obj_EdictTarget (o, OBJ_TARGET_EXTRACT, beacon);
+		return;
+	}
+	if (type == MISSION_VAULTS && ms.warded)
+	{
+		if (!ms.ward_on)
+		{
+			o->phase = OBJ_PHASE_WARD_DOWN;
+			q_strlcpy (o->action, (dead & 1) ? "Ward down - kill the knight" : "Ward down - kill the knight and the ogre", sizeof (o->action));
+			if (!(dead & 2))
+				Obj_EdictTarget (o, OBJ_TARGET_MONSTER, ms.warded);
+			if (!(dead & 1))
+				Obj_EdictTarget (o, OBJ_TARGET_MONSTER, ms.guardian);
+		}
+		else if (ms.holder)
+		{
+			o->phase = OBJ_PHASE_KEY_CARRIED;
+			o->carrier = ms.holder;
+			q_snprintf (o->action, sizeof (o->action), "Escort %.15s to the blue knight", svs.clients[ms.holder - 1].name);
+			Obj_Target (o, OBJ_TARGET_CARRIER, ms.holder, EDICT_NUM (ms.holder)->v.origin);
+			Obj_Target (o, OBJ_TARGET_WARD, ms.warded, EDICT_NUM (ms.warded)->v.origin);
+		}
+		else if (ms.key)
+		{
+			o->phase = OBJ_PHASE_KEY_GROUND;
+			q_strlcpy (o->action, "Take the vault key", sizeof (o->action));
+			Obj_EdictTarget (o, OBJ_TARGET_KEY, ms.key);
+		}
+		else
+		{
+			o->phase = OBJ_PHASE_KEY_GUARDIAN;
+			q_strlcpy (o->action, "Kill the glowing ogre for the key", sizeof (o->action));
+			Obj_EdictTarget (o, OBJ_TARGET_MONSTER, ms.guardian);
+		}
+		return;
+	}
+	if (type == MISSION_HOLDOUT && ms.drill)
+	{
+		const int stages = (int)CLAMP (1.0f, mission_hold_stages.value, 6.0f);
+		if (ms.hold == 2)
+		{
+			o->phase = OBJ_PHASE_EXTRACT;
+			q_strlcpy (o->action, "Get to the extraction beacon", sizeof (o->action));
+			Obj_EdictTarget (o, OBJ_TARGET_EXTRACT, beacon);
+			return;
+		}
+		Obj_EdictTarget (o, OBJ_TARGET_DRILL, ms.drill);
+		if (ms.hold == 0)
+		{
+			o->phase = OBJ_PHASE_DRILL_FIND;
+			q_strlcpy (o->action, "Find the drill and stand by it", sizeof (o->action));
+			return;
+		}
+		o->timer = (int)ceil (ms.hold_left);
+		o->count = ms.stage;
+		o->total = stages;
+		Obj_Clock (clock, sizeof (clock), o->timer);
+		o->phase = ms.stalled ? OBJ_PHASE_DRILL_STALLED : OBJ_PHASE_DRILL_RUNNING;
+		if (ms.stalled)
+			q_snprintf (o->action, sizeof (o->action), "Paused - return to the drill - %s", clock);
+		else
+			q_snprintf (o->action, sizeof (o->action), "Stay by the drill - %s - wave %d/%d", clock, ms.stage, stages);
+		return;
+	}
+	// the survey (and a variant whose own objective is not set up yet): both glowing targets, then the survivor
+	o->kind = OBJ_KIND_SURVEY;
+	o->phase = OBJ_PHASE_TARGETS;
+	o->total = 2;
+	o->count = (int)(dead & 1) + (int)((dead >> 1) & 1);
+	for (int i = 0; i < 2; ++i)
+		if (!(dead & (1u << i)))
+			Obj_EdictTarget (o, OBJ_TARGET_MONSTER, targets[i]);
+	q_snprintf (o->action, sizeof (o->action), o->count ? "Kill the last glowing target - %d/2" : "Kill both glowing targets - %d/2", o->count);
+}
+
+static qboolean Obj_SameButMoved (const obj_snapshot_t *a, const obj_snapshot_t *b, qboolean *moved)
+{
+	*moved = false;
+	if (a->kind != b->kind || a->phase != b->phase || a->count != b->count || a->total != b->total || a->timer != b->timer ||
+		a->carrier != b->carrier || a->num_targets != b->num_targets || strcmp (a->action, b->action))
+		return false;
+	for (int i = 0; i < a->num_targets; ++i)
+	{
+		if (a->targets[i].type != b->targets[i].type || a->targets[i].id != b->targets[i].id)
+			return false;
+		if (M_Dist (a->targets[i].pos, b->targets[i].pos) > OBJ_MOVE_EPSILON)
+			*moved = true;
+	}
+	return true;
+}
+
+// once a server frame: rebuild, and commit a new sequence on a change (a move alone at most every OBJ_MOVE_INTERVAL)
+static void Obj_Update (void)
+{
+	if (obj.built_frame == host_framecount)
+		return;
+	obj.built_frame = host_framecount;
+	obj_snapshot_t next;
+	Obj_Build (&next);
+	qboolean	   moved;
+	const qboolean same = obj.cur.seq && Obj_SameButMoved (&next, &obj.cur, &moved);
+	if (same && (!moved || realtime - obj.cur_at < OBJ_MOVE_INTERVAL))
+		return;
+	next.seq = obj.cur.seq + 1;
+	obj.cur = next;
+	obj.cur_at = realtime;
+	// one console line per step (not per second of a countdown or per move), for logs and tests
+	if (next.kind != obj.logged_kind || next.phase != obj.logged_phase || next.count != obj.logged_count || next.carrier != obj.logged_carrier)
+	{
+		obj.logged_kind = next.kind;
+		obj.logged_phase = next.phase;
+		obj.logged_count = next.count;
+		obj.logged_carrier = next.carrier;
+		Con_Printf ("objective: gen %d seq %d kind %d phase %d count %d/%d carrier %d targets %d \"%s\"\n", next.generation, next.seq, next.kind, next.phase,
+			next.count, next.total, next.carrier, next.num_targets, next.action);
+	}
+}
+
+static void Obj_Clean (char *out, size_t size, const char *in)
+{
+	size_t n = 0;
+	for (; *in && n + 1 < size; ++in)
+	{
+		const unsigned char c = (unsigned char)*in;
+		out[n++] = (c < 32 || c == '"' || c == ';' || c == '\\' || c == 127) ? ' ' : (char)c;
+	}
+	out[n] = 0;
+}
+
+void SV_Objective_SendToClient (client_t *client)
+{
+	const int slot = (int)(client - svs.clients);
+	if (slot < 0 || slot >= MAX_SCOREBOARD || !sv.active || qcvm != &sv.qcvm)
+		return;
+	if (!client->active || !client->spawned || !client->netconnection || client->protocol_qsvr != QSVR_PROTOCOL_PINNED)
+	{
+		obj.sent[slot].live = false;
+		return;
+	}
+	Obj_Update ();
+	if (!obj.sent[slot].live)
+	{
+		obj.sent[slot].live = true;
+		obj.sent[slot].seq = 0; // a new or returning client gets the snapshot now
+	}
+	if (obj.sent[slot].seq == obj.cur.seq && realtime - obj.sent[slot].at < OBJ_HEARTBEAT)
+		return;
+	const obj_snapshot_t *o = &obj.cur;
+	char				  command[512], action[OBJ_ACTION_SIZE];
+	int					  len = q_snprintf (command, sizeof (command), "//mission_obj %d %d %d %d %d %d %d %d %d %d", OBJ_VERSION, o->generation, o->seq,
+							o->kind, o->phase, o->count, o->total, o->timer, o->carrier, o->num_targets);
+	for (int i = 0; i < o->num_targets && len < (int)sizeof (command); ++i)
+		len += q_snprintf (command + len, sizeof (command) - len, " %d %d %.0f %.0f %.0f", o->targets[i].type, o->targets[i].id, o->targets[i].pos[0],
+			o->targets[i].pos[1], o->targets[i].pos[2]);
+	Obj_Clean (action, sizeof (action), o->action);
+	if (len >= (int)sizeof (command) - (int)strlen (action) - 5)
+		return;
+	q_snprintf (command + len, sizeof (command) - len, " \"%s\"\n", action);
+	sizebuf_t *msg = &client->message;
+	const int  need = (int)strlen (command) + 2;
+	if (msg->overflowed || msg->cursize + need > msg->maxsize / 2)
+		return; // retried next frame
+	MSG_WriteByte (msg, svc_stufftext);
+	MSG_WriteString (msg, command);
+	if (msg->overflowed)
+		return;
+	obj.sent[slot].seq = o->seq;
+	obj.sent[slot].at = realtime;
+}
+
+/* ---------------------------------------------------------------------------------------------
  * Console commands (server; for tests and admins)
  * ------------------------------------------------------------------------------------------ */
 
@@ -754,7 +1072,7 @@ static void Mission_Status_f (void)
 		return;
 	Con_Printf ("mission: %s", mission_names[ms.type]);
 	if (ms.type == MISSION_VAULTS)
-		Con_Printf (" key %s holder %d ward %s return %s", ms.key ? "on the ground" : ms.key_spawned ? "carried" : "not dropped", ms.holder,
+		Con_Printf (" key %s holder %d ward %s return %s", ms.key_used ? "used" : ms.key ? "on the ground" : ms.key_spawned ? "carried" : "not dropped", ms.holder,
 			ms.ward_on ? "on" : "broken", ms.return_sent ? "sent" : ms.return_armed ? "armed" : "no");
 	else if (ms.type == MISSION_HOLDOUT)
 		Con_Printf (" drill %d hold %s left %.0f stage %d%s", ms.drill, ms.hold == 0 ? "waiting" : ms.hold == 1 ? "running" : "through", ms.hold_left, ms.stage,
@@ -766,6 +1084,8 @@ static void Mission_Status_f (void)
 		Con_Printf (" worm %s bursts %d hunts %d objective %s", alive ? "alive" : ms.worm_seen ? "dead" : "not seen", bursts, hunts, ms.worm_done ? "done" : "open");
 	}
 	Con_Printf ("\n");
+	Con_Printf ("objective: gen %d seq %d kind %d phase %d count %d/%d timer %d carrier %d targets %d \"%s\"\n", obj.cur.generation, obj.cur.seq, obj.cur.kind,
+		obj.cur.phase, obj.cur.count, obj.cur.total, obj.cur.timer, obj.cur.carrier, obj.cur.num_targets, obj.cur.action);
 }
 
 // mission_key: the first living player takes the vault key wherever it is (dropped or not yet)
@@ -778,7 +1098,9 @@ static void Mission_Key_f (void)
 	}
 	PR_SwitchQCVM (&sv.qcvm);
 	int slot;
-	if (ms.holder)
+	if (ms.key_used)
+		Con_Printf ("mission_key: the key was used on the ward\n");
+	else if (ms.holder)
 		Con_Printf ("mission_key: %s already has the key\n", svs.clients[ms.holder - 1].name);
 	else if (M_FirstPlayer (&slot))
 	{
