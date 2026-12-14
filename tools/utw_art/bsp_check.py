@@ -62,19 +62,27 @@ def main(new, old):
     d, planes, clip, models, ents = load(new)
     d0, planes0, clip0, models0, ents0 = load(old)
     en, e0 = entities(ents), entities(ents0)
-    keep = lambda es: sorted(tuple(sorted(e.items())) for e in es if e.get("classname") in ("trigger_changelevel", "info_player_start", "info_player_coop"))
-    check(keep(en) == keep(e0), "trigger_changelevel, info_player_start and info_player_coop entity text identical (%d entities)" % len(keep(en)))
+    trig_keys = lambda es: sorted(tuple(sorted((k, v) for k, v in e.items() if k != "model")) for e in es if e.get("classname") == "trigger_changelevel")
+    starts_of = lambda es: sorted(tuple(sorted(e.items())) for e in es if e.get("classname") in ("info_player_start", "info_player_coop"))
+    check(trig_keys(en) == trig_keys(e0), "the six trigger_changelevel entities have identical keys (map, spawnflags), brushes may move")
+    check(starts_of(en) == starts_of(e0), "info_player_start and the four info_player_coop entities identical")
     check(len(models) == len(models0) == 7, "model count %d (world plus six triggers)" % len(models))
-    same = all(np.allclose(models["mins"][i], models0["mins"][i]) and np.allclose(models["maxs"][i], models0["maxs"][i]) for i in range(1, len(models0)))
-    check(same, "six trigger model bounds identical to the original")
     head = int(models["head"][0][1])
     names = [e["map"] for e in en if e.get("classname") == "trigger_changelevel"]
+    boxes = [(models["mins"][i], models["maxs"][i]) for i in range(1, len(models))]
+    dis = all(boxes[i][1][0] <= boxes[j][0][0] or boxes[j][1][0] <= boxes[i][0][0] or boxes[i][1][1] <= boxes[j][0][1] or boxes[j][1][1] <= boxes[i][0][1]
+              for i in range(len(boxes)) for j in range(i + 1, len(boxes)))
+    check(dis, "the six trigger volumes are pairwise disjoint in plan")
+    gaps = sorted(min(max(boxes[j][0][0] - boxes[i][1][0], boxes[i][0][0] - boxes[j][1][0], boxes[j][0][1] - boxes[i][1][1], boxes[i][0][1] - boxes[j][1][1]) for j in range(len(boxes)) if j != i) for i in range(len(boxes)))
+    print("INFO nearest-neighbour gap between each volume and the next, smallest first: %s units" % [round(float(g)) for g in gaps])
     trig = {names[i - 1]: (models["mins"][i], models["maxs"][i]) for i in range(1, len(models))}
     starts = [e for e in en if e.get("classname") in ("info_player_start", "info_player_coop")]
     for e in starts:
         o = np.array([float(v) for v in e["origin"].split()])
         check(contents(planes, clip, head, o) == -1, "%s at %s is empty in hull 1" % (e["classname"], e["origin"]))
     spawn = np.array([0.0, -384.0, 24.0])
+    inside = [n for (mn, mx), n in zip(boxes, names) if mn[0] <= 0 <= mx[0] and mn[1] <= -384 <= mx[1]]
+    check(not inside, "spawn is not inside any trigger volume")
     # free radius on the walking plane
     r = 0
     for rr in range(8, 400, 8):
@@ -92,7 +100,7 @@ def main(new, old):
         x, y = q.popleft()
         for dx, dy in ((step, 0), (-step, 0), (0, step), (0, -step)):
             k = (x + dx, y + dy)
-            if k in seen or abs(k[0]) > 800 or abs(k[1]) > 800:
+            if k in seen or abs(k[0]) > 900 or abs(k[1]) > 900:
                 continue
             free = any(contents(planes, clip, head, np.array([k[0], k[1], z], float)) == -1 for z in (24.0, 32.0))
             seen[k] = free
@@ -100,15 +108,16 @@ def main(new, old):
                 q.append(k)
     reach = [k for k, v in seen.items() if v]
     xs, ys = [k[0] for k in reach], [k[1] for k in reach]
-    check(max(map(abs, xs)) <= 512 and max(map(abs, ys)) <= 512, "reachable area x %d..%d, y %d..%d (inside the 1024 deck, nothing escapes the 800 probe box)" % (min(xs), max(xs), min(ys), max(ys)))
-    check(len(reach) * step * step > 700000, "reachable floor %d square units of the 1048576 deck" % (len(reach) * step * step))
+    check(max(map(abs, xs)) <= 770 and min(ys) >= -706 and max(ys) <= 514, "reachable area x %d..%d, y %d..%d (inside the deck, nothing escapes the probe box)" % (min(xs), max(xs), min(ys), max(ys)))
+    check(len(reach) * step * step > 1500000, "reachable floor %d square units of the 1536 x 1216 deck (1867776)" % (len(reach) * step * step))
     rs = set(reach)
     for n, (mn, mx) in trig.items():
         cx, cy = (mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2
         near = [k for k in rs if mn[0] <= k[0] <= mx[0] and mn[1] <= k[1] <= mx[1]]
-        check(len(near) > 20, "portal %-12s volume x %d..%d y %d..%d: %d reachable grid cells inside it" % (n, mn[0], mx[0], mn[1], mx[1], len(near)))
+        check(len(near) > 100, "portal %-12s volume x %d..%d y %d..%d: %d reachable grid cells inside it" % (n, mn[0], mx[0], mn[1], mx[1], len(near)))
     print("map sha256 %s  (%d bytes)" % (hashlib.sha256(d).hexdigest(), len(d)))
     sys.exit(0 if ok else 1)
 
 
-main(sys.argv[1], sys.argv[2])
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])
