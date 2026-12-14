@@ -320,6 +320,7 @@ typedef enum
 	PIPELINE_BASIC_ALPHATEST_DEPTH,
 	PIPELINE_BASIC_BLEND,
 	PIPELINE_COOP_NAMETAG,
+	PIPELINE_COOP_REVEAL, // stereo only: like the nametag, depth test off (objective reveal)
 	PIPELINE_SCENE_UPSCALE,
 	PIPELINE_GUI,
 	PIPELINE_GUI_BLEND,
@@ -1006,6 +1007,7 @@ void R_DrawAliasModel_ShowTris (cb_context_t *cbx, entity_t *e);
 qboolean R_DrawAliasCoopOverlay (cb_context_t *cbx, entity_t *e, const vec3_t color,
 	float alpha, float inflate, qboolean ring);
 void R_DrawAliasModel_ShowSkel (cb_context_t *cbx, entity_t *e);
+void R_DrawObjectiveReveal2D (cb_context_t *cbx); // gl_rmain.c: desktop objective markers while scores are held
 void R_DrawParticles_ShowTris (cb_context_t *cbx);
 void R_DrawSpriteModel_ShowTris (cb_context_t *cbx, entity_t *e);
 
