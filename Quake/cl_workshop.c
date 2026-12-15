@@ -67,8 +67,8 @@ saved config keeps them after that.
 */
 static void CL_Workshop_DefaultBinds (void)
 {
-	static const char *const binds[][2] = {{"9", "impulse 71"}, {"0", "impulse 70"}, {"f", "workshop_flare"}};
-	static const char *const names[] = {"grapple", "platform gun", "flare"};
+	static const char *const binds[][2] = {{"9", "impulse 71"}, {"0", "impulse 70"}, {"f", "workshop_flare"}, {"m", "+cavescan"}};
+	static const char *const names[] = {"grapple", "platform gun", "flare", "cave scan"};
 	static qboolean			 done;
 	char					 taken[128] = "";
 	if (done || !cl_workshop_binds.value)

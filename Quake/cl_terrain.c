@@ -10,6 +10,7 @@
 #include "objective.h"
 #include <errno.h>
 
+static qboolean scanner_held;
 static int cl_terrain_ops_applied;
 static cvar_t cl_terrain_probe = {"cl_terrain_probe", "0", CVAR_NONE}; // test aid: print the map and cave hash once a second
 static cvar_t cl_test_cmdfile = {"cl_test_cmdfile", "", CVAR_NONE};	  // test aid: run each line appended to this file as a console command
@@ -28,6 +29,7 @@ static void CL_Terrain_Free (void)
 
 void CL_Terrain_Clear (void)
 {
+	scanner_held = false;
 	CL_Workshop_Clear ();
 	CL_Terrain_Free ();
 	CL_Objective_Clear ();
@@ -404,10 +406,114 @@ static void CL_Mission_Obj_f (void)
 			o.phase, o.count, o.total, o.timer, o.carrier, o.num_targets, o.action);
 }
 
+// A rotating cutaway of the replicated distance field. Keep floors on different levels
+// separate. A sample is indicative of open space, not a promise of a walkable route.
+
+static void Scanner_Down (void) { scanner_held = true; }
+static void Scanner_Up (void) { scanner_held = false; }
+
+typedef struct
+{
+	float yaw_sin, yaw_cos, tilt_sin, tilt_cos, scale;
+	vec3_t centre;
+} scanner_view_t;
+
+static void Scanner_Project (const scanner_view_t *v, const float *p, float *x, float *y)
+{
+	vec3_t d;
+	VectorSubtract (p, v->centre, d);
+	*x = 160 + v->scale * (v->yaw_sin * d[0] - v->yaw_cos * d[1]);
+	*y = 100 - v->scale * (v->tilt_sin * (v->yaw_cos * d[0] + v->yaw_sin * d[1]) + v->tilt_cos * d[2]);
+}
+
+static void Scanner_Draw (cb_context_t *cbx)
+{
+	const terrain_t *t = terrain_client;
+	if (!scanner_held || !t || !cl.entities || cl.viewentity <= 0 || cl.viewentity >= cl.num_entities)
+		return;
+	static vec3_t floors[16384];
+	static unsigned epoch = ~0u;
+	static int ops, count;
+	static double next;
+	if (epoch != terrain_client_epoch || (ops != cl_terrain_ops_applied && realtime >= next))
+	{
+		epoch = terrain_client_epoch;
+		ops = cl_terrain_ops_applied;
+		next = realtime + 0.4;
+		count = 0;
+		for (int x = 2; x < t->size[0] * TERRAIN_CHUNK; x += 4)
+			for (int y = 2; y < t->size[1] * TERRAIN_CHUNK; y += 4)
+			{
+				int air = 0;
+				for (int z = 1; z < t->size[2] * TERRAIN_CHUNK; z += 2)
+				{
+					air = Terrain_Sample (t, x, y, z, NULL) > 0 ? air + 1 : 0;
+					if (air == 2 && count < (int)countof (floors))
+					{
+						floors[count][0] = t->origin[0] + x * TERRAIN_CELL;
+						floors[count][1] = t->origin[1] + y * TERRAIN_CELL;
+						floors[count][2] = t->origin[2] + (z - 2) * TERRAIN_CELL;
+						++count;
+					}
+				}
+			}
+	}
+	const float yaw = DEG2RAD (cl.viewangles[YAW]);
+	const float tilt = DEG2RAD (CLAMP (10, 40 + cl.viewangles[PITCH], 89));
+	scanner_view_t v = {sinf (yaw), cosf (yaw), sinf (tilt), cosf (tilt)};
+	v.scale = 1;
+	for (int j = 0; j < 3; ++j)
+	{
+		const float extent = t->size[j] * TERRAIN_CHUNK_UNITS * 0.5f;
+		v.centre[j] = t->origin[j] + extent;
+	}
+	// Fit the actual cave instead of its enclosing rock volume.
+	float sx = 1, sy = 1;
+	for (int i = 0; i < count; ++i)
+	{
+		float x, y;
+		Scanner_Project (&v, floors[i], &x, &y);
+		sx = q_max (sx, fabsf (x - 160));
+		sy = q_max (sy, fabsf (y - 100));
+	}
+	v.scale = q_min (0.10f, q_min (120 / sx, 60 / sy));
+	const float *me = cl.entities[cl.viewentity].origin;
+	GL_SetCanvas (cbx, CANVAS_MENU);
+	Draw_Fill (cbx, 26, 14, 268, 168, 0, 0.96f);
+	Draw_String (cbx, 38, 20, "CAVE SCAN    LOOK TO ROTATE");
+	static draw_dot_t dots[16384];
+	for (int i = 0; i < count; ++i)
+	{
+		Scanner_Project (&v, floors[i], &dots[i].x, &dots[i].y);
+		const float dz = floors[i][2] - me[2];
+		dots[i].color = dz > 128 ? 0xFFC68B : dz < -128 ? 0x4078AE : 0x89E7ED;
+	}
+	Draw_Dots (cbx, dots, count, 60 * v.scale);
+	qboolean fresh;
+	const obj_snapshot_t *o = CL_Objective_Get (NULL, &fresh);
+	float x, y;
+	if (o && fresh)
+		for (int i = 0; i < o->num_targets; ++i)
+		{
+			const obj_target_t *a = &o->targets[i];
+			if (a->type == OBJ_TARGET_CARRIER)
+				continue;
+			Scanner_Project (&v, a->pos, &x, &y);
+			Draw_Fill (cbx, x - 5, y - 5, 10, 10, 0, 0.95f);
+			Draw_Character (cbx, x - 4, y - 4, (o->kind == OBJ_KIND_VAULTS && a->type == OBJ_TARGET_RELAY ? '?' : '*') + 128);
+		}
+	Scanner_Project (&v, me, &x, &y);
+	Draw_Fill (cbx, x - 5, y - 5, 10, 10, 0, 1);
+	Draw_Character (cbx, x - 4, y - 4, '^');
+	Draw_String (cbx, 38, 168, "^ YOU    * GOAL    ? OPTIONAL");
+}
+
 // The reminder line: under the middle of the view, above the status bar, quiet (dimmed), one line. Centerprints
 // keep their place and priority (the Titan's pulse warning, transitions); this only restates the current step.
 void CL_Objective_DrawLine (cb_context_t *cbx)
 {
+	if (cls.state == ca_connected && cls.signon == SIGNONS && !cl.intermission && key_dest == key_game)
+		Scanner_Draw (cbx);
 	if (!cl_obj_valid || cl_obj.kind == OBJ_KIND_NONE || !cl_objective_line.value || cls.state != ca_connected || cls.signon != SIGNONS || cl.intermission ||
 		key_dest != key_game)
 		return;
@@ -460,5 +566,7 @@ void CL_Terrain_Init (void)
 	Cmd_AddCommand ("terrain_clhash", CL_Terrain_Hash_f);
 	Cvar_RegisterVariable (&cl_terrain_probe);
 	Cvar_RegisterVariable (&cl_test_cmdfile);
+	Cmd_AddCommand ("+cavescan", Scanner_Down);
+	Cmd_AddCommand ("-cavescan", Scanner_Up);
 	CL_Workshop_Init ();
 }

@@ -199,3 +199,33 @@ worm hunt.
   stream (the line can be stale or missing until the next change or 5 s heartbeat); a listen server catching up
   several ticks in one frame sends at most one snapshot for them; a vault key handed over while the server is
   paused shows the old carrier until it runs again.
+
+## Vaults expedition prototype
+
+Set `terrain_expedition 1` on the host before entering Vault Run. The default 0
+keeps the short route. Use matching builds for the new lift lantern. The larger
+route uses drgbig, glacier recipe 7 and the existing Split Viaduct request even
+for one player. The generator may fall back to a classic room layout.
+
+Take the ogre's key to the drill before bringing it to the knight. A charged
+key stays charged through drops. The optional seal rescue grants the living
+team lightning and up to 24 cells each. The seal site alternates between the
+approach and supply gallery by seed. The additional pickup placements in full
+Karst recipes are subject to floor availability.
+
+Hold M (if free, otherwise bind a spare key to `+cavescan`) and look around.
+The dots sample open floors on the client's edited terrain. Cyan is near your
+height, amber above, dark blue below. The scan can miss narrow tunnels and
+does not test reachability. Use the arrow for your position, star for primary
+goals and question mark for the optional rescue. Ambient and lamp strength are
+0.09 and 0.38. For the previous values set `r_terrain_ambient 0.16` and
+`r_terrain_lamp_strength 0.5`.
+
+With the usual local run/id1 assets and a build-drg build:
+
+    tests/play-expedition.sh 63
+    nix develop -c tests/expedition_seeds.sh
+    EXPEDITION=1 VARIANT_ARGS="+terrain_hub_seeds_vaults 63" tests/coop_variants_loopback.sh 27989 vaults
+
+Set SKIP_CACHE=1 on the loopback to leave the side objective alone. Seed loads
+verify placement only. The loopback drives progression with test commands.

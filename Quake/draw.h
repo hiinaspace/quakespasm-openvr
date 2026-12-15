@@ -53,6 +53,12 @@ void Draw_SubPicLinearBlend (
 void	Draw_TransPicTranslate (cb_context_t *cbx, float x, float y, qpic_t *pic, int top, int bottom); // johnfitz -- more parameters
 void	Draw_ConsoleBackground (cb_context_t *cbx);														// johnfitz -- removed parameter int lines
 void	Draw_TileClear (cb_context_t *cbx, float x, float y, float w, float h);
+typedef struct
+{
+	float x, y;
+	unsigned color; // RGB
+} draw_dot_t;
+void Draw_Dots (cb_context_t *cbx, const draw_dot_t *dots, int count, float width);
 void	Draw_Fill (cb_context_t *cbx, float x, float y, float w, float h, int c, float alpha); // johnfitz -- added alpha
 void	Draw_Triangle (cb_context_t *cbx, const float xy[6], const byte rgba[12]);
 void	Draw_Pic_3D (cb_context_t *cbx, qpic_t *pic, const vec3_t origin, const vec3_t right, const vec3_t up,

@@ -1124,6 +1124,35 @@ void Draw_Fill (cb_context_t *cbx, float x, float y, float w, float h, int c, fl
 	vkCmdDraw (cbx->cb, 6, 1, 0, 0);
 }
 
+// Submit a cloud of small squares in batches, sharing the current canvas.
+void Draw_Dots (cb_context_t *cbx, const draw_dot_t *dots, int count, float width)
+{
+	static const float corners[6][2] = {{0,0},{1,0},{1,1},{1,1},{0,1},{0,0}};
+	while (count > 0)
+	{
+		const int n = q_min (count, 512);
+		VkBuffer buffer;
+		VkDeviceSize offset;
+		basicvertex_t *out = (basicvertex_t *)R_VertexAllocate (6 * n * sizeof (*out), &buffer, &offset);
+		memset (out, 0, 6 * n * sizeof (*out));
+		for (int i = 0; i < n; ++i)
+			for (int j = 0; j < 6; ++j, ++out)
+			{
+				out->position[0] = dots[i].x + width * (corners[j][0] - 0.5f);
+				out->position[1] = dots[i].y + width * (corners[j][1] - 0.5f);
+				out->color[0] = (dots[i].color >> 16) & 255;
+				out->color[1] = (dots[i].color >> 8) & 255;
+				out->color[2] = dots[i].color & 255;
+				out->color[3] = 190 * draw_opacity;
+			}
+		vkCmdBindVertexBuffers (cbx->cb, 0, 1, &buffer, &offset);
+		R_BindGraphicsPipeline (cbx, PIPELINE_BASIC_NOTEX_BLEND);
+		vkCmdDraw (cbx->cb, 6 * n, 1, 0, 0);
+		dots += n;
+		count -= n;
+	}
+}
+
 /* A flat triangle in canvas units with per-vertex RGBA colours. */
 void Draw_Triangle (cb_context_t *cbx, const float xy[6], const byte rgba[12])
 {

@@ -148,6 +148,16 @@ void main ()
 			if (in_light.a > 0.04 + 0.66 * clump + 0.3 * grain)
 				tile = 1;
 			albedo = Fetch (tile, row, texel, lod);
+			if (style == 1 && tile != 1)
+			{
+				// Mineral seams run across tile boundaries. Cold lower ice, oxidised upper cliffs.
+				const float fold = p.z + 58.0 * sin (p.x * 0.004) + 37.0 * sin (p.y * 0.009);
+				const float depth = smoothstep (-310.0, 260.0, fold);
+				const float bed = abs (fract (fold / 196.0) - 0.5);
+				const float seam = 1.0 - smoothstep (0.018, 0.065, bed + (clump - 0.5) * 0.026);
+				albedo *= mix (vec3 (0.45, 0.90, 1.12), vec3 (1.22, 0.87, 0.70), depth);
+				albedo *= 1.0 - seam * 0.58;
+			}
 		}
 		if (style == 1 && steps == 1)
 		{
