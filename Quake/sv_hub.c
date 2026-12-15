@@ -230,6 +230,12 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 	return SV_HUB_LEVEL;
 }
 
+// terrain_hub_boss_after below 0 closes the Titan portal for the session (UTW beta, 2026-12-14)
+static qboolean Hub_TitanClosed (void)
+{
+	return terrain_hub_boss_after.value < 0;
+}
+
 static int Hub_MissionsLeft (void)
 {
 	return q_max (0, (int)terrain_hub_boss_after.value - hub_missions);
@@ -250,6 +256,8 @@ static const char *Hub_Label (int entry)
 			q_snprintf (text, sizeof (text), "%s\n\n%s", hub_table[entry].label, hub_table[entry].difficulty);
 		return text;
 	}
+	if (Hub_TitanClosed ())
+		return "GLACIER TITAN\nClosed tonight";
 	const int left = Hub_MissionsLeft ();
 	if (!left)
 		return "GLACIER TITAN\nThe way is open\nStep in to face it";
@@ -262,6 +270,12 @@ static const char *Hub_Label (int entry)
 static int Hub_Titan (const hub_entry_t *entry, char *map, size_t size)
 {
 	(void)entry;
+	if (Hub_TitanClosed ())
+	{
+		Con_Printf ("hub: the Glacier Titan is closed (terrain_hub_boss_after < 0)\n");
+		Hub_CenterprintAll ("The Glacier Titan is closed tonight.");
+		return SV_HUB_HANDLED;
+	}
 	const int left = Hub_MissionsLeft ();
 	if (left)
 	{
@@ -460,7 +474,7 @@ void SV_Hub_Frame (void)
 			++hub_missions;
 			Con_Printf ("hub: mission %d complete, %d remaining before the Titan\n", hub_missions, Hub_MissionsLeft ());
 			Hub_Event ("mission_complete", NULL);
-			if (!Hub_MissionsLeft ())
+			if (!Hub_MissionsLeft () && !Hub_TitanClosed ())
 				Hub_CenterprintAll ("The Glacier Titan is unlocked.");
 		}
 	}
@@ -668,6 +682,13 @@ qboolean SV_Hub_Objective (obj_snapshot_t *o)
 	o->count = hub_missions;
 	o->total = q_max (0, (int)terrain_hub_boss_after.value);
 	const int left = Hub_MissionsLeft ();
+	if (Hub_TitanClosed ())
+	{
+		o->phase = OBJ_PHASE_HUB_PICK;
+		o->total = 0;
+		q_strlcpy (o->action, "Pick a portal", sizeof (o->action));
+		return true;
+	}
 	if (left)
 	{
 		o->phase = OBJ_PHASE_HUB_PICK;
