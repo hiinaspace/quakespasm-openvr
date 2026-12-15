@@ -46,6 +46,7 @@ static cvar_t karst_ground_climb = {"terrain_karst_ground_climb", "0", CVAR_NONE
 static unsigned sv_karst_features;
 // The crew layout's room for the next recipe 7 cave (sv_hub.c sets it at each portal launch from the frozen party
 // size): 0 Classic, 1 Bell Foundry, 2 Split Viaduct. Other recipes ignore it.
+static cvar_t karst_atrium = {"terrain_atrium", "1", CVAR_NONE};
 static cvar_t karst_room = {"terrain_karst_room", "0", CVAR_NONE};
 static terrain_room_t sv_room; // the generated cave's crew room (kind TERRAIN_ROOM_NONE when Classic)
 static cvar_t sv_vault_cvars[VAULT_PARAM_COUNT] = {
@@ -71,12 +72,12 @@ static double		 sv_terrain_next_dig[MAX_SCOREBOARD + 1];
 static cvar_t terrain_seed = {"terrain_seed", "1", CVAR_NONE};			   // cave seed for drg* maps
 static cvar_t terrain_axedig = {"terrain_axedig", "1", CVAR_NONE};		   // the axe digs
 static cvar_t terrain_axefx = {"terrain_axefx", "1", CVAR_NONE};		   // axe bites sound and throw chips
-static cvar_t terrain_jetpack = {"terrain_jetpack", "1", CVAR_NONE};	   // hold jump in the air to climb
+static cvar_t terrain_jetpack = {"terrain_jetpack", "0", CVAR_NONE};	   // hold jump in the air to climb
 static cvar_t terrain_jetpack_thrust = {"terrain_jetpack_thrust", "1500", CVAR_NONE}; // units/s^2, against sv_gravity
 static cvar_t terrain_blast = {"terrain_blast", "64", CVAR_NONE};				   // radius an explosion digs; 0 turns it off
 static cvar_t terrain_slope = {"terrain_slope", "0.55", CVAR_NONE};					   // least walkable floor normal z on terrain (BSP: 0.7)
 static cvar_t terrain_vault = {"terrain_vault", "1", CVAR_NONE};					   // hold jump at a ledge to climb onto it
-static cvar_t terrain_vault_height = {"terrain_vault_height", "76", CVAR_NONE};		   // highest ledge above the feet
+static cvar_t terrain_vault_height = {"terrain_vault_height", "96", CVAR_NONE};		   // highest ledge above the feet
 static cvar_t terrain_crawlers = {"terrain_crawlers", "4", CVAR_NONE};				   // surface-crawling fiends added to a drg* map
 // Which monsters crawl: a comma list of classname[:scale[:health[:speed[:spawnflags]]]], used in
 // turn. The classname must be a spawn function of the running progs.dat.
@@ -185,6 +186,8 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 			{
 				const int room = (int)karst_room.value;
 				sv_karst_features |= room == 1 ? KARST_GLACIER_FOUNDRY : room == 2 ? KARST_GLACIER_VIADUCT : 0;
+				if (karst_atrium.value && SV_Mission_Type () == MISSION_VAULTS && !strcmp (sv.name, "drgbig"))
+					sv_karst_features |= KARST_GLACIER_ATRIUM;
 				Terrain_GenerateKarstGlacier (t, sv_relief, sv_karst_features);
 				if (sv_karst_features & KARST_GLACIER_ROOMS)
 				{
@@ -2707,6 +2710,8 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 	if (terrain_vault.value && ent->v.movetype == MOVETYPE_WALK)
 	{
 		__typeof__ (sv_terrain_vaults[0]) *vs = &sv_terrain_vaults[num];
+		if (!(buttons & 2))
+			vs->until = 0; // releasing jump cancels the climb
 		if (vs->until > qcvm->time && (buttons & 2))
 		{
 			vaulting = true;
@@ -2731,14 +2736,14 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 			vs->until = 0;
 			const float yaw = ent->v.v_angle[1] * M_PI / 180.0f;
 			vec3_t		dir = {cosf (yaw), sinf (yaw), 0}, ahead;
-			VectorMA (ent->v.origin, 16.0f, dir, ahead);
+			VectorMA (ent->v.origin, 26.0f, dir, ahead);
 			trace_t wall = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, ahead, MOVE_NOMONSTERS, ent);
-			for (float reach = 24.0f; wall.fraction < 1.0f && !vs->until && reach <= 40.0f; reach += 8.0f)
+			for (float reach = 24.0f; wall.fraction < 1.0f && !wall.startsolid && !vs->until && reach <= 64.0f; reach += 8.0f)
 			{
 				vec3_t top, bottom, above;
 				VectorMA (ent->v.origin, reach, dir, top);
 				VectorCopy (top, bottom);
-				top[2] += terrain_vault_height.value;
+				top[2] += CLAMP (20.0f, terrain_vault_height.value, 144.0f);
 				bottom[2] += 19.0f; // anything lower is an ordinary step
 				trace_t ledge = SV_Move (top, ent->v.mins, ent->v.maxs, bottom, MOVE_NOMONSTERS, ent);
 				if (ledge.startsolid || ledge.allsolid || ledge.fraction == 1.0f || ledge.plane.normal[2] < SV_Terrain_WalkNormal ())
@@ -2747,6 +2752,11 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 				above[2] = ledge.endpos[2] + 2.0f;
 				trace_t rise = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, above, MOVE_NOMONSTERS, ent);
 				if (rise.fraction < 1.0f || rise.startsolid)
+					continue;
+				// A floor behind a thin wall is not a ledge. Sweep the whole body across the lip.
+				vec3_t landing = {ledge.endpos[0], ledge.endpos[1], above[2]};
+				trace_t across = SV_Move (above, ent->v.mins, ent->v.maxs, landing, MOVE_NOMONSTERS, ent);
+				if (across.startsolid || across.allsolid || across.fraction < 1.0f)
 					continue;
 				vs->top_z = above[2];
 				vs->dir[0] = dir[0];
@@ -3059,6 +3069,7 @@ void SV_Terrain_SendToClient (client_t *client)
 			else if (sv_karst_version >= TERRAIN_KARST_FULL_VERSION)
 				// a crew cave goes out as its own recipe, so a client without it refuses the cave instead of building recipe 7
 				q_snprintf (recipe, sizeof (recipe), " %d %016llx %d %d %d %d %d %u",
+					(sv_karst_features & KARST_GLACIER_ATRIUM) ? TERRAIN_KARST_ATRIUM_VERSION :
 					(sv_karst_features & KARST_GLACIER_ROOMS) ? TERRAIN_KARST_GLACIER_CREW_VERSION : sv_karst_version, (unsigned long long)sv_terrain_base_hash,
 					sv_relief[RELIEF_WARP], sv_relief[RELIEF_ROUGHNESS], sv_relief[RELIEF_FIT], sv_relief[RELIEF_FRACTURES], sv_relief[RELIEF_ICE], sv_karst_features);
 			else if (sv_karst_version == TERRAIN_KARST_RELIEF_VERSION)
@@ -3507,6 +3518,7 @@ void SV_Terrain_Init (void)
 	Cvar_RegisterVariable (&terrain_karst);
 	Cvar_RegisterVariable (&karst_finale);
 	Cvar_RegisterVariable (&karst_features);
+	Cvar_RegisterVariable (&karst_atrium);
 	Cvar_RegisterVariable (&karst_room);
 	Cvar_RegisterVariable (&karst_fiends);
 	Cvar_RegisterVariable (&karst_roster_cap);

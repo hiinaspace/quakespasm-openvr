@@ -61,13 +61,13 @@ static cvar_t cl_workshop_binds = {"cl_workshop_binds", "1", CVAR_ARCHIVE}; // b
 
 /*
 The desktop keys, on the first workshop map: 9 the grapple, 0 the platform gun (weapon slots after
-Quake's 1-8), F the flare. The lava sprayer has no key (it is off unless workshop_lava 1; impulse 72
+Quake's 1-8), F the flare, Z the scanner. The lava sprayer has no key (it is off unless workshop_lava 1; impulse 72
 still reaches it then). Only keys with nothing on them (or Quake's no-op "impulse 0") are taken, so a player's own binds stay; the
 saved config keeps them after that.
 */
 static void CL_Workshop_DefaultBinds (void)
 {
-	static const char *const binds[][2] = {{"9", "impulse 71"}, {"0", "impulse 70"}, {"f", "workshop_flare"}, {"m", "+cavescan"}};
+	static const char *const binds[][2] = {{"9", "impulse 71"}, {"0", "impulse 70"}, {"f", "workshop_flare"}, {"z", "+cavescan"}};
 	static const char *const names[] = {"grapple", "platform gun", "flare", "cave scan"};
 	static qboolean			 done;
 	char					 taken[128] = "";

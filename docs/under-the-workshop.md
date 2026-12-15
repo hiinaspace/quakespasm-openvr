@@ -35,7 +35,7 @@ before the entities spawn, then moves the player start, items and monsters onto 
 
 - Axe: digs, with a hit sound and a puff of chips.
 - Rocket and grenade explosions (anyone's): dig.
-- Hold jump in the air: jetpack (a stopgap for traversal).
+- Hold Z to scan the cave on desktop if the key is free.
 - Hold jump against a ledge: vault onto it.
 - `terrain_flare`: throws a bouncing light.
 - Four fiends crawl on floors, walls and ceilings, hunt by a flow field along the surfaces, and jump the last gap.
@@ -368,7 +368,8 @@ With `developer 1` the seal props print where they stand.
 | Name | Default | |
 | --- | --- | --- |
 | `terrain_seed` | 1 | cave seed for drg* maps |
-| `terrain_axedig`, `terrain_jetpack`, `terrain_vault` | 1 | abilities |
+| `terrain_axedig`, `terrain_vault` | 1 | abilities |
+| `terrain_jetpack` | 0 | optional air thrust while holding jump |
 | `terrain_axefx` | 1 | axe bites play a hit sound and throw chips; 0 is off |
 | `terrain_blast` | 64 | radius an explosion digs; 0 is off |
 | `terrain_slope` | 0.55 | least walkable floor normal z on terrain |

@@ -167,8 +167,10 @@ void Terrain_GenerateKarstVaults (terrain_t *t, const int relief[RELIEF_PARAM_CO
 // so a client that predates it refuses the cave loudly instead of building the classic one. Without a room bit
 // recipe 7 is unchanged (Classic, the solo scale).
 #define TERRAIN_KARST_GLACIER_CREW_VERSION 8
+#define TERRAIN_KARST_ATRIUM_VERSION 9
 enum
 {
+	KARST_GLACIER_ATRIUM = 256, // tall, wide expedition atrium (wire version 9)
 	KARST_GLACIER_FOUNDRY = 64,	 // Bell Foundry replaces the holdout's drill gallery (KARST_UPPER)
 	KARST_GLACIER_VIADUCT = 128, // Split Viaduct replaces the survey's junction gallery
 	KARST_GLACIER_ROOMS = KARST_GLACIER_FOUNDRY | KARST_GLACIER_VIADUCT

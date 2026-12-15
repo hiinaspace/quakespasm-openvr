@@ -65,7 +65,8 @@ static void CL_Terrain_Init_f (void)
 	const int wire_recipe = argc >= 12 ? atoi (Cmd_Argv (10)) : 0;
 	// recipe 8 on the wire is recipe 7 with a crew room; its feature mask must name exactly one room
 	const qboolean crew = wire_recipe == TERRAIN_KARST_GLACIER_CREW_VERSION;
-	const int recipe = crew ? TERRAIN_KARST_GLACIER_VERSION : wire_recipe;
+	const qboolean wide = wire_recipe == TERRAIN_KARST_ATRIUM_VERSION;
+	const int recipe = (crew || wide) ? TERRAIN_KARST_GLACIER_VERSION : wire_recipe;
 	const qboolean vault = recipe == TERRAIN_KARST_VAULT_VERSION;
 	const qboolean full = recipe >= TERRAIN_KARST_FULL_VERSION;
 	const qboolean use_relief = recipe >= TERRAIN_KARST_RELIEF_VERSION;
@@ -96,7 +97,8 @@ static void CL_Terrain_Init_f (void)
 		char *end;
 		const unsigned long value = strtoul (arg, &end, 10);
 		const unsigned long rooms = value & KARST_GLACIER_ROOMS;
-		if (arg == end || *end || value > (crew ? (unsigned long)(KARST_FULL_ALL | KARST_GLACIER_ROOMS) : KARST_FULL_ALL) ||
+		const unsigned long allowed = KARST_FULL_ALL | ((crew || wide) ? KARST_GLACIER_ROOMS : 0) | (wide ? KARST_GLACIER_ATRIUM : 0);
+		if (arg == end || *end || (value & ~allowed) || (wide && (!(value & KARST_GLACIER_ATRIUM) || rooms == KARST_GLACIER_ROOMS)) ||
 			(crew && rooms != KARST_GLACIER_FOUNDRY && rooms != KARST_GLACIER_VIADUCT))
 		{
 			Con_Warning ("terrain_init: bad Karst feature mask\n");
