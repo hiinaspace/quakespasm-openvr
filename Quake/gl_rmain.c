@@ -2793,7 +2793,8 @@ static void R_DrawParticlesTask (void *unused)
 	PScript_DrawParticles (fte_blend_cbx);
 	R_SceneViewport (fte_blend_cbx, 0.0f);
 	R_DrawCoopFilledSilhouettes (fte_blend_cbx);
-	R_DrawObjectiveRevealOverlays (fte_blend_cbx);
+	if (!vulkan_globals.stereo_active) // stereo draws them in the wheel-foreground pass; drawing here too crashed in R_BindPipeline (2026-12-14)
+		R_DrawObjectiveRevealOverlays (fte_blend_cbx);
 	if (!vulkan_globals.stereo_active)
 	{
 		R_DrawCoopNametags (fte_blend_cbx);
