@@ -213,17 +213,26 @@ team lightning and up to 24 cells each. The seal site alternates between the
 approach and supply gallery by seed. The additional pickup placements in full
 Karst recipes are subject to floor availability.
 
-Hold M (if free, otherwise bind a spare key to `+cavescan`) and look around.
+Hold Z (if free, otherwise bind a spare key to `+cavescan`) and look around.
 The dots sample open floors on the client's edited terrain. Cyan is near your
 height, amber above, dark blue below. The scan can miss narrow tunnels and
 does not test reachability. Use the arrow for your position, star for primary
-goals and question mark for the optional rescue. Ambient and lamp strength are
-0.09 and 0.38. For the previous values set `r_terrain_ambient 0.16` and
-`r_terrain_lamp_strength 0.5`.
+goals and question mark for the optional rescue.
+
+The terrain lamp reaches 205 units at strength 0.18. Ambient is 0.024.
+Flares reach 540 units at strength 0.88. For a tighter pool try
+`r_terrain_flare_radius 410`. The lift and drill cast warm light, the seal cyan.
+
+The wider Vault Run uses wire recipe 9. Use matching clients. Odd seeds
+have a hanging ice crown and even seeds have a central ice column.
+Set `terrain_atrium 0` before loading to compare the previous layout.
+Hold jump facing a ledge to mantle, release to cancel. The jetpack is off
+by default across terrain maps.
 
 With the usual local run/id1 assets and a build-drg build:
 
     tests/play-expedition.sh 63
+    ATRIUM=0 tests/play-expedition.sh 63
     nix develop -c tests/expedition_seeds.sh
     EXPEDITION=1 VARIANT_ARGS="+terrain_hub_seeds_vaults 63" tests/coop_variants_loopback.sh 27989 vaults
 

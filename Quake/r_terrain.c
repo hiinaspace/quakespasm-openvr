@@ -68,16 +68,16 @@ static double		   terrain_last_remesh_ms;
 static int			   terrain_last_remesh_chunks;
 
 static cvar_t r_terrain = {"r_terrain", "1", CVAR_NONE};
-static cvar_t r_terrain_lamp = {"r_terrain_lamp", "300", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off (450 before 2026-12-12)
+static cvar_t r_terrain_lamp = {"r_terrain_lamp", "205", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off (450 before 2026-12-12)
 // the eye lamp's strength straight on (0.85 before 2026-12-12: it lit everything in view, so a flare hardly showed)
-static cvar_t r_terrain_lamp_strength = {"r_terrain_lamp_strength", "0.38", CVAR_NONE};
+static cvar_t r_terrain_lamp_strength = {"r_terrain_lamp_strength", "0.18", CVAR_NONE};
 // dynamic lights' falloff on the terrain: 1 DarkPlaces' (full to about 40% of the radius, then a smooth tail), 0 the old (1 - d/r)^2
 static cvar_t r_terrain_dlight_falloff = {"r_terrain_dlight_falloff", "1", CVAR_NONE};
 static void R_Terrain_Remesh_cb (cvar_t *var);
 // 1: every triangle shaded with the field's smooth normals; 0 the old look (one flat normal per triangle but on dirt)
 static cvar_t r_terrain_smooth = {"r_terrain_smooth", "1", CVAR_NONE};
 static cvar_t r_terrain_biome = {"r_terrain_biome", "1", CVAR_NONE};		// 0 rock cave, 1 ice cave
-static cvar_t r_terrain_ambient = {"r_terrain_ambient", "0.09", CVAR_NONE};
+static cvar_t r_terrain_ambient = {"r_terrain_ambient", "0.024", CVAR_NONE};
 static cvar_t r_terrain_dlights = {"r_terrain_dlights", "1.4", CVAR_NONE}; // strength of rockets, explosions, flares on the terrain; 0 off
 cvar_t		  r_terrain_style = {"r_terrain_style", "1", CVAR_ARCHIVE}; // 0 original untextured ice, 1 workshop, 2 glacier, 3 Agartha
 cvar_t		  r_terrain_props = {"r_terrain_props", "1", CVAR_NONE};	 // 0 hides the styles' props and their lights

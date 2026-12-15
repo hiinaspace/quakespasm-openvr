@@ -3593,8 +3593,8 @@ static void CL_RocketTrail (entity_t *ent, int type)
 CL_RelinkEntities
 ===============
 */
-static cvar_t r_terrain_flare_radius = {"r_terrain_flare_radius", "410", CVAR_NONE};
-static cvar_t r_terrain_flare_strength = {"r_terrain_flare_strength", "1.2", CVAR_NONE}; // above 1 is brighter than white (up to the terrain's 2x overbright); 1.0 before 2026-12-12, with the old falloff
+static cvar_t r_terrain_flare_radius = {"r_terrain_flare_radius", "540", CVAR_NONE};
+static cvar_t r_terrain_flare_strength = {"r_terrain_flare_strength", "0.88", CVAR_NONE}; // above 1 is brighter than white (up to the terrain's 2x overbright); 1.0 before 2026-12-12, with the old falloff
 static cvar_t r_terrain_flare_marker = {"r_terrain_flare_marker", "0.23", CVAR_NONE};
 
 qboolean CL_IsTerrainFlare (const entity_t *ent)
@@ -3832,6 +3832,33 @@ void CL_RelinkEntities (void)
 			dl = CL_AllocDlight (i);
 			VectorCopy (ent->origin, dl->origin);
 			dl->radius = 200 + (COM_Rand () & 31);
+			if (terrain_client && ent->model)
+			{
+				// Readable pools of colour around the objective and side paths.
+				const char *name = ent->model->name;
+				if (!strcmp (name, "progs/utw/lift.mdl") || !strcmp (name, "progs/utw/drill.mdl"))
+				{
+					dl->origin[2] += 18;
+					dl->radius = 144;
+					dl->color[0] = 0.82f;
+					dl->color[1] = 0.41f;
+					dl->color[2] = 0.13f;
+				}
+				else if (!strcmp (name, "progs/hyperborea/statue_seal.mdl"))
+				{
+					dl->radius = 124;
+					dl->color[0] = 0.14f;
+					dl->color[1] = 0.76f;
+					dl->color[2] = 0.82f;
+				}
+				else if (ent->effects & EF_BRIGHTFIELD)
+				{
+					dl->radius = 156;
+					dl->color[0] = 0.90f;
+					dl->color[1] = 0.24f;
+					dl->color[2] = 0.13f;
+				}
+			}
 			dl->die = cl.time + 0.001;
 		}
 		if (ent->effects & EF_QEX_QUADLIGHT)

@@ -23,7 +23,7 @@ static const terrain_style_t terrain_styles[TERRAIN_STYLE_COUNT] = {
 		"workshop",
 		{1.25f, 1.40f, 1.75f},
 		{1.00f, 0.93f, 0.80f},
-		{0.06f, 0.10f, 0.20f},
+		{0.012f, 0.022f, 0.044f},
 		1.0f,
 		0.35f,
 		0.55f,

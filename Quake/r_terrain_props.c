@@ -458,7 +458,7 @@ void R_Terrain_AddEntities (void)
 		dlight_t *dl = CL_AllocDlight (TERRAIN_LIGHT_KEY + i);
 		VectorCopy (g->origin, dl->origin);
 		const float wobble = 1.0f - g->flicker * (0.5f + 0.5f * sinf ((float)cl.time * 9.0f + (float)i * 2.3f) * sinf ((float)cl.time * 3.7f + (float)i));
-		dl->radius = g->radius * wobble;
+		dl->radius = g->radius * wobble * (R_TerrainStyle_Current () == 1 ? 0.54f : 1.0f);
 		dl->die = cl.time + 0.1;
 		VectorCopy (g->color, dl->color);
 	}

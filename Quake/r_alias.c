@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_alias.c -- alias model rendering
 
 #include "quakedef.h"
+#include "r_terrain_style.h"
 #include "vr_input.h"
 #include "vr_weapon_calibration.h"
 #include "r_vrik.h"
@@ -799,7 +800,19 @@ static void R_SetupAliasLighting (entity_t *e, vec3_t *shadevector, vec3_t *ligh
 	// if the initial trace is completely black, try again from above
 	// this helps with models whose origin is slightly below ground level
 	// (e.g. some of the candles in the DOTM start map)
-	if (!R_LightPoint (e->origin, 0.f, &e->lightcache, lightcolor))
+	const qboolean workshop = terrain_client && R_TerrainStyle_Current () == 1;
+	if (workshop)
+	{
+		// The empty BSP shell has no baked light for cave models. Its usual fallback is
+		// full white, which makes unlit props visible across an entire dark chamber.
+		VectorSubtract (e->origin, r_origin, dist);
+		const float near_lamp = 30.0f / (1.0f + DotProduct (dist, dist) / (128.0f * 128.0f));
+		const float accent = (e->model->flags & EF_ROTATE) ? 32.0f : 0.0f;
+		(*lightcolor)[0] = 13 + near_lamp + accent;
+		(*lightcolor)[1] = 16 + near_lamp + accent * 0.8f;
+		(*lightcolor)[2] = 23 + near_lamp + accent * 0.35f;
+	}
+	else if (!R_LightPoint (e->origin, 0.f, &e->lightcache, lightcolor))
 		R_LightPoint (e->origin, e->model->maxs[2] * 0.5f, &e->lightcache, lightcolor);
 
 	// add dlights
@@ -842,6 +855,9 @@ static void R_SetupAliasLighting (entity_t *e, vec3_t *shadevector, vec3_t *ligh
 					// sans the Lambert term since alias models use their own shading)
 					add *= cl_dlights[i].kex_intensity * 0.5f * (256.0f / cl_dlights[i].radius);
 				}
+				// A wider flare should reach farther without whitening every model it touches.
+				if (workshop)
+					add *= q_min (1.0f, 145.0f / cl_dlights[i].radius);
 				VectorMA (*lightcolor, add, cl_dlights[i].color, *lightcolor);
 			}
 		}
