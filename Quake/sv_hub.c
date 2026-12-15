@@ -211,8 +211,7 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 	Cvar_SetValue ("terrain_karst", (float)recipe);
 	Cvar_SetValue ("terrain_karst_features", KARST_FULL_ALL);
 	Cvar_SetValue ("terrain_seed", (float)seed);
-	// the layout, frozen for this mission: recipe 7 survey and holdout only (Vault's recipe 6 and the worm's sphere
-	// cave stay as they are)
+	// Freeze at launch. The expedition always requests the viaduct, including solo practice.
 	{
 		const int actual = Hub_PartySize ();
 		const int forced = (int)CLAMP (0.0f, terrain_layout_players.value, 4.0f);

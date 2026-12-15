@@ -2111,6 +2111,25 @@ static qboolean KarstVaultPickups (const int center[3], int dx, int dy, vec3_t o
 // Resolved from mandatory pickup pads, which already include the rough-floor fallback.
 static vec3_t expedition_pump, expedition_cache;
 
+static qboolean KarstExpedition (void)
+{
+	return SV_Mission_Type () == MISSION_VAULTS && sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && !strcmp (sv.name, "drgbig");
+}
+
+// Viaduct cuts across old pickup pads. Search the surrounding gallery at the
+// same set of floor heights before rejecting the whole expedition.
+static qboolean ExpeditionPad (const int center[3], int dx, int dy, vec3_t spot)
+{
+	if (!KarstExpedition ())
+		return false;
+	for (int r = 32; r <= 256; r += 32)
+		for (int y = -r; y <= r; y += 32)
+			for (int x = -r; x <= r; x += 32)
+				if ((abs (x) == r || abs (y) == r) && KarstVaultPickups (center, dx + x, dy + y, spot))
+					return true;
+	return false;
+}
+
 static qboolean KarstFullEntities (char *lump, size_t size)
 {
 	terrain_karst_layout_t layout;
@@ -2151,19 +2170,28 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		{
 			int point[3], local[] = {center[0] + supplies[i].x, center[1] + supplies[i].y, center[2]};
 			Terrain_KarstSlicesPoint (terrain_active, local, point);
-			if (!KarstNearbyFloor (point, false, NULL, 0, spot))
+			if (!KarstNearbyFloor (point, false, NULL, 0, spot) && !ExpeditionPad (center, supplies[i].x, supplies[i].y, spot))
 			{
 				if (i >= required_supplies)
 					continue;
+				Con_Printf ("Karst placement: missing supply %s at anchor %d\n", supplies[i].name, supplies[i].where);
 				return false;
 			}
 		}
-		if (supplies[i].x == 0 && supplies[i].y == 0)
+		if (KarstExpedition () && supplies[i].x == 0 && supplies[i].y == 0)
 		{
 			if (supplies[i].where == KARST_JUNCTION)
+			{
 				VectorCopy (spot, expedition_pump);
+				continue; // reserve the centre for the drill
+			}
 			if (supplies[i].where == ((terrain_active->seed & 1) ? KARST_SUPPLY : KARST_APPROACH))
+			{
 				VectorCopy (spot, expedition_cache);
+				vec3_t alternate;
+				if (KarstVaultPickups (center, -96, 0, alternate) || ExpeditionPad (center, -96, 0, alternate))
+					VectorCopy (alternate, spot);
+			}
 		}
 		if (!KarstAppendEntity (lump, size, supplies[i].name, spot, turn, 0, NULL))
 			return false;
@@ -2201,6 +2229,7 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		const int hub_cell = Terrain_NavFindStand (&nav, route_cls, hub, 1, 1);
 		if (!dist || hub_cell < 0)
 		{
+			Con_Printf ("Karst placement: no approach cell\n");
 			free (dist);
 			Terrain_NavFree (&nav);
 			return false;
@@ -2261,7 +2290,10 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 			for (int level = 0; level < 3 && !found; ++level)
 				found = KarstFullEncounterSpot (center, occupied, emitted, salt, level, spot);
 		if (!found)
+		{
+			Con_Printf ("Karst placement: no site for %s in gallery %d (%d sites)\n", kind, room, site_counts[room]);
 			return false;
+		}
 		if (!KarstAppendEntity (lump, size, kind, spot, ((int)(salt % 4) * 90 + turn) % 360, 1, target))
 			return false;
 		VectorCopy (spot, occupied[emitted]);
@@ -2396,7 +2428,15 @@ static void KarstActivate (void)
 	int point[3];
 	KarstSpawnPoint (KARST_EXIT, 0, 0, anchors, point);
 	if (!KarstFloor (point, false, spot))
-		Host_Error ("Karst extraction has no floor");
+	{
+		terrain_karst_layout_t layout;
+		if (!KarstExpedition ())
+			Host_Error ("Karst extraction has no floor");
+		KarstLayout (&layout);
+		if (!KarstNearbyFloor (point, false, NULL, 0, spot) && !ExpeditionPad (layout.point[KARST_EXIT], 0, 0, spot))
+			Host_Error ("Expedition extraction has no floor near the exit");
+		Con_Printf ("mission: adjusted extraction to nearby floor\n");
+	}
 	const char *model = UTW_LIFT_MODEL;
 	SV_Precache_Model (model);
 	edict_t *beacon = ED_Alloc ();
@@ -2410,7 +2450,7 @@ static void KarstActivate (void)
 	karst_beacon = NUM_FOR_EDICT (beacon);
 	Con_Printf (
 		"Karst Survey: targets %d and %d, extraction %d at %.0f %.0f %.0f\n", karst_targets[0], karst_targets[1], karst_beacon, spot[0], spot[1], spot[2]);
-	if (SV_Mission_Type () == MISSION_VAULTS && sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && !strcmp (sv.name, "drgbig"))
+	if (KarstExpedition ())
 		SV_Mission_ExpeditionSites (expedition_pump, expedition_cache);
 	SV_Mission_KarstActivated (karst_targets, karst_beacon); // a hub variant may make its own objectives of them
 }

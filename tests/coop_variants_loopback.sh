@@ -111,7 +111,7 @@ for v in "${variants[@]}"; do
 	expect "$v o" "mission: $v start" 40 $((starts + 1))
 	case "$v" in
 	vaults)
-		if [[ ${EXPEDITION:-0} == 1 ]]; then
+		if [[ ${EXPEDITION:-0} == 1 && ${SKIP_CACHE:-0} == 0 ]]; then
 			say "mission_goto cache"
 			expect "$v cache" "mission: vaults cache_found" 10
 			say "hub_loadout"

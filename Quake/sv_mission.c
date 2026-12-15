@@ -685,7 +685,7 @@ void SV_Mission_PlainActivated (const float start[3])
 	if (ms.type != MISSION_WORM)
 		return;
 	M_Precache (BEACON_MODEL);
-	vec3_t o = {start[0], start[1], start[2] + 20};
+	vec3_t o = {start[0], start[1], start[2] - 3};
 	edict_t *b = M_Marker ("mission_extraction", BEACON_MODEL, o);
 	b->v.effects = EF_DIMLIGHT;
 	SV_LinkEdict (b, false);
@@ -1038,11 +1038,10 @@ static void Obj_Build (obj_snapshot_t *o)
 			q_strlcpy (o->action, "Kill the glowing ogre for the key", sizeof (o->action));
 			Obj_EdictTarget (o, OBJ_TARGET_MONSTER, ms.guardian);
 			if (ms.cache)
-			{
 				q_strlcpy (o->action, "Kill ogre / optional: rescue seal", sizeof (o->action));
-				Obj_EdictTarget (o, OBJ_TARGET_RELAY, ms.cache);
-			}
 		}
+		if (ms.cache)
+			Obj_EdictTarget (o, OBJ_TARGET_RELAY, ms.cache);
 		return;
 	}
 	if (type == MISSION_HOLDOUT && ms.drill)
@@ -1285,12 +1284,12 @@ static void Worm_Kill_f (void)
 	PR_SwitchQCVM (NULL);
 }
 
-// mission_goto <key|ward|drill|beacon>: puts the first living player by the thing
+// mission_goto <key|ward|pump|cache|drill|beacon>: puts the first living player by the thing
 static void Mission_Goto_f (void)
 {
 	if (!sv.active || Cmd_Argc () < 2)
 	{
-		Con_Printf ("mission_goto <key|ward|drill|beacon>\n");
+		Con_Printf ("mission_goto <key|ward|pump|cache|drill|beacon>\n");
 		return;
 	}
 	PR_SwitchQCVM (&sv.qcvm);
