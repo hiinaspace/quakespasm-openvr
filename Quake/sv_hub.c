@@ -22,6 +22,7 @@
 static cvar_t terrain_hub = {"terrain_hub", "", CVAR_NONE};				// map to return to after a Karst Survey; empty: no hub
 static cvar_t terrain_hub_dwell = {"terrain_hub_dwell", "15", CVAR_NONE}; // seconds the result stays up before the return
 static cvar_t terrain_hub_timeout = {"terrain_hub_timeout", "20", CVAR_NONE}; // seconds after the mission ends before the return no longer waits for every client to get the result
+static cvar_t terrain_expedition = {"terrain_expedition", "0", CVAR_NONE};
 static cvar_t terrain_hub_cave = {"terrain_hub_cave", "drgbox", CVAR_NONE}; // the map a Karst portal loads
 static cvar_t terrain_hub_flight = {"terrain_hub_flight", "first", CVAR_NONE}; // the flight the flight portal starts (a built-in or flights/<name>.flight)
 
@@ -191,7 +192,10 @@ static int Hub_PartySize (void)
 // and the current maxplayers and coop. Skill and the crawler count stay as the server has them.
 static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 {
-	const char *cave = entry->cave ? entry->cave : terrain_hub_cave.string;
+	// Resolve at launch. The larger shell and recipe are already shared with Holdout.
+	const qboolean expedition = entry->mission == MISSION_VAULTS && terrain_expedition.value;
+	const int recipe = expedition ? TERRAIN_KARST_GLACIER_VERSION : entry->recipe;
+	const char *cave = expedition ? "drgbig" : entry->cave ? entry->cave : terrain_hub_cave.string;
 	char		path[MAX_QPATH];
 	q_snprintf (path, sizeof (path), "maps/%s.bsp", cave);
 	if (!*cave || !COM_FileExists (path, NULL))
@@ -204,7 +208,7 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 		Con_Printf ("hub: deathmatch is on, so the cave map will not get a cave (use coop 1, deathmatch 0)\n");
 	const unsigned listed = Hub_ShortlistSeed (entry->mission);
 	const unsigned seed = listed ? listed : Hub_NewSeed ();
-	Cvar_SetValue ("terrain_karst", (float)entry->recipe);
+	Cvar_SetValue ("terrain_karst", (float)recipe);
 	Cvar_SetValue ("terrain_karst_features", KARST_FULL_ALL);
 	Cvar_SetValue ("terrain_seed", (float)seed);
 	// the layout, frozen for this mission: recipe 7 survey and holdout only (Vault's recipe 6 and the worm's sphere
@@ -214,7 +218,7 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 		const int forced = (int)CLAMP (0.0f, terrain_layout_players.value, 4.0f);
 		const int effective = forced ? forced : q_max (1, actual);
 		const qboolean crew_cave = entry->recipe == TERRAIN_KARST_GLACIER_VERSION && (entry->mission == MISSION_HOLDOUT || entry->mission == MISSION_SURVEY);
-		const int room = effective >= 2 && crew_cave ? (entry->mission == MISSION_HOLDOUT ? 1 : 2) : 0;
+		const int room = expedition ? 2 : effective >= 2 && crew_cave ? (entry->mission == MISSION_HOLDOUT ? 1 : 2) : 0;
 		Cvar_SetValue ("terrain_karst_room", (float)room);
 		Con_Printf ("hub: layout %s, players actual %d effective %d (terrain_layout_players %d)%s%s\n", room ? "crew" : "classic", actual, effective, forced,
 			room == 1 ? ", Bell Foundry" : room == 2 ? ", Split Viaduct" : "", listed ? ", seed from the shortlist" : "");
@@ -223,7 +227,7 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 	if (entry->mission == MISSION_SURVEY)
 		Con_Printf ("hub: new Karst cave on %s, seed %u, %d players, coop %d\n", cave, seed, svs.maxclients, (int)coop.value);
 	else
-		Con_Printf ("hub: new %s mission on %s, seed %u, recipe %d, %d players, coop %d\n", entry->name, cave, seed, entry->recipe, svs.maxclients,
+		Con_Printf ("hub: new %s mission on %s, seed %u, recipe %d, %d players, coop %d\n", entry->name, cave, seed, recipe, svs.maxclients,
 			(int)coop.value);
 	hub_run_pending = true;
 	q_strlcpy (map, cave, size);
@@ -727,6 +731,7 @@ void SV_Hub_Init (void)
 	Cvar_RegisterVariable (&terrain_hub);
 	Cvar_RegisterVariable (&terrain_hub_dwell);
 	Cvar_RegisterVariable (&terrain_hub_timeout);
+	Cvar_RegisterVariable (&terrain_expedition);
 	Cvar_RegisterVariable (&terrain_hub_cave);
 	Cvar_RegisterVariable (&terrain_hub_flight);
 	Cvar_RegisterVariable (&terrain_hub_boss_after);

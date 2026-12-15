@@ -66,7 +66,7 @@ mkbase "$T/server"
 exec 3<> "$fifo"
 ( cd "$repo" && exec timeout 1500 nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$T/server" -dedicated 4 \
 	-ip 127.0.0.1 -port "$port" +sys_ticrate .02 +deathmatch 0 +coop 1 +skill 1 +terrain_hub workhub +terrain_hub_dwell 2 \
-	+terrain_hub_boss_after 2 +mission_hold_time 30 ${VARIANT_ARGS:-} +map workhub < "$fifo" > "$srv" 2>&1 ) &
+	+terrain_expedition "${EXPEDITION:-0}" +terrain_hub_boss_after 2 +mission_hold_time 30 ${VARIANT_ARGS:-} +map workhub < "$fifo" > "$srv" 2>&1 ) &
 pids+=($!)
 wait_for "$srv" "hub: portal karst_new" 120 || fail "a: server did not reach the hub"
 for v in vaults holdout worm; do grep -a -q "hub: portal ${v}_new" "$srv" || fail "a: the hub map has no ${v}_new portal"; done
@@ -97,7 +97,7 @@ echo "ok b: clients A and B are on the hub"
 
 done_missions=0
 for v in "${variants[@]}"; do
-	case "$v" in vaults) map=drgbox ;; holdout|worm) map=drgbig ;; *) fail "unknown variant $v" ;; esac
+	case "$v" in vaults) map=drgbox; if [[ ${EXPEDITION:-0} == 1 ]]; then map=drgbig; fi ;; holdout|worm) map=drgbig ;; *) fail "unknown variant $v" ;; esac
 	before="$(count "$srv" "hub: new ${v}_new mission")"; starts="$(count "$srv" "mission: $v start")"
 	t0=$(date +%s.%N)
 	say "hub_portal ${v}_new"
@@ -111,6 +111,12 @@ for v in "${variants[@]}"; do
 	expect "$v o" "mission: $v start" 40 $((starts + 1))
 	case "$v" in
 	vaults)
+		if [[ ${EXPEDITION:-0} == 1 ]]; then
+			say "mission_goto cache"
+			expect "$v cache" "mission: vaults cache_found" 10
+			say "hub_loadout"
+			expect "$v cache" "hub_loadout: .*lightning" 10 2
+		fi
 		say "director_kill target1"; sleep 1; say "mission_status"; sleep 1
 		last "$srv" '^mission: vaults key' | grep -q "ward on" || fail "vaults o: the warded guardian did not hold ($(last "$srv" '^mission: vaults key'))"
 		echo "ok $v o1: the warded death knight survives director_kill ($(last "$srv" '^mission: vaults key'))"
@@ -119,6 +125,10 @@ for v in "${variants[@]}"; do
 		sleep 2; say "mission_goto key"
 		expect "$v o" "mission: vaults key_taken PlayerA" 20
 		echo "ok $v o2: the ogre guardian dropped the key and PlayerA took it"
+		if [[ ${EXPEDITION:-0} == 1 ]]; then
+			say "mission_goto pump"
+			expect "$v charge" "mission: vaults key_charged" 10
+		fi
 		say "director_goto target1"
 		expect "$v o" "mission: vaults ward_broken PlayerA" 20
 		expect "$v o" "mission: vaults return_ambush" 50

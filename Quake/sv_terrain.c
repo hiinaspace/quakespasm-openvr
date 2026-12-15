@@ -2108,6 +2108,9 @@ static qboolean KarstVaultPickups (const int center[3], int dx, int dy, vec3_t o
 	return false;
 }
 
+// Resolved from mandatory pickup pads, which already include the rough-floor fallback.
+static vec3_t expedition_pump, expedition_cache;
+
 static qboolean KarstFullEntities (char *lump, size_t size)
 {
 	terrain_karst_layout_t layout;
@@ -2132,6 +2135,9 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		{KARST_UPPER,60,-60,"item_spikes"}, {KARST_UPPER,-60,-60,"item_health"},
 		{KARST_LOWER,60,-60,"item_spikes"}, {KARST_LOWER,-60,60,"item_rockets"},
 		{KARST_JUNCTION,-60,-60,"item_spikes"}, {KARST_APPROACH,50,-40,"item_health"},
+		{KARST_APPROACH,80,0,"weapon_rocketlauncher"}, {KARST_APPROACH,80,64,"item_rockets"},
+		{KARST_JUNCTION,0,-100,"weapon_supernailgun"}, {KARST_SUPPLY,0,-90,"weapon_lightning"},
+		{KARST_SUPPLY,80,-90,"item_cells"}, {KARST_UPPER,0,-80,"item_cells"},
 	};
 	const size_t required_supplies = 24; // the rows before the pacing round's
 	for (size_t i = 0; i < sizeof (supplies) / sizeof (*supplies); ++i)
@@ -2151,6 +2157,13 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 					continue;
 				return false;
 			}
+		}
+		if (supplies[i].x == 0 && supplies[i].y == 0)
+		{
+			if (supplies[i].where == KARST_JUNCTION)
+				VectorCopy (spot, expedition_pump);
+			if (supplies[i].where == ((terrain_active->seed & 1) ? KARST_SUPPLY : KARST_APPROACH))
+				VectorCopy (spot, expedition_cache);
 		}
 		if (!KarstAppendEntity (lump, size, supplies[i].name, spot, turn, 0, NULL))
 			return false;
@@ -2384,19 +2397,21 @@ static void KarstActivate (void)
 	KarstSpawnPoint (KARST_EXIT, 0, 0, anchors, point);
 	if (!KarstFloor (point, false, spot))
 		Host_Error ("Karst extraction has no floor");
-	const char *model = "progs/suit.mdl";
+	const char *model = UTW_LIFT_MODEL;
 	SV_Precache_Model (model);
 	edict_t *beacon = ED_Alloc ();
 	beacon->v.classname = PR_SetEngineString ("karst_extraction");
 	beacon->v.model = PR_SetEngineString (model);
 	beacon->v.modelindex = SV_ModelIndex (model);
 	beacon->v.effects = EF_DIMLIGHT;
-	spot[2] += 20;
+	spot[2] -= 4; // KarstFloor returns a player origin 26 units above the surface
 	VectorCopy (spot, beacon->v.origin);
 	SV_LinkEdict (beacon, false);
 	karst_beacon = NUM_FOR_EDICT (beacon);
 	Con_Printf (
 		"Karst Survey: targets %d and %d, extraction %d at %.0f %.0f %.0f\n", karst_targets[0], karst_targets[1], karst_beacon, spot[0], spot[1], spot[2]);
+	if (SV_Mission_Type () == MISSION_VAULTS && sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && !strcmp (sv.name, "drgbig"))
+		SV_Mission_ExpeditionSites (expedition_pump, expedition_cache);
 	SV_Mission_KarstActivated (karst_targets, karst_beacon); // a hub variant may make its own objectives of them
 }
 

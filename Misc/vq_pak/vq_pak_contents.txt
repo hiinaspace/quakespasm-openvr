@@ -78,3 +78,4 @@ textures/giant_glacier/titan_stone.png
 textures/giant_glacier/titan_rune.png
 textures/giant_glacier/titan_rune_glow.png
 progs/utw/drill.mdl
+progs/utw/lift.mdl

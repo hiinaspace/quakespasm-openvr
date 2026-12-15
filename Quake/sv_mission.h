@@ -25,6 +25,8 @@ const char *SV_Mission_Name (void);		   // its name for telemetry ("none" outsid
 qboolean	SV_Mission_KarstMap (const char *map); // a shell map other than drgbox that gets a Karst recipe (drgbig)
 // The Karst mission's targets and beacon exist (while the map loads). A variant may set its own targets:
 // the director's objective field and its goto/kill commands follow whatever is written back.
+#define UTW_LIFT_MODEL "progs/utw/lift.mdl"
+void SV_Mission_ExpeditionSites (const float pump[3], const float cache[3]);
 void		SV_Mission_KarstActivated (int targets[2], int beacon);
 void		SV_Mission_PlainActivated (const float start[3]); // a plain drg* cave's entities are placed
 unsigned	SV_Mission_Gate (unsigned dead);					 // the defeated-target mask the variant lets the mission see

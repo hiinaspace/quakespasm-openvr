@@ -412,7 +412,8 @@ void CL_Objective_DrawLine (cb_context_t *cbx)
 		key_dest != key_game)
 		return;
 	char text[OBJ_ACTION_SIZE];
-	if (cl_obj.phase == OBJ_PHASE_KEY_CARRIED && cl_obj.carrier && cl_obj.carrier == cl.viewentity)
+	if (cl_obj.phase == OBJ_PHASE_KEY_CARRIED && cl_obj.carrier && cl_obj.carrier == cl.viewentity &&
+		!(cl_obj.num_targets > 1 && cl_obj.targets[1].type == OBJ_TARGET_DRILL))
 		q_strlcpy (text, "You have the key - go to the blue knight", sizeof (text));
 	else
 		q_strlcpy (text, cl_obj.action, sizeof (text));

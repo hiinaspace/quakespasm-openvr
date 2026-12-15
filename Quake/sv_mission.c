@@ -47,7 +47,8 @@ static cvar_t mission_worm_bursts = {"mission_worm_bursts", "8", CVAR_NONE};	 //
 #define WARD_SOUND	"misc/runekey.wav"
 #define DRILL_MODEL "progs/utw/drill.mdl" // skins: 0 idle, 1 running, 2 stalled; frames 1 and 2 turn the auger
 #define DRILL_SOUND "misc/power.wav"
-#define BEACON_MODEL "progs/suit.mdl"
+#define BEACON_MODEL UTW_LIFT_MODEL
+#define CACHE_MODEL "progs/hyperborea/statue_seal.mdl"
 #define M_SET(v, a, b, c) ((v)[0] = (a), (v)[1] = (b), (v)[2] = (c))
 #define WARD_COLOR	208 // light blue in the Quake palette
 
@@ -60,6 +61,7 @@ static struct
 	double	 started;	  // server time of the first frame with a player
 	int		 reported[MAX_SCOREBOARD];
 	// vaults
+	int      pump, cache; // zero on short runs and after use
 	int		 guardian, warded; // O1 and O2 edicts
 	int		 key;			   // the key on the ground (edict), 0 when nobody dropped one
 	int		 holder;		   // client slot + 1 of the key's carrier, 0 none
@@ -231,6 +233,21 @@ qboolean SV_Mission_KarstMap (const char *map)
  * Vaults: the key and the ward
  * ------------------------------------------------------------------------------------------ */
 
+void SV_Mission_ExpeditionSites (const float pump[3], const float cache[3])
+{
+	M_Precache (DRILL_MODEL);
+	M_Precache (CACHE_MODEL);
+	edict_t *d = M_Marker ("mission_pump", DRILL_MODEL, pump);
+	d->v.origin[2] -= 26;
+	d->v.effects = EF_DIMLIGHT;
+	SV_LinkEdict (d, false);
+	ms.pump = NUM_FOR_EDICT (d);
+	edict_t *s = M_Marker ("mission_cache", CACHE_MODEL, cache);
+	s->v.effects = EF_DIMLIGHT;
+	ms.cache = NUM_FOR_EDICT (s);
+	Con_Printf ("mission: expedition pump %.0f %.0f %.0f cache %.0f %.0f %.0f\n", pump[0], pump[1], pump[2], cache[0], cache[1], cache[2]);
+}
+
 static void Vaults_Activated (int targets[2])
 {
 	ms.guardian = targets[0];
@@ -278,7 +295,10 @@ static void Vaults_TakeKey (int slot)
 		VectorCopy (pl->v.origin, ms.key_from);
 		ms.key_at = qcvm->time;
 	}
-	M_CenterprintAll (va ("%s has the vault key\n\nBring it to the warded death knight.\nSomething stirs on the way back.", svs.clients[slot].name));
+	if (ms.pump)
+		M_CenterprintAll ("Take the key to the drill to charge it.");
+	else
+		M_CenterprintAll (va ("%s has the vault key\n\nBring it to the warded death knight.\nSomething stirs on the way back.", svs.clients[slot].name));
 	M_Note ("key_taken", svs.clients[slot].name);
 }
 
@@ -316,6 +336,45 @@ static void Vaults_BreakWard (const char *why)
 	}
 	M_CenterprintAll ("The ward breaks\n\nDefeat the vault guardian.");
 	M_Note ("ward_broken", why);
+}
+
+static void Vaults_ExpeditionFrame (void)
+{
+	for (int i = 0; i < svs.maxclients && (ms.cache || ms.pump); ++i)
+	{
+		edict_t *pl = M_Player (i);
+		if (!pl)
+			continue;
+		if (ms.cache && M_Dist (pl->v.origin, EDICT_NUM (ms.cache)->v.origin) < 112 &&
+			M_Sight (pl->v.origin, EDICT_NUM (ms.cache)->v.origin))
+		{
+			ED_Free (EDICT_NUM (ms.cache));
+			ms.cache = 0;
+			for (int j = 0; j < svs.maxclients; ++j)
+			{
+				edict_t *mate = M_Player (j);
+				if (mate)
+				{
+					mate->v.items = (int)mate->v.items | IT_LIGHTNING;
+					mate->v.ammo_cells = q_min (100, mate->v.ammo_cells + 24);
+				}
+			}
+			M_Note ("cache_found", "seal");
+			M_CenterprintAll ("Seal rescued!\nLiving crew get seal lightning and 24 cells.");
+		}
+		if (ms.pump && ms.holder == i + 1)
+		{
+			edict_t *pump = EDICT_NUM (ms.pump);
+			vec3_t focus = {pump->v.origin[0], pump->v.origin[1], pump->v.origin[2] + 36};
+			if (M_Dist (pl->v.origin, focus) < 160 && M_Sight (pl->v.origin, focus))
+			{
+				pump->v.skin = 1;
+				ms.pump = 0;
+				M_Note ("key_charged", "drill");
+				M_CenterprintAll ("Key charged!\nBring it to the blue knight.");
+			}
+		}
+	}
 }
 
 static void Vaults_Frame (void)
@@ -357,6 +416,7 @@ static void Vaults_Frame (void)
 				Vaults_TakeKey (i);
 		}
 	}
+	Vaults_ExpeditionFrame ();
 	// the return ambush: released once the carrier has walked away from where the key was taken. After the key
 	// broke the ward it still comes (the guardians can stand close together), measured from where it was used.
 	if (ms.return_armed && !ms.return_sent && (ms.holder || ms.key_used))
@@ -391,7 +451,7 @@ static void Vaults_Frame (void)
 	{
 		edict_t *pl = EDICT_NUM (ms.holder);
 		const vec3_t eye = {pl->v.origin[0], pl->v.origin[1], pl->v.origin[2] + pl->v.view_ofs[2]};
-		if (M_Dist (pl->v.origin, w->v.origin) <= mission_ward_range.value && M_Sight (eye, w->v.origin))
+		if (!ms.pump && M_Dist (pl->v.origin, w->v.origin) <= mission_ward_range.value && M_Sight (eye, w->v.origin))
 			Vaults_BreakWard (svs.clients[ms.holder - 1].name);
 	}
 }
@@ -779,6 +839,9 @@ const char *SV_Mission_Message (unsigned dead, qboolean near)
 	{
 		if ((dead & 3) == 3)
 			return "Both guardians defeated\nGet to the extraction beacon.";
+		if (ms.pump)
+			return dead & 1 ? "Charge the key at the drill before the ward." :
+				ms.cache ? "Defeat the ogre, charge its key at the drill.\nOptional: rescue the seal for lightning." : "Defeat the ogre and charge its key at the drill.";
 		if (near)
 			return ms.ward_on ? "Extraction locked\nDefeat the ogre guardian, carry its key\nto the warded death knight and defeat it."
 							  : "Extraction locked\nThe ward is down: defeat the death knight first.";
@@ -955,7 +1018,13 @@ static void Obj_Build (obj_snapshot_t *o)
 			o->carrier = ms.holder;
 			q_snprintf (o->action, sizeof (o->action), "Escort %.15s to the blue knight", svs.clients[ms.holder - 1].name);
 			Obj_Target (o, OBJ_TARGET_CARRIER, ms.holder, EDICT_NUM (ms.holder)->v.origin);
-			Obj_Target (o, OBJ_TARGET_WARD, ms.warded, EDICT_NUM (ms.warded)->v.origin);
+			if (ms.pump)
+			{
+				q_strlcpy (o->action, "Carry the key to the drill", sizeof (o->action));
+				Obj_EdictTarget (o, OBJ_TARGET_DRILL, ms.pump);
+			}
+			else
+				Obj_Target (o, OBJ_TARGET_WARD, ms.warded, EDICT_NUM (ms.warded)->v.origin);
 		}
 		else if (ms.key)
 		{
@@ -968,6 +1037,11 @@ static void Obj_Build (obj_snapshot_t *o)
 			o->phase = OBJ_PHASE_KEY_GUARDIAN;
 			q_strlcpy (o->action, "Kill the glowing ogre for the key", sizeof (o->action));
 			Obj_EdictTarget (o, OBJ_TARGET_MONSTER, ms.guardian);
+			if (ms.cache)
+			{
+				q_strlcpy (o->action, "Kill ogre / optional: rescue seal", sizeof (o->action));
+				Obj_EdictTarget (o, OBJ_TARGET_RELAY, ms.cache);
+			}
 		}
 		return;
 	}
@@ -1222,6 +1296,10 @@ static void Mission_Goto_f (void)
 	PR_SwitchQCVM (&sv.qcvm);
 	const char *what = Cmd_Argv (1);
 	int			e = !strcmp (what, "key") ? ms.key : !strcmp (what, "ward") ? ms.warded : !strcmp (what, "drill") ? ms.drill : !strcmp (what, "beacon") ? ms.beacon : 0;
+	if (!strcmp (what, "pump"))
+		e = ms.pump;
+	if (!strcmp (what, "cache"))
+		e = ms.cache;
 	if (!strcmp (what, "beacon") && !e)
 		SV_Terrain_KarstState (NULL, NULL, &e);
 	edict_t *pl = M_FirstPlayer (NULL);
