@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "telemetry.h"
 #include "sv_hub.h"
+#include "sv_mission.h"
 #include "terrain.h"
 extern cvar_t sv_autosave, sv_autosave_interval;
 #include "q_ctype.h"
@@ -1726,6 +1727,13 @@ static void Host_Randmap_f (void)
 	}
 }
 
+// Stock saves contain edicts but no mission state or edited terrain. Restoring them
+// into a freshly generated shell can leave the player inside rock or outside the cave.
+static qboolean Host_SoloCaveMission (void)
+{
+	return sv.active && svs.maxclients == 1 && terrain_active && SV_Mission_Type () != MISSION_NONE;
+}
+
 /*
 ==================
 Host_Changelevel_f
@@ -1753,6 +1761,14 @@ static void Host_Changelevel_f (void)
 	if (portal == SV_HUB_HANDLED)
 		return;
 	Host_SavegameDrain ();
+
+	// Stock ClientKill can request the same shell while health is still positive.
+	// A portal can deliberately reuse the shell for a different mission.
+	if (portal == SV_HUB_NOT_PORTAL && Host_SoloCaveMission () && !q_strcasecmp (sv.name, Cmd_Argv (1)))
+	{
+		Cbuf_AddText ("\nrestart\n");
+		return;
+	}
 
 	if (portal == SV_HUB_NOT_PORTAL && autoload.value && sv.lastsave[0] && !q_strcasecmp (sv.name, Cmd_Argv (1)) && current_skill == (int)(skill.value + 0.5) && svs.maxclients == 1 &&
 		!cl.intermission && svs.clients[0].active && (svs.clients[0].edict->v.health <= 0))
@@ -1801,7 +1817,16 @@ static void Host_Restart_f (void)
 		return;
 	Host_SavegameDrain ();
 
-	if (autoload.value && sv.lastsave[0] && q_strcasecmp (Cmd_Argv (1), "noload") && q_strcasecmp (Cmd_Argv (1), "force"))
+	if (Host_SoloCaveMission ())
+	{
+		// Death can queue two restart requests. Sending serverinfo twice breaks signon.
+		if (svs.clients[0].active && !svs.clients[0].spawned)
+			return;
+		// Both the mission and portal flags are consumed during map startup.
+		SV_Hub_PrepareMissionRestart ();
+		Cbuf_AddText ("-use;-jump;-attack\n");
+	}
+	else if (autoload.value && sv.lastsave[0] && q_strcasecmp (Cmd_Argv (1), "noload") && q_strcasecmp (Cmd_Argv (1), "force"))
 	{
 		Cbuf_AddText (va ("-use;-jump;-attack;%sload \"%s\"\n", autofastload.value > 0 ? "fast" : "", sv.lastsave));
 		svs.changelevel_issued = false;
@@ -2934,7 +2959,7 @@ static void Host_SingleplayerAutosaveFrame (void)
 	float health_change, speed, elapsed, score;
 	edict_t *autosave_player = svs.clients[0].edict;
 
-	if (!autosave_player || autosave_player->free || !svs.clients[0].active || !svs.clients[0].spawned ||
+	if (Host_SoloCaveMission () || !autosave_player || autosave_player->free || !svs.clients[0].active || !svs.clients[0].spawned ||
 		sv.paused || sv.nomonsters || deathmatch.value || realtime < sv.autosave.retry_realtime || sv_autosave.value <= 0.0f || sv_autosave_interval.value <= 0.f || svs.maxclients != 1 || autosave_player->v.health <= 0.f || cl.intermission )
 		return;
 

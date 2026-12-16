@@ -229,6 +229,12 @@ Set `terrain_atrium 0` before loading to compare the previous layout.
 Hold jump facing a ledge to mantle, release to cancel. The jetpack is off
 by default across terrain maps.
 
+Solo cave missions restart from the entrance on death. The same mission and
+seed are reused, but progress and terrain edits reset. Automatic saving and
+automatic loading on death are disabled for these missions. Avoid loading
+manual or older cave saves. They lack mission state and terrain edits.
+Run `tests/expedition_restart.sh` with headless sway to check both death paths.
+
 With the usual local run/id1 assets and a build-drg build:
 
     tests/play-expedition.sh 63

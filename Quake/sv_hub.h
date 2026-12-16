@@ -15,6 +15,7 @@ enum
 void SV_Hub_Init (void);
 int	 SV_Hub_Portal (const char *name, char *map, size_t size);
 void SV_Hub_NewMap (void);
+void SV_Hub_PrepareMissionRestart (void);
 void SV_Hub_Frame (void);
 int	 SV_Hub_RunActive (void);		// this level was entered from a hub portal
 void SV_Hub_StartLoadout (void); // after SV_SaveSpawnparms: a portal's level starts everyone on terrain_hub_loadout

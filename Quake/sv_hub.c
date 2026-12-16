@@ -374,6 +374,12 @@ static const char *Hub_FieldString (edict_t *ent, const char *field)
 }
 
 // Called once the map's entities exist: finds the portals and settles whether this is a hub-launched cave.
+void SV_Hub_PrepareMissionRestart (void)
+{
+	hub_run_pending = hub_run;
+	SV_Mission_Prepare (SV_Mission_Type ());
+}
+
 void SV_Hub_NewMap (void)
 {
 	hub_num_portals = 0;
