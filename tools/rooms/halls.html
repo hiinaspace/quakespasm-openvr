@@ -1,0 +1,104 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ice halls · route study</title>
+<style>
+body{background:#0c1620;color:#edf4f6;font:16px system-ui;margin:3vw auto;width:min(94%,1392px)}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+h1{font-size:26px;margin:0} h2{font-size:19px;margin:12px 0 4px} p{margin:5px 0 12px;color:#b5c8d6;font-size:14px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,335px),1fr));gap:16px;margin:20px 0}
+article{background:#132432;padding:0 14px 10px;border-radius:8px}
+canvas{width:100%;display:block;background:#101e29}button{padding:8px;background:#223c50;color:white;border:1px solid #577484;border-radius:5px}
+b{color:#f4be67}i{color:#8ee6ef;font-style:normal}small{color:#adc4d2}
+</style>
+<header><div><h1>Ice halls &nbsp; / &nbsp; route study</h1><p>One entrance and exit. Three ways to cross the same 1,280 × 768 unit volume.</p></div>
+<div><label><input type=checkbox id=ice checked> Fractured margins</label> &nbsp; <button id=roll>Vary cuts</button></div></header>
+<main></main>
+<footer><span><b>●</b> Entry and exit &nbsp; <i>━</i> Protected route &nbsp; · · · Section line</span><small>16 units per cell &nbsp; / &nbsp; schematic occupancy only</small></footer>
+<script>
+const W=80,H=48,Z=29, margin=5;
+const layouts=[
+ ['Island','Split around a pillar. Rejoin behind cover.',[
+ [[0,24,0],[15,24,0],[26,12,0],[48,12,0],[63,24,0],[80,24,0]],
+ [[15,24,0],[27,36,0],[56,36,0],[63,24,0]]]],
+ ['Overpass','Cross the same space at two heights.',[
+ [[0,24,0],[12,24,0],[24,12,0],[40,12,0],[40,36,0],[58,36,0],[68,24,0],[80,24,0]],
+ [[12,24,0],[34,24,10],[46,24,10],[68,24,0]]]],
+ ['Switchback','Climb along the shelf or cut through below.',[
+ [[0,24,0],[12,24,0],[21,13,0],[47,13,10],[57,13,10],[68,24,10],[80,24,10]],
+ [[12,24,0],[22,36,0],[44,36,0],[68,24,10]]]]
+];
+let seed=63;
+const main=document.querySelector('main');
+const cards=layouts.map(([name,caption])=>{
+ const card=document.createElement('article');
+ card.innerHTML='<h2>'+name+'</h2><p>'+caption+'</p><canvas width=800 height=480></canvas><p>Section across the hall</p><canvas width=800 height=212></canvas>';
+ main.append(card);return [...card.querySelectorAll('canvas')].map(c=>c.getContext('2d'));
+});
+function draw([name,caption,paths],index){
+ const [top,side]=cards[index], segments=[];
+ for(const path of paths)for(let i=1;i<path.length;i++){
+  const [x,y,z]=path[i-1], [u,v,w]=path[i],dx=u-x,dy=v-y;
+  if(Math.abs(w-z)>.5*Math.hypot(dx,dy))throw Error('steep ramp');
+  segments.push({x,y,z,dx,dy,dz:w-z});
+ }
+ // Plan each route as an air sweep with a solid subfloor. Merge nearby coplanar sweeps.
+ // Relief may only subtract from the outer margin. Test the protected core after union.
+ const air=Array.from({length:W*H},()=>new Uint8Array(Z));
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  const c=x+y*W,vol=air[c],X=x+.5,Y=y+.5;
+  const cuts=segments.map(({x,y,z,dx,dy,dz})=>{
+    const t=Math.max(0,Math.min(1,((X-x)*dx+(Y-y)*dy)/(dx*dx+dy*dy)));
+    return {d:Math.hypot(X-x-t*dx,Y-y-t*dy),floor:Math.round(z+t*dz)+3};
+  }).sort((a,b)=>a.d-b.d);
+  const primary=cuts[0];
+  const joint=.55*Math.sin((X+Y*.33+seed)*.41)+.45*Math.cos((Y-X*.2-seed)*.63);
+  const reach=margin+(ice.checked?2.2+2*joint:2);
+  const surfaces=[primary];
+  // A stacked crossing has its own lower passage and a three-cell bridge deck.
+  if(index===1 && X>=32 && X<48 && Math.abs(Y-24)<8){
+    surfaces.length=0;
+    surfaces.push({d:Math.abs(Y-24),floor:13},{d:Math.min(Math.abs(X-40),Y<24 && X<40?Y-12:Y>24&&X>40?36-Y:100),floor:3});
+  }
+  for(const {d,floor} of surfaces){
+    if(d>reach)continue;
+    const height=ice.checked?Math.round(11+joint*2+Math.min(2,reach-d)):12;
+    vol.fill(1,floor,Math.min(Z,floor+height));
+  }
+  for(const {d,floor} of surfaces)if(d<=reach)vol.fill(0,floor-3,floor);
+  // Keep crosscuts open at the lower route and test four cells of standing headroom.
+  for(const {d,floor} of surfaces)if(d<=4){
+    if(!vol.slice(floor,floor+4).every(Boolean))throw Error('closed core');
+  }
+  const level=vol[13]&&!vol[12]?13:vol.indexOf(1);
+  const light=level<0?0:Math.min(1,(level-3)/10);
+  top.fillStyle=level<0?'#0c1924':'rgb('+[48+light*75,97+light*81,124+light*84]+')';
+  top.fillRect(10*x,10*y,10,10);
+ }
+ // Test every centerline, including both heights of the crossing, at quarter-cell intervals.
+ for(const {x,y,z,dx,dy,dz} of segments){
+   const steps=Math.ceil(4*Math.hypot(dx,dy));
+   for(let i=0;i<=steps;i++){
+     const t=i/steps, X=Math.min(W-1,Math.floor(x+t*dx)),Y=Math.floor(y+t*dy);
+     const col=air[Y*W+X],f=Math.round(z+t*dz)+3;
+     if(![f-1,f,f+1].some(h=>!col[h-1]&&col.slice(h,h+4).every(Boolean)))
+       throw Error(name+' at '+X+','+Y+' lacks clearance at '+f);
+   }
+ }
+ const line=(ctx,pts,color,width,dash=[])=>{
+  ctx.beginPath();ctx.setLineDash(dash);ctx.strokeStyle=color;ctx.lineWidth=width;
+  pts.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.stroke();
+ };
+ for(const path of paths)line(top,path.map(([x,y])=>[10*x,10*y]),'#a8f6ff',4);
+ for(const x of [12,788]){top.fillStyle='#ffc261';top.beginPath();top.arc(x,240,10,0,7);top.fill()}
+ line(top,[[400,0],[400,480]],'#fbf9d8',3,[8,9]);
+ side.fillStyle='#0c1924';side.fillRect(0,0,800,212);
+ for(let y=0;y<H;y++)for(let z=0;z<Z;z++){
+   const col=air[40+W*y]; if(!col[z])continue;
+   side.fillStyle=col[z-1]?'#37738d':'#a8eff5';side.fillRect(232+7*y,203-7*z,7,7);
+ }
+ side.fillStyle='#bcd3de';side.font='24px sans-serif';side.fillText('N',177,114);side.fillText('S',599,114);
+}
+function render(){layouts.forEach(draw)}
+ice.onchange=render;roll.onclick=()=>{seed++;render()};render();
+</script>
