@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Under the Workshop · Pressure gallery</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0a141e;color:#e6f1f6;font:15px/1.45 system-ui}main{max-width:1220px;margin:auto;padding:25px}header,nav{display:flex;gap:14px;align-items:center;flex-wrap:wrap}header{justify-content:space-between}small{color:#8ed9ce;font-weight:bold;letter-spacing:2px}h1{font-size:30px;margin:2px 0 12px}select,button{background:#183144;color:#f1f9ff;border:1px solid #365569;border-radius:5px;font:inherit;padding:6px 10px}button{cursor:pointer}section{display:grid;grid-template-columns:2.6fr 1fr;gap:24px;margin:18px 0}canvas{display:block;width:100%;border:1px solid #274256}aside{background:#112331;padding:18px;border-radius:6px}p{color:#b7cbd5;margin:8px 0 15px}h2{font-size:17px;margin:0}b{color:#ffcc80}i{color:#79dfcf;font-style:normal}table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:right;border-bottom:1px solid #29404d;padding:8px 0}td:first-child,th:first-child{text-align:left}label{display:flex;align-items:center;gap:6px}input{accent-color:#78dece}footer{color:#8ca9bb;font-size:13px} @media(max-width:850px){section{display:block}aside{margin-top:16px}}
+</style>
+<main><header><div><small>UTW &nbsp; / &nbsp; CAVERN STUDY &nbsp; 03</small><h1>Pressure gallery</h1></div>
+<nav><select id="kit" aria-label="Theme"><option>Workshop</option><option>Agartha</option></select><button id="next">Next seed</button><span id="num"></span></nav></header>
+<nav><label>Solids <select id="count"><option>0</option><option>1</option><option selected>2</option><option>3</option></select></label>
+<label>Threat <select id="threat"><option>East approach</option><option>Overlook</option><option>South flank</option></select></label>
+<label><input type=checkbox checked id="swarm"> Crawlers</label><label><input type=checkbox id="overlay"> Direct fire</label>
+<label><input type=checkbox checked id="routes"> Routes</label></nav>
+<section><div><canvas width=1120 height=720></canvas>
+<p><i>Mint</i> · party loop &nbsp; / &nbsp; <b>Brass</b> · solid cover &nbsp; / &nbsp; <span style="color:#ff9882">➜</span> · swarm &nbsp; / &nbsp; <span style="color:#ffa38b">Coral</span> · direct fire if on</p></div>
+<aside><h2>From throat to open ice</h2>
+<p>Climb the ramp, drop into the basin or circle the drill. The south pocket offers shelter with a single way out.</p>
+<table><thead><tr><th>Probe</th><th>Empty</th><th>Placed</th></tr></thead><tbody></tbody></table>
+<p id="description"></p><h2>Try removing cover</h2><p>Click a brass footprint to breach it. Coral paths climb ledges. Direct fire shows a shooter’s view. Both themes share collision.</p><button id="reset">Restore solids</button></aside></section>
+<footer>Plan view · 1,792 × 1,152 Quake units · 16 units per cell. Height and solid occupancy only. Crawler paths estimate surface distance over floors, steps and solid tops. Ceiling routes and wall traversals are omitted. Links test 3×3 and 5×5 cell footprints. Sectors measure arrivals within 160 units of the drill. No engine physics, AI or timed waves.</footer></main>
+<script>
+const W=112,H=72,N=W*H,at=(x,y)=>y*W+x,XY=i=>[i%W,Math.floor(i/W)],$=id=>document.getElementById(id);
+const canvas=document.querySelector('canvas'),g=canvas.getContext('2d');
+const loop=[[30,36],[44,24],[69,24],[83,36],[70,51],[44,51],[30,36]];
+const points=[[94,35],[61,13],[54,57]],entry=[4,36],exit=[107,35],goal=[57,37];
+let seed=63,floor,placed,removed=new Set(),checks;
+function generate(){
+ const rng=()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296};let s=seed;
+ floor=new Int16Array(N).fill(-99);
+ const a=rng()*7,b=rng()*7;
+ for(let i=0;i<N;i++){
+  const [x,y]=XY(i),rough=1.2*Math.sin(y*.31+a)+1.8*Math.cos(x*.21+b);
+  const rect=(x0,y0,x1,y1)=>x>=x0&&x<=x1&&y>=y0&&y<=y1;
+  // Union of gallery, connectors and a sheltered pocket behind two opposing lips.
+  if(Math.hypot((x-56)/43,(y-36)/25)<1+rough*.023||rect(0,31,35,41)||rect(78,29,111,41)
+    ||rect(48,51,60,64)||rect(43,61,65,68))floor[i]=0;
+  if(rect(15,31,18,34)||rect(43,55,50,59)||rect(59,55,66,59))floor[i]=-99;
+  // Single ascent at the west end and a ten-cell drop along the open edge.
+  if(rect(24,10,72,19))floor[i]=Math.min(10,Math.floor((x-24)/2));
+  if(rect(20,12,25,31))floor[i]=0;
+  if(rect(68,20,72,21))floor[i]=10;
+  if(rect(76,14,82,20)||rect(33,52,37,57))floor[i]=-99;
+ }
+ // Occupied intervals from floor to top. Independent of the client's decoration style.
+ const candidates=[];
+ for(let y=22;y<56;y+=2)for(let x=25;x<90;x+=2){
+  const w=rng()<.5?3:4,h=7-w,z=rng()<.5?6:9;
+  let ok=true;
+  for(let v=y-h-2;v<=y+h+2;v++)for(let u=x-w-2;u<=x+w+2;u++)if(floor[at(u,v)]!==0)ok=false;
+  if(!ok||Math.hypot(x-57,y-37)<9||points.some(([u,v])=>Math.hypot(x-u,y-v)<12))continue;
+  if(loop.slice(1).some(([u,v],k)=>{
+    const [a,b]=loop[k],p=u-a,q=v-b,t=Math.max(0,Math.min(1,((x-a)*p+(y-b)*q)/(p*p+q*q)));
+    return Math.hypot(x-a-t*p,y-b-t*q)<8;
+  }))continue;
+  candidates.push({x,y,w,h,z,roll:rng()});
+ }
+ placed=[];
+ // Greedy search for new shadows on the loop. Reuse samples for all alternatives.
+ const samples=loop.slice(1).flatMap(([u,v],j)=>Array.from({length:6},(_,n)=>loop[j].map((a,k)=>Math.round(a+([u,v][k]-a)*n/6))));
+ for(let k=0;k<3;k++){
+  let best=null,score=-1;
+  for(const c of candidates){
+   if(placed.some(p=>Math.hypot(c.x-p.x,c.y-p.y)<13))continue;
+   const cover=solid([...placed,c]);
+   if(!test(cover,2).linked||!test(cover,1).linked)continue;
+   const paths=swarmPaths(cover);
+   if(paths.some(p=>!isFinite(p.length)))continue;
+   const hits=points.map(p=>samples.reduce((n,q)=>n+Number(!exposed(cover,p,q)),0));
+   // Prefer distinct approach angles at ten cells out. Exposure only breaks close ties.
+   const value=approaches(paths)*10-Math.max(...paths.map(p=>p.length))/320+hits.reduce((n,x)=>n+Math.sqrt(x),0)*.04+c.roll*.09;
+   if(value>score){best=c;score=value}
+  }
+  if(best)placed.push(best);
+ }
+}
+function solid(props){
+ const top=floor.slice();
+ for(const c of props)for(let v=c.y-c.h;v<=c.y+c.h;v++)for(let u=c.x-c.w;u<=c.x+c.w;u++)top[at(u,v)]=c.z;
+ return top;
+}
+function exposed(top,[x,y],[u,v]){
+ const n=Math.max(Math.abs(u-x),Math.abs(v-y))*2;
+ const start=floor[at(x,y)]+3.25,end=floor[at(u,v)]+3.25;
+ // If eye is hidden, torso is hidden too in a floor-to-top height field.
+ for(let k=1;k<n;k++){
+  const t=k/n,i=at(Math.round(x+(u-x)*t),Math.round(y+(v-y)*t));
+  if(top[i]<0||top[i]>=start+(end-start)*t)return false;
+ }
+ return true;
+}
+function test(top,r){
+ const free=new Uint8Array(N);
+ for(let y=r;y<H-r;y++)for(let x=r;x<W-r;x++){
+  const i=at(x,y);if(floor[i]<0)continue;
+  let ok=true;
+  for(let v=-r;v<=r&&ok;v++)for(let u=-r;u<=r;u++){
+   const j=i+v*W+u;
+   if(top[j]<0||top[j]!==floor[j]||top[j]>floor[i]+1){ok=false;break}
+  }
+  free[i]=ok;
+ }
+ const root=at(...entry),seen=new Uint8Array(N),q=[root];seen[root]=1;
+ for(let k=0;k<q.length;k++)for(const d of [-1,1,-W,W]){
+  const i=q[k],j=i+d;if(!seen[j]&&free[j]&&Math.abs(floor[i]-floor[j])<=1){seen[j]=1;q.push(j)}
+ }
+ return {seen,size:q.length,linked:[exit,goal,points[1],[54,64]].every(p=>seen[at(...p)])};
+}
+// Small-agent surface estimate. Ground edges plus vertical distance at steps.
+// Positive props are traversable over the top. There is no ceiling layer in this test.
+function swarmPaths(top){
+ const root=at(...goal), dist=new Float64Array(N).fill(Infinity), prev=new Int32Array(N).fill(-1);
+ dist[root]=0;
+ const queue=[root],pending=new Uint8Array(N);
+ for(let k=0;k<queue.length;k++){
+  const i=queue[k];pending[i]=0;
+  for(const d of [-1,1,W,-W,W-1,W+1,-W-1,-W+1]){
+   const j=i+d;
+   if(j<0||j>=N||top[j]<0||Math.abs(i%W-j%W)>1)continue;
+   const diagonal=Math.abs(d)!==1&&Math.abs(d)!==W;
+   if(diagonal){
+    const side=i+(j%W-i%W),other=j-(j%W-i%W);
+    if(top[side]!==top[i]||top[other]!==top[i]||top[j]!==top[i])continue;
+   }
+   const cost=dist[i]+(diagonal?Math.SQRT2:1)+Math.abs(top[j]-top[i]);
+   if(cost>=dist[j])continue;
+   dist[j]=cost;prev[j]=i;
+   if(!pending[j]){pending[j]=1;queue.push(j)}
+  }
+ }
+ return points.map(p=>{
+  let i=at(...p);const path=[],length=Math.round(dist[i]*16);
+  if(!isFinite(length))return {path,length,sector:-1};
+  while(i!==-1){path.push(XY(i));i=prev[i]}
+  const [u,v]=path.find(([x,y])=>Math.hypot(x-goal[0],y-goal[1])<=10);
+  return {path,length,sector:(Math.round(Math.atan2(v-goal[1],u-goal[0])*4/Math.PI)+8)%8};
+ });
+}
+function approaches(paths){
+ return new Set(paths.filter(p=>p.sector>=0).map(p=>p.sector)).size;
+}
+function draw(){
+ $('num').textContent='Seed '+seed;
+ for(const opt of $("count").options)opt.disabled=+opt.value>placed.length;
+ if(+$("count").value>placed.length)$("count").value=placed.length;
+ const active=placed.slice(0,+$('count').value).filter(c=>!removed.has(c)),top=solid(active),src=points[$('threat').selectedIndex],base=test(floor,1),walk=test(top,1),wide=test(top,2);
+ const baseWide=test(floor,2);
+ let before=0,after=0,total=0;
+ for(let i=0;i<N;i++){
+  const [x,y]=XY(i),lit=walk.seen[i]&&exposed(top,src,[x,y]);
+  if(walk.seen[i]&&base.seen[i]){before+=Number(exposed(floor,src,[x,y]));after+=Number(lit);total++}
+  g.fillStyle=top[i]<0?'#122432':floor[i]===10?'#5699ac':floor[i]>0?'#417686':'#284e60';
+  g.fillRect(x*10,y*10,10,10);
+  if($('overlay').checked&&lit){g.fillStyle='#cd68545e';g.fillRect(x*10,y*10,10,10)}
+ }
+ function line(path,color,width,dash=[]){
+  g.strokeStyle=color;g.lineWidth=width;g.setLineDash(dash);g.beginPath();
+  path.forEach(([x,y],i)=>i?g.lineTo(x*10+5,y*10+5):g.moveTo(x*10+5,y*10+5));g.stroke();g.setLineDash([]);
+ }
+ function tag(x,y,t,col='#f3f6ff'){
+  g.font='bold 18px system-ui';g.textAlign='center';g.lineWidth=5;g.strokeStyle='#102131';g.strokeText(t,x*10,y*10);g.fillStyle=col;g.fillText(t,x*10,y*10)
+ }
+ if($('routes').checked){
+  line(loop,'#91ecdc',4,[9,6]);line([entry,[30,36]],'#91ecdc',4);line([[83,36],exit],'#91ecdc',4);
+  line([[23,35],[23,17],[47,15],[69,15]],'#acdcf4',3);
+  line([[64,16],[64,23]],'#acdcf4',4);line([[63,22],[64,23],[65,22]],'#acdcf4',4);
+ }
+ const ag=$('kit').selectedIndex===1;
+ for(const c of active){
+  const x=(c.x-c.w)*10,y=(c.y-c.h)*10,w=c.w*20+10,h=c.h*20+10;
+  g.fillStyle='#b27938';g.fillRect(x,y,w,h);g.strokeStyle='#ffd793';g.lineWidth=3;
+  g.strokeRect(x+3,y+3,w-6,h-6);
+  if(ag){g.strokeRect(x+13,y+13,w-26,h-26);g.beginPath();g.arc(x+w/2,y+h/2,13,0,7);g.stroke()}
+  else{g.beginPath();g.moveTo(x+4,y+4);g.lineTo(x+w-4,y+h-4);g.moveTo(x+w-4,y+4);g.lineTo(x+4,y+h-4);g.stroke()}
+ }
+ const packs=swarmPaths(top),empty=swarmPaths(floor);
+ if($('swarm').checked)for(const {path} of packs){
+   line(path,'#192431',8);line(path,'#ff9476',4);
+   for(let n=5;n<path.length-4;n+=9){
+     const [x,y]=path[n],[u,v]=path[n+1],a=u-x,b=v-y;
+     line([[x-a-b*.6,y-b+a*.6],[x,y],[x-a+b*.6,y-b-a*.6]],'#ffb697',4);
+   }
+ }
+ for(const [x,y] of points){
+  g.fillStyle=x===src[0]?'#ff9277':'#c4cbd3';g.beginPath();g.arc(x*10+5,y*10+5,9,0,7);g.fill();
+ }
+ tag(9,37,'ENTRY');tag(104,36,'EXIT');tag(56,36,'◎  DRILL','#ffe48e');tag(55,65,'POCKET');tag(53,8,'OVERLOOK  +160');tag(31,13,'RAMP');tag(69,23,'DROP');
+ tag(15,46,'THROAT');tag(85,63,'128 units');line([[81,65],[89,65]],'#b3c8d8',3);
+ const pct=x=>Math.round(x*100/total)+'%',yn=b=>b?'Open':'Cut';
+ document.querySelector('tbody').innerHTML=[['Approach sectors',approaches(empty),approaches(packs)],['Max path (units)',Math.max(...empty.map(p=>p.length)),Math.max(...packs.map(p=>p.length))],['Exposed floor',pct(before),pct(after)],['Walkable cells',base.size,walk.size],['Player links',yn(base.linked),yn(walk.linked)],['Wide links',yn(baseWide.linked),yn(wide.linked)]].map(a=>'<tr>'+a.map(t=>'<td>'+t+'</td>').join('')+'</tr>').join('');
+ $('description').textContent=active.length+' solid '+(ag?'plinths':'crate stacks')+'. Exposure compares the same '+total+' reachable floor samples. Links check exit, drill, ledge and pocket from entry.';
+ const lap=loop.slice(1).every(([x,y],k)=>{
+   const [u,v]=loop[k];
+   for(let t=0;t<=32;t++)if(!walk.seen[at(Math.round(u+(x-u)*t/32),Math.round(v+(y-v)*t/32))])return false;
+   return true;
+ });
+ checks={seed,lap,paths:packs.map(p=>[p.sector,p.length]),before,after,total,walk:walk.size,base:base.size,links:walk.linked&&wide.linked,solids:active.length};
+}
+function start(){removed.clear();generate();draw()}
+$('next').onclick=()=>{seed++;start()};$('reset').onclick=()=>{removed.clear();draw()};
+for(const id of ['kit','swarm','overlay','routes','count','threat'])$(id).onchange=draw;
+canvas.onclick=e=>{const r=canvas.getBoundingClientRect(),x=Math.floor((e.clientX-r.left)*W/r.width),y=Math.floor((e.clientY-r.top)*H/r.height);
+ for(const c of placed.slice(0,+$('count').value))if(Math.abs(c.x-x)<=c.w&&Math.abs(c.y-y)<=c.h)removed.add(c);
+ draw()};
+start();
+</script></html>
