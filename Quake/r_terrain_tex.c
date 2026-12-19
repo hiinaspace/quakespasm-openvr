@@ -2,7 +2,7 @@
  * Terrain look styles: the style table, the procedural texture atlas and the per-style fog.
  * GPL-2.0-or-later, as the rest of the engine.
  *
- * The atlas is generated here at startup, nothing is loaded from disk: one 256x64 row per style,
+ * The default atlas is generated at startup: one 256x64 row per style,
  * four 64x64 tiles per row (wall ice, snow, old ice, emissive mask). Tiles are drawn at one texel
  * per Quake unit and fetched texel-exact in terrain.frag, so they read like the world's own textures.
  */
@@ -363,10 +363,29 @@ static void GenAgartha (int row)
 		}
 }
 
+// Optional client-only Workshop art study. No terrain material IDs or light settings change.
+static void WorkshopTrial (void)
+{
+	FILE *file = NULL;
+	byte row[TA_W * TA_TILE * 4];
+	const qfilesize_t size = COM_FOpenFile ("textures/workshop.rgba", &file, NULL);
+	if (!file)
+		return;
+	if (size == sizeof (row) && fread (row, 1, sizeof (row), file) == sizeof (row))
+	{
+		memcpy (terrain_atlas_data, row, sizeof (row));
+		Con_Printf ("terrain: Workshop trial row loaded\n");
+	}
+	else
+		Con_Printf ("terrain: ignoring invalid Workshop trial row\n");
+	fclose (file);
+}
+
 static void R_TerrainStyle_BuildAtlas (void)
 {
 	memset (terrain_atlas_data, 0, sizeof (terrain_atlas_data));
 	GenWorkshop (0);
+	WorkshopTrial ();
 	GenGlacier (1);
 	GenAgartha (2);
 	terrain_atlas = TexMgr_LoadImage (
