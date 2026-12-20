@@ -873,7 +873,7 @@ typedef struct
 	bool	 shape, braids, decor, windows, rift_galleries, terraces, nooks, formations;
 	double	 half[3]; // region half extents in the layout frame
 	int		 turn;
-	bool     wide_atrium;
+	bool     wide_atrium, doglegs;
 	double   tunnel_scale, gallery_scale, entry_scale;
 	int      hub_override, arrival;
 	bool	 big; // a region wider than drgbox's (the drgbig shell): one more gallery, larger and taller rooms
@@ -1649,6 +1649,20 @@ static void SetNoisy (gprim_t *q, double floor, double amp, double famp, double 
 static void BuildAtrium (groomctx_t *c);
 
 // Each archetype builds its room from primitives in world (layout-frame) coordinates.
+// Small families of chipped fins share a base. Use fixed local offsets so
+// dressing never consumes the generator's route or landmark random stream.
+static void LabFins (gprims_t *l, double x, double y, double z, double yaw, double height)
+{
+	const double u = GCos (yaw), v = GSin (yaw);
+	for (int i = -1; i <= 1; ++i)
+	{
+		const double h = height * (i == 0 ? 1 : i < 0 ? .48 : .69);
+		const double a[3] = {x - i*34*v, y + i*34*u, z-28};
+		const double b[3] = {a[0] + 18*u - i*24*v, a[1] + 18*v + i*24*u, z+h};
+		Clear (Cone (l, 1, a, b, i ? 33 : 49, 6), M_CLEARICE, 5, true);
+	}
+}
+
 // Lab-only arrival studies. Keep the player and pickups at the original anchor.
 // Align the composition to the outbound tunnel, independent of the seed rotation.
 static void LabArrival (groomctx_t *c)
@@ -1668,6 +1682,22 @@ static void LabArrival (groomctx_t *c)
 		for (int i = 0; i < 3; ++i)
 			Clear (Cyl (l, 2, x, y, z + 32 + 152*i, r * (.20 - .012*i), 21), M_ARCHITECTURE, 4, false);
 		Clear (Arc (l, 2, n->x, n->y, r*.61, r*.94, theta + .32, 2.45, z+182, z+182, z+130, z+130), M_ARCHITECTURE, 6, false);
+		// Continue the shelf down to floor level. Low curb lights mark
+		// only its inner edge so the outer lane stays clear.
+		Clear (Arc (l, 2, n->x, n->y, r*.61, r*.90, theta+2.75, 1.1, z+182, z-12, z+130, z-64), M_ARCHITECTURE, 4, false);
+		for (int i = 0; i < 6; ++i)
+		{
+			const double angle = theta + 2.75 + .20*i;
+			Clear (Box (l, 2, n->x + .63*r*GCos (angle), n->y + .63*r*GSin (angle),
+						z+192-35*i, 24, 29, 34, angle, 0, 0), M_ARCHITECTURE, 3, false);
+		}
+		for (int side = -1; side <= 1; side += 2)
+		{
+			const double bx = x - .095*r*u - side*.14*r*v, by = y - .095*r*v + side*.14*r*u;
+			Clear (Box (l, 2, bx, by, z+81, 42, 36, 110, theta, 0, 0), M_ARCHITECTURE, 4, false);
+			Clear (Box (l, 2, bx, by, z+24, 65, 58, 46, theta, 0, 0), M_ARCHITECTURE, 4, false);
+			LabFins (l, bx - 92*u, by - 92*v, z, theta, side < 0 ? 82 : 116);
+		}
 	}
 	else
 	{
@@ -1683,6 +1713,9 @@ static void LabArrival (groomctx_t *c)
 			ramp.mat = M_ARCHITECTURE;
 			PrimPush (l, &ramp);
 			Clear (Cyl (l, 2, x, y, z+74, 68, 98), M_CLEARICE, 6, false);
+			Clear (Box (l, 2, x, y, z+134, 108, 80, 28, yaw, 0, 0), M_ARCHITECTURE, 4, false);
+			Clear (Box (l, 2, x, y, z+17, 90, 88, 40, yaw, 0, 0), M_ARCHITECTURE, 4, false);
+			LabFins (l, x + side*136*dx, y + side*136*dy, z, yaw, 121);
 		}
 	}
 }
@@ -2153,6 +2186,17 @@ static void BuildRoom (groomctx_t *c)
 				Spot (b, x, y, z0);
 				break;
 			}
+		}
+
+	// Stagger cover around gallery margins, away from portals and landings.
+	if (P->arrival && decor && FightArch (n->arche))
+		for (int i = 0; i < 7; ++i)
+		{
+			const double yaw = n->theta + i*G_TAU/7, radius = n->R * (i%2 ? .57 : .73);
+			const double x = n->x + radius*GCos (yaw), y = n->y + radius*GSin (yaw);
+			if (InsideRoom (c, x, y, .82) && SpineClear (&b->spines, x, y, z0, 98) && PortalClear (n, x, y, 112) &&
+				LinesClear (c, x, y, 98) && PlateauClear (c, x, y, 98) && LedgeRampClear (c, x, y, 98))
+				LabFins (prims, x, y, z0, yaw, 76 + (i%3)*39);
 		}
 
 	// glacial topology the formations pass can read: a talus cone of ice debris (it becomes a frozen waterfall) and a
@@ -2922,7 +2966,8 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 	const double s1[2] = {s0[0] - pa->dir[0] * stub, s0[1] - pa->dir[1] * stub}, t1[2] = {t0[0] - pb->dir[0] * stub, t0[1] - pb->dir[1] * stub};
 	double		 plan[8][2] = {{s0[0], s0[1]}, {s1[0], s1[1]}};
 	int			 np = 2, bends[4], nbends = 0;
-	const int	 nbend = !shape ? 0 : e->kind == E_POCKET ? Ri (R, 0, 1) : D < 520 ? Ri (R, 0, 1) : D < 950 ? Ri (R, 1, 2) : Ri (R, 2, 3);
+	const bool detour = P->doglegs && shape && D > 460;
+	const int	 nbend = detour ? (D > 1050 ? 2 : 1) : !shape ? 0 : e->kind == E_POCKET ? Ri (R, 0, 1) : D < 520 ? Ri (R, 0, 1) : D < 950 ? Ri (R, 1, 2) : Ri (R, 2, 3);
 	if (nbend)
 	{
 		double sign = Rsign (R);
@@ -2930,17 +2975,19 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 		{
 			const double f = (i + 1.0) / (nbend + 1) + Rr (R, -0.08, 0.08);
 			const double bx = s1[0] + (t1[0] - s1[0]) * f, by = s1[1] + (t1[1] - s1[1]) * f;
-			const double mags[3] = {Rr (R, 140, 300), 110, 70};
+			const double mags[3] = {detour ? 1.8*r + 96 : Rr (R, 140, 300), detour ? 1.3*r : 110, 70};
 			bool		 ok = false;
 			for (int mi = 0; mi < 3 && !ok; ++mi)
 				for (int si = 0; si < 2 && !ok; ++si)
 				{
-					const double sg = si ? -sign : sign, off = Mind (mags[mi], D * 0.3) * sg, x = bx + lx * off, y = by + ly * off;
-					if (!InOtherRoom (m, e->a, e->b, x, y, 160) && !NearTaken (taken, x, y, 200))
+					const double sg = si ? -sign : sign, off = Mind (mags[mi], D * (detour ? .48 : .3)) * sg, x = bx + lx * off, y = by + ly * off;
+					if (detour && (fabs (x) + r + 96 > P->half[0] || fabs (y) + r + 96 > P->half[1]))
+						continue;
+					if (!InOtherRoom (m, e->a, e->b, x, y, detour ? r + 64 : 160) && !NearTaken (taken, x, y, detour ? 2*r : 200))
 					{
 						plan[np][0] = x, plan[np][1] = y;
 						bends[nbends++] = np++;
-						sign = -sg, ok = true;
+						sign = detour ? sg : -sg, ok = true;
 					}
 				}
 		}
@@ -2957,7 +3004,19 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 	double		 knots[16][2];
 	int			 nk = 0;
 #define KNOT(d, z) (knots[nk][0] = (d), knots[nk][1] = (z), nk++)
-	if (!shape || avail <= need + 40)
+	if (detour && fabs (dz) < 90 && avail > 480)
+	{
+		// Leave an 80-unit landing and keep both approaches below 26 degrees.
+		const double run = (avail - 80) / 2;
+		const double crest = Mind (za, zb) + Mind (200, run * .46);
+		KNOT (0, za);
+		KNOT (lo, za);
+		KNOT (lo + run, crest);
+		KNOT (hi - run, crest);
+		KNOT (hi, zb);
+		KNOT (tot, zb);
+	}
+	else if (!shape || avail <= need + 40)
 	{
 		KNOT (0, za);
 		KNOT (lo, za);
@@ -4249,6 +4308,7 @@ static void Params (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], un
 	P->gallery_scale = 1 + 0.10 * ((features >> KARST_LAB_HALL) & 15);
 	P->entry_scale = 1 + 0.25 * ((features >> KARST_LAB_ENTRY) & 15);
 	P->hub_override = (features >> KARST_LAB_HUB) & 3;
+	P->doglegs = (features >> KARST_LAB_BENDS) & 1;
 	P->arrival = (features >> KARST_LAB_ARRIVAL) & 3;
 	P->big = t->size[0] > 7 || t->size[1] > 7;
 	if (P->big)
@@ -4518,6 +4578,23 @@ static uint32_t AttemptSeed (const gparams_t *P, uint32_t salt)
 // replaces the previous trace. Nothing here participates in the field hash.
 static void TurnXY (int turn, double x, double y, double out[2]);
 
+static void LabChord (terrain_t *t, int turn, const double *a, const double *b)
+{
+	terrain_plan_t *plan = t->plan;
+	if (!plan || plan->num_chords >= 64 || Hyp2 (a[0]-b[0], a[1]-b[1]) < 400)
+		return;
+	for (int i = 0; i < 2; ++i)
+	{
+		const double *p = i ? b : a;
+		double pos[3];
+		TurnXY (turn, p[0], p[1], pos);
+		pos[2] = p[2] + 46;
+		for (int k = 0; k < 3; ++k)
+			plan->chords[plan->num_chords][i][k] = (float)(pos[k] + t->origin[k] + t->size[k] * TERRAIN_CHUNK_UNITS * .5);
+	}
+	++plan->num_chords;
+}
+
 static void LabLine (terrain_t *t, int turn, const double *a, const double *b, uint32_t color, int route)
 {
 	terrain_plan_t *plan = t->plan;
@@ -4554,7 +4631,7 @@ static void LabBounds (terrain_t *t, int turn, double x, double y, double z, dou
 static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 {
 	const int turn = c->P.turn;
-	t->plan->count = 0;
+	t->plan->count = t->plan->num_chords = 0;
 	for (int i = 0; i < c->m.nnodes; ++i)
 	{
 		const gnode_t *n = &c->m.nodes[i];
@@ -4569,6 +4646,8 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 	for (int i = 0; i < c->m.nedges; ++i)
 	{
 		const gtunnel_t *tn = &tunnels[i];
+		if (tn->path.n >= 2)
+			LabChord (t, turn, tn->path.p[0], tn->path.p[tn->path.n-1]);
 		const uint32_t color = c->m.edges[i].kind == E_MAIN ? 0xffbd44ffu : 0xe594ffffu;
 		for (int j = 0; j < tn->spines.n; ++j)
 			LabLine (t, turn, tn->spines.s[j], tn->spines.s[j] + 3, color, 1);
@@ -5288,6 +5367,38 @@ static void CrewTube (groomb_t *b, const double *p, const double *to)
 	Noisy (q, 8 * b->rough, 4, 24, 1, 1);
 }
 
+// Keep emergency repairs straight. Bend planned links away from the map edge.
+static void CrewApproach (const gcave_t *c, groomb_t *b, const double *p, const double *to)
+{
+	if (b->trace)
+		LabChord (b->trace, 0, p, to);
+	const double dx = to[0]-p[0], dy = to[1]-p[1], d = Hyp2 (dx, dy);
+	if (!c->P.doglegs || d < 650)
+	{
+		CrewTube (b, p, to);
+		return;
+	}
+	const double side = (dx*p[1] - dy*p[0] > 0 ? -1 : 1) * Mind (.34, 380/d);
+	const double crest = fabs (p[2]-to[2]) < 80 ? Mind (160, .16*d) : 0;
+	double knots[2][3];
+	for (int i = 0; i < 2; ++i)
+	{
+		const double f = i ? .65 : .35;
+		knots[i][0] = p[0] + f*dx - side*dy;
+		knots[i][1] = p[1] + f*dy + side*dx;
+		knots[i][2] = p[2] + f*(to[2]-p[2]) + crest;
+		for (int k = 0; k < 3; ++k)
+			if (fabs (knots[i][k]) + 192 > c->P.half[k])
+			{
+				CrewTube (b, p, to);
+				return;
+			}
+	}
+	CrewTube (b, p, knots[0]);
+	CrewTube (b, knots[0], knots[1]);
+	CrewTube (b, knots[1], to);
+}
+
 static void CrewConnectors (const gcave_t *c, const terrain_room_t *r, groomb_t *b)
 {
 	static const int pockets[] = {ROOM_PT_PARTY, ROOM_PT_EXIT, ROOM_PT_FRONT0, ROOM_PT_FRONT1};
@@ -5321,9 +5432,9 @@ static void CrewConnectors (const gcave_t *c, const terrain_room_t *r, groomb_t 
 			best = d, near = i;
 		}
 		if (own >= 0 && Dist2 (anchor[own], p) >= 64.0 * 64.0)
-			CrewTube (b, p, anchor[own]);
+			CrewApproach (c, b, p, anchor[own]);
 		if (near >= 0)
-			CrewTube (b, p, anchor[near]);
+			CrewApproach (c, b, p, anchor[near]);
 	}
 }
 

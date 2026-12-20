@@ -3,7 +3,7 @@ static cvar_t lab_finish = {"lab_finish", "2", CVAR_NONE};
 static cvar_t lab_geometry[] = {
 	{"lab_tunnels", "0", CVAR_NONE}, {"lab_gallery", "0", CVAR_NONE},
 	{"lab_entry", "0", CVAR_NONE}, {"lab_hub", "0", CVAR_NONE},
-	{"lab_extra", "0", CVAR_NONE}, {"lab_arrival", "0", CVAR_NONE}
+	{"lab_extra", "0", CVAR_NONE}, {"lab_arrival", "0", CVAR_NONE}, {"lab_bends", "0", CVAR_NONE}
 };
 static const struct lab_setting_s
 {
@@ -21,6 +21,7 @@ static const struct lab_setting_s
 	{"terrain_relief_warp", "Warp", 0, 150, 25},
 	{"terrain_relief_roughness", "Rough", 0, 150, 25},
 	{"terrain_relief_fractures", "Cracks", 0, 1, 1},
+	{"lab_bends", "J Bends", 0, 1, 1},
 	{"r_terrain_style", "Style", 1, 3, 1},
 	{"r_terrain_ambient", "Ambient", 0, .2, .008},
 	{"r_terrain_lamp", "Lamp", 0, 600, 25},
@@ -29,7 +30,7 @@ static const struct lab_setting_s
 	{"r_terrain_model_light", "Models", 0, 1, 1},
 	{"lab_finish", "M Ice", 0, 2, 1},
 };
-enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 11 };
+enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 12 };
 static int lab_row;
 static qboolean lab_enabled, lab_doll, lab_hide, lab_focus, lab_fullbright;
 static float lab_cut = 96, lab_distance = 4900;
@@ -148,6 +149,28 @@ void CL_CaveLabView (void)
 	VectorMA (focus, -lab_distance, forward, r_refdef.vieworg);
 }
 
+// Count direct portal-to-portal shots against the finished field, after
+// room unions and repairs. Ignore short links and embedded endpoints.
+static void Lab_Sightlines (const terrain_t *t)
+{
+	const terrain_plan_t *plan = t->plan;
+	if (!plan)
+		return;
+	int blocked = 0, tested = 0;
+	const float zero[3] = {0};
+	for (int i = 0; i < plan->num_chords; ++i)
+	{
+		const float *a = plan->chords[i][0], *b = plan->chords[i][1];
+		if (Terrain_SampleWorld (t, a) <= 0 || Terrain_SampleWorld (t, b) <= 0)
+			continue;
+		terrain_hit_t hit;
+		++tested;
+		if (Terrain_TraceBox (t, a, zero, zero, b, &hit))
+			++blocked;
+	}
+	Con_Printf ("Lab sightlines: %d/%d long links blocked at eye height\n", blocked, tested);
+}
+
 static void Lab_Frame (void)
 {
 	if (!Lab_Active ())
@@ -166,6 +189,7 @@ static void Lab_Frame (void)
 	if (lab_epoch == terrain_client_epoch)
 		return;
 	lab_epoch = terrain_client_epoch;
+	Lab_Sightlines (terrain_client);
 	static int last_width = 10;
 	lab_distance = CLAMP (200, lab_distance * terrain_client->size[0] / last_width, 17500);
 	last_width = terrain_client->size[0];
@@ -200,6 +224,11 @@ static void Lab_Command (void)
 	const char *op = Cmd_Argv (1);
 	if (!Lab_Active () && (sv.active || cls.state == ca_connected))
 		return;
+	if (!strcmp (op, "bends"))
+	{
+		Cvar_SetValue ("lab_bends", !Cvar_VariableValue ("lab_bends"));
+		op = "build";
+	}
 	if (!strcmp (op, "build"))
 	{
 		if (Lab_Active () && lab_applied[0] == Cvar_VariableValue ("terrain_seed"))
@@ -306,7 +335,7 @@ static void Lab_Draw (cb_context_t *cbx)
 	{
 		float v = Cvar_VariableValue (lab_settings[i].name);
 		char pending = i < LAB_LIVE && v != lab_applied[i] ? '*' : ' ';
-		int y = 16 + i * 8 + (i >= LAB_LIVE ? 10 : 0);
+		int y = 14 + i * 8 + (i >= LAB_LIVE ? 10 : 0);
 		if (i == LAB_LIVE)
 			Draw_String (cbx, 4, y - 10, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
 		if (i >= 1 && i <= 3)

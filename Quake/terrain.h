@@ -61,6 +61,8 @@ typedef struct
 {
 	int count;
 	float entry_yaw;
+	int num_chords;
+	float chords[64][2][3];
 	terrain_line_t lines[TERRAIN_PLAN_LINES];
 } terrain_plan_t;
 
@@ -187,8 +189,8 @@ enum
 {
 	// Private single-player lab fields above the recipe bits. Never accepted from remote servers.
 	KARST_LAB_TUBE = 9, KARST_LAB_HALL = 13, KARST_LAB_ENTRY = 17, KARST_LAB_HUB = 21,
-	KARST_LAB_EXTRA = 23, KARST_LAB_ARRIVAL = 26,
-	KARST_LAB_MASK = (1u << 28) - (1u << 9),
+	KARST_LAB_EXTRA = 23, KARST_LAB_ARRIVAL = 26, KARST_LAB_BENDS = 28,
+	KARST_LAB_MASK = (1u << 29) - (1u << 9),
 	KARST_LAB_CHUNKS = 20,
 	KARST_GLACIER_ATRIUM = 256, // tall, wide expedition atrium (wire version 9)
 	KARST_GLACIER_FOUNDRY = 64,	 // Bell Foundry replaces the holdout's drill gallery (KARST_UPPER)

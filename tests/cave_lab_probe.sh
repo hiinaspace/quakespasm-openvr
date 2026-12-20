@@ -32,17 +32,23 @@ send 'lab clear'
 send screenshot
 send 'lab_tunnels 7;lab_gallery 8;lab_entry 6;lab_extra 2;lab_arrival 1;lab build'
 ready 2
+send 'lab bends'
+ready 3
 send 'lab jump 1'
-send 'lab flare'
+send 'lab flare;lab_finish 0'
+send screenshot
+send 'lab finish'
+send screenshot
+send 'lab finish'
 send screenshot
 send 'lab light'
 send screenshot
 send 'lab_arrival 2;lab build'
-ready 3
+ready 4
 send 'lab jump 1'
 send screenshot
-send 'lab_tunnels 12;lab_gallery 15;lab_entry 12;lab_extra 4;lab build'
-ready 4
+send 'lab_tunnels 12;lab_gallery 15;lab_entry 12;lab_extra 4;lab_bends 0;lab build'
+ready 5
 send 'lab doll;lab overlay;lab cut 4'
 send screenshot
 send 'lab overlay'
@@ -55,9 +61,9 @@ cd "$t"
 grep -q 'terrain_clhash: client 1a34d8dda7c6c8f5' log
 grep -q 'Lab flare 36 at' log
 grep -q '20x20x6 chunks' log
-awk '/^terrain_clhash:/ { n++; if ($3 != $NF) bad++ } END {exit n != 4 || bad}' log
+awk '/^terrain_clhash:/ { n++; if ($3 != $NF) bad++ } END {exit n != 5 || bad}' log
 frames=(id1/*.png)
-[[ ${#frames[@]} == 9 ]]
+[[ ${#frames[@]} == 11 ]]
 # A newly visible chunk can finish relighting a few pixels after setpos.
 # Compare decoded frames. Require a substantial flare change and a near-black
 # difference from baseline after both undo and clear.
@@ -68,7 +74,13 @@ similarity() {
 lit=$(similarity 0 1)
 undo=$(similarity 0 2)
 clear=$(similarity 0 3)
-overlay=$(similarity 7 8)
+overlay=$(similarity 9 10)
+tile=$(similarity 4 5)
+ice=$(similarity 5 6)
+echo "Material PSNR old to tile $tile, tile to ice $ice"
+awk -v t="$tile" -v i="$ice" 'BEGIN {exit !(t<45 && i<45)}'
+awk '/^Lab sightlines:/ {split($3,s,"/"); n++; if(n==2) old=s[1]; if(n==3) bent=s[1]}
+     END {print "Blocked long shots", old, "->", bent; exit !(n==5 && bent+0>old+0)}' log
 echo "PSNR relative to baseline: flare $lit, undo $undo, clear $clear; boxes vs paths $overlay"
 awk -v l="$lit" -v u="$undo" -v c="$clear" -v o="$overlay" 'BEGIN {exit !(l<42 && u>50 && c>50 && o<45)}'
-echo 'PASS: baseline, flare placement/undo/clear, both arrivals, large layout, overlay and client/server hashes'
+echo 'PASS: baseline, flare placement/undo/clear, materials, bends, both arrivals, large layout, overlay and client/server hashes'

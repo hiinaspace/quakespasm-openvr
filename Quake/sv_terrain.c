@@ -230,7 +230,8 @@ static unsigned LabFeatures (void)
 		   (LabSetting ("lab_entry", 12) << KARST_LAB_ENTRY) |
 		   (LabSetting ("lab_hub", 2) << KARST_LAB_HUB) |
 		   (LabSetting ("lab_extra", 4) << KARST_LAB_EXTRA) |
-		   (LabSetting ("lab_arrival", 2) << KARST_LAB_ARRIVAL);
+		   (LabSetting ("lab_arrival", 2) << KARST_LAB_ARRIVAL) |
+		   (LabSetting ("lab_bends", 1) << KARST_LAB_BENDS);
 }
 
 void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t size[3])
