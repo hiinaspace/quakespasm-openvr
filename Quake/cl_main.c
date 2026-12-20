@@ -3597,6 +3597,23 @@ static cvar_t r_terrain_flare_radius = {"r_terrain_flare_radius", "540", CVAR_NO
 static cvar_t r_terrain_flare_strength = {"r_terrain_flare_strength", "0.88", CVAR_NONE}; // above 1 is brighter than white (up to the terrain's 2x overbright); 1.0 before 2026-12-12, with the old falloff
 static cvar_t r_terrain_flare_marker = {"r_terrain_flare_marker", "0.23", CVAR_NONE};
 
+void CL_FlareLight (int key, const float *origin, float burn, float lift)
+{
+	const float radius = CLAMP (0.0f, r_terrain_flare_radius.value, 2048.0f);
+	const float strength = CLAMP (0.0f, r_terrain_flare_strength.value, 4.0f);
+	if (burn > 0.0f && radius > 0.0f && strength > 0.0f)
+	{
+		dlight_t *dl = CL_AllocDlight (key);
+		VectorCopy (origin, dl->origin);
+		dl->origin[2] += lift;
+		dl->radius = radius * burn;
+		dl->color[0] = strength * burn * burn;
+		dl->color[1] = dl->color[0] * 0.53f;
+		dl->color[2] = dl->color[0] * 0.24f;
+		dl->die = cl.time + 0.001;
+	}
+}
+
 qboolean CL_IsTerrainFlare (const entity_t *ent)
 {
 	return (ent->effects & EF_TERRAIN_FLARE) && ent->model &&
@@ -3805,19 +3822,7 @@ void CL_RelinkEntities (void)
 				const float marker = CL_TerrainFlareMarker (ent);
 				ent->alpha = marker > 0.0f ? ENTALPHA_ENCODE (marker) : ENTALPHA_ZERO;
 			}
-			const float radius = CLAMP (0.0f, r_terrain_flare_radius.value, 2048.0f);
-			const float strength = CLAMP (0.0f, r_terrain_flare_strength.value, 4.0f);
-			if (burn > 0.0f && radius > 0.0f && strength > 0.0f)
-			{
-				dl = CL_AllocDlight (i);
-				VectorCopy (ent->origin, dl->origin);
-				dl->origin[2] += 12;
-				dl->radius = radius * burn;
-				dl->color[0] = strength * burn * burn;
-				dl->color[1] = dl->color[0] * 0.53f;
-				dl->color[2] = dl->color[0] * 0.24f;
-				dl->die = cl.time + 0.001;
-			}
+			CL_FlareLight (i, ent->origin, burn, 12);
 		}
 		else if (ent->effects & EF_BRIGHTLIGHT)
 		{

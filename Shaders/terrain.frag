@@ -141,6 +141,19 @@ void main ()
 		vec3 albedo;
 		if ((flags & FLAG_PLAIN) != 0u)
 			albedo = vec3 (0.5);
+		else if (material == 5u)
+		{
+			// Lab arrival structures. Staggered basalt courses, inset brass
+			// joints and small amber survey lamps on vertical faces.
+			vec2 st = uv + vec2 (48.0 * mod (floor (uv.y / 40.0), 2.0), 0.0);
+			vec2 cell = mod (st, vec2 (96.0, 40.0));
+			float edge = min (min (cell.x, 96.0 - cell.x), min (cell.y, 40.0 - cell.y));
+			float grain = Fetch (2, row, texel, lod).g;
+			float tone = float (Hash (uvec3 (ivec2 (floor (st / vec2 (96.0, 40.0))), 21)) & 63u) / 255.0;
+			albedo = vec3 (0.27, 0.36, 0.43) * (0.43 + grain + tone) * mix (0.40, 1.0, smoothstep (1.0, 3.0, edge));
+			if (cell.y < 3.0 && axis != 2u)
+				albedo = vec3 (0.69, 0.43, 0.17);
+		}
 		else if (material == MAT_GINGER)
 		{
 			// gingerbread: baked brown with darker crumb, the odd sugar sprinkle, in every style
@@ -189,6 +202,12 @@ void main ()
 			light = RetroLightQuant (light, dither, level_aa);
 		}
 		color = fullbright ? albedo : albedo * light;
+		if (material == 5u && axis != 2u)
+		{
+			vec2 stud = abs (mod (uv, vec2 (192.0, 40.0)) - vec2 (96.0, 20.0));
+			color += vec3 (1.0, 0.50, 0.11) * (1.0 - smoothstep (4.0, 7.0, max (stud.x * 0.4, stud.y)));
+			color += albedo * 0.14;
+		}
 
 		if ((flags & FLAG_PLAIN) == 0u)
 		{

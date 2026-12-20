@@ -63,9 +63,11 @@ enum
 	M_CLEARICE,
 	M_POOL,
 	M_BEACON,
+	M_ARCHITECTURE,
 	M_ROCK
 };
 static const uint8_t glacier_material[] = {
+	[M_ARCHITECTURE] = TERRAIN_MAT_FILL,
 	[M_ICE] = TERRAIN_MAT_ROCK,		 [M_GRAVEL] = TERRAIN_MAT_DIRT, [M_BLOCK] = TERRAIN_MAT_GOLD,  [M_FILL] = TERRAIN_MAT_DIRT,
 	[M_CLEARICE] = TERRAIN_MAT_GOLD, [M_POOL] = TERRAIN_MAT_GOLD,	[M_BEACON] = TERRAIN_MAT_GOLD, [M_ROCK] = TERRAIN_MAT_GOLD,
 };
@@ -873,7 +875,7 @@ typedef struct
 	int		 turn;
 	bool     wide_atrium;
 	double   tunnel_scale, gallery_scale, entry_scale;
-	int      hub_override;
+	int      hub_override, arrival;
 	bool	 big; // a region wider than drgbox's (the drgbig shell): one more gallery, larger and taller rooms
 } gparams_t;
 
@@ -1062,7 +1064,11 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		if (P->big && n->role == R_GALLERY)
 			n->R *= 1.35 * P->gallery_scale, n->H *= 1.25 * P->gallery_scale;
 		if (n->role == R_ENTRANCE)
+		{
 			n->R *= P->entry_scale, n->H *= P->entry_scale;
+			if (P->arrival)
+				n->R = 720 + 160 * (P->entry_scale - 1), n->H = 540 + 92 * (P->entry_scale - 1);
+		}
 		// Expand the layout footprint before routing the portals and balcony.
 		if (P->wide_atrium && n->role == R_HUB)
 			n->R *= 1.9;
@@ -1643,6 +1649,44 @@ static void SetNoisy (gprim_t *q, double floor, double amp, double famp, double 
 static void BuildAtrium (groomctx_t *c);
 
 // Each archetype builds its room from primitives in world (layout-frame) coordinates.
+// Lab-only arrival studies. Keep the player and pickups at the original anchor.
+// Align the composition to the outbound tunnel, independent of the seed rotation.
+static void LabArrival (groomctx_t *c)
+{
+	const gnode_t *n = c->n;
+	const gportal_t *p = &n->portals[n->view_portal];
+	const double theta = GAtan2 (p->pos[1] - n->y, p->pos[0] - n->x);
+	const double u = GCos (theta), v = GSin (theta), z = c->z0, r = n->R;
+	gprims_t *l = c->prims;
+	if (c->P->arrival == 1)
+	{
+		// Cistern. A collared pier splits the approach. A high annular shelf
+		// against the far wall provides a second, grapple-accessible route.
+		const double x = n->x + u * r * .42, y = n->y + v * r * .42;
+		const double a[3] = {x, y, z - 52}, b[3] = {x, y, z + c->H + 80};
+		Clear (Cone (l, 2, a, b, .16*r, .09*r), M_CLEARICE, 8, false);
+		for (int i = 0; i < 3; ++i)
+			Clear (Cyl (l, 2, x, y, z + 32 + 152*i, r * (.20 - .012*i), 21), M_ARCHITECTURE, 4, false);
+		Clear (Arc (l, 2, n->x, n->y, r*.61, r*.94, theta + .32, 2.45, z+182, z+182, z+130, z+130), M_ARCHITECTURE, 6, false);
+	}
+	else
+	{
+		// Split. The low road passes under a diagonal bridge. Ramps ascend
+		// in opposite directions, leaving the centre clear to circle through.
+		const double yaw = theta + 1.14, dx = GCos (yaw), dy = GSin (yaw);
+		Clear (Box (l, 2, n->x, n->y, z+180, .86*r, 96, 24, yaw, 0, 0), M_ARCHITECTURE, 4, false);
+		for (int side = -1; side <= 1; side += 2)
+		{
+			const double x = n->x + side*.52*r*dx, y = n->y + side*.52*r*dy;
+			const double run = 204 / TAN27;
+			gprim_t ramp = RampMake (c, x - side*dy*(run+82), y + side*dx*(run+82), side*dy, -side*dx, 204, 84, 40);
+			ramp.mat = M_ARCHITECTURE;
+			PrimPush (l, &ramp);
+			Clear (Cyl (l, 2, x, y, z+74, 68, 98), M_CLEARICE, 6, false);
+		}
+	}
+}
+
 static void BuildRoom (groomctx_t *c)
 {
 	const gnode_t	*n = c->n;
@@ -2074,6 +2118,8 @@ static void BuildRoom (groomctx_t *c)
 		gprim_t		*q = Cone (prims, 0, a, e, 110, 80);
 		Noisy (q, wall_amp, 0, 40, 1, 1);
 		q->shaft = true;
+		if (P->arrival)
+			LabArrival (c);
 		break;
 	}
 	case A_EXTRACTION:
@@ -4199,13 +4245,22 @@ static void Params (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], un
 		P->half[a] = t->size[a] * TERRAIN_CHUNK_UNITS / 2.0;
 	// Only a region wider than drgbox's 7 chunks (the holdout's drgbig shell) changes: drgbox caves stay as they were.
 	P->wide_atrium = (features & KARST_GLACIER_ATRIUM) != 0;
-	P->tunnel_scale = 1 + 0.25 * ((features >> 9) & 3);
-	P->gallery_scale = 1 + 0.10 * ((features >> 11) & 3);
-	P->entry_scale = 1 + 0.25 * ((features >> 13) & 3);
-	P->hub_override = (features >> 15) & 3;
+	P->tunnel_scale = 1 + 0.25 * ((features >> KARST_LAB_TUBE) & 15);
+	P->gallery_scale = 1 + 0.10 * ((features >> KARST_LAB_HALL) & 15);
+	P->entry_scale = 1 + 0.25 * ((features >> KARST_LAB_ENTRY) & 15);
+	P->hub_override = (features >> KARST_LAB_HUB) & 3;
+	P->arrival = (features >> KARST_LAB_ARRIVAL) & 3;
 	P->big = t->size[0] > 7 || t->size[1] > 7;
 	if (P->big)
 		P->galleries = 4;
+	// Eight galleries + hub, entry, exit and one pocket fill GMAX_NODES.
+	const int extra = (features >> KARST_LAB_EXTRA) & 7;
+	P->galleries += extra > 4 ? 4 : extra;
+	if (extra)
+	{
+		P->loops += extra >= 3 ? 2 : 1;
+		P->tiers += extra >= 3;
+	}
 	if (P->turn & 1)
 	{
 		const double h = P->half[0];
@@ -4459,6 +4514,67 @@ static uint32_t AttemptSeed (const gparams_t *P, uint32_t salt)
 	return P->attempt ? Hash32 (s, 0x51ce0000u + P->attempt) : s;
 }
 
+// Optional lab wireframe, recorded from the geometry being stamped. Each retry
+// replaces the previous trace. Nothing here participates in the field hash.
+static void TurnXY (int turn, double x, double y, double out[2]);
+
+static void LabLine (terrain_t *t, int turn, const double *a, const double *b, uint32_t color, int route)
+{
+	terrain_plan_t *plan = t->plan;
+	if (!plan || plan->count >= TERRAIN_PLAN_LINES)
+		return;
+	terrain_line_t *line = &plan->lines[plan->count++];
+	line->color = color;
+	line->route = route;
+	for (int i = 0; i < 2; ++i)
+	{
+		const double *p = i ? b : a;
+		double xy[2];
+		TurnXY (turn, p[0], p[1], xy);
+		for (int k = 0; k < 3; ++k)
+			line->p[i][k] = (float)((k == 2 ? p[2] : xy[k]) + t->origin[k] + t->size[k] * TERRAIN_CHUNK_UNITS * 0.5);
+	}
+}
+
+static void LabBounds (terrain_t *t, int turn, double x, double y, double z, double rx, double ry, double h, double theta, uint32_t color)
+{
+	double corners[8][3];
+	for (int i = 0; i < 8; ++i)
+	{
+		const double u = i & 1 ? rx : -rx, v = i & 2 ? ry : -ry;
+		corners[i][0] = x + GCos (theta) * u - GSin (theta) * v;
+		corners[i][1] = y + GSin (theta) * u + GCos (theta) * v;
+		corners[i][2] = z + (i & 4 ? h : 0);
+		for (int bit = 1; bit <= 4; bit *= 2)
+			if (i & bit)
+				LabLine (t, turn, corners[i ^ bit], corners[i], color, 0);
+	}
+}
+
+static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
+{
+	const int turn = c->P.turn;
+	t->plan->count = 0;
+	for (int i = 0; i < c->m.nnodes; ++i)
+	{
+		const gnode_t *n = &c->m.nodes[i];
+		if (n->role == R_ENTRANCE)
+		{
+			const gportal_t *p = &n->portals[n->view_portal];
+			t->plan->entry_yaw = (float)(GAtan2 (p->pos[1] - n->y, p->pos[0] - n->x) * 180 / G_PI + turn * 90);
+		}
+		const uint32_t color = n->role == R_ENTRANCE ? 0x64ff87ffu : n->role == R_EXTRACTION ? 0xff7088ffu : 0x53bfffffu;
+		LabBounds (t, turn, n->x, n->y, n->z0, n->R * n->ax, n->R * n->ay, n->H, n->theta, color);
+	}
+	for (int i = 0; i < c->m.nedges; ++i)
+	{
+		const gtunnel_t *tn = &tunnels[i];
+		const uint32_t color = c->m.edges[i].kind == E_MAIN ? 0xffbd44ffu : 0xe594ffffu;
+		for (int j = 0; j < tn->spines.n; ++j)
+			LabLine (t, turn, tn->spines.s[j], tn->spines.s[j] + 3, color, 1);
+	}
+}
+
 static void BuildAttempt (terrain_t *t, gcave_t *c)
 {
 	gmission_t		*m = &c->m;
@@ -4516,6 +4632,8 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 		free (extra.v);
 	}
 	Stamp (t, &G, P->turn);
+	if (t->plan)
+		LabPlan (t, c, tunnels);
 
 	free (G.f);
 	free (G.mat);
@@ -4537,7 +4655,7 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 	}
 }
 
-static void TurnXY (int turn, double x, double y, double out[2]);
+
 // sv_terrain.c's KarstFloor for an item: a 32-unit box from 58 above the point finds a floor within 96 below it
 static bool AnchorFloorOk (const terrain_t *t, const float p[3])
 {
@@ -4634,6 +4752,7 @@ typedef struct
 	grng_t			R;
 	double			rough;
 	terrain_room_t *out;
+	terrain_t *trace;
 } groomb_t;
 
 static void RxPt (const grx_t *x, double u, double v, double *X, double *Y)
@@ -5162,6 +5281,8 @@ static void CrewAnchors (gcave_t *c, const terrain_room_t *r)
 // the cave did around the hall. A nearest-anchor tunnel that would cross the hall is not dug.
 static void CrewTube (groomb_t *b, const double *p, const double *to)
 {
+	if (b->trace)
+		LabLine (b->trace, 0, p, to, 0xffff78ffu, 1);
 	const double A[3] = {p[0], p[1], p[2] + 40}, B[3] = {to[0], to[1], to[2] + 40};
 	gprim_t		*q = OTubeF (&b->prims, A, B, p[2], to[2], 84, 116);
 	Noisy (q, 8 * b->rough, 4, 24, 1, 1);
@@ -5244,6 +5365,7 @@ static void CrewRepair (terrain_t *t, const gcave_t *c, const terrain_room_t *r,
 		int cut = 0;
 		groomb_t b;
 		memset (&b, 0, sizeof (b));
+		b.trace = t->plan ? t : NULL;
 		if (stand[KARST_START] >= 0)
 		{
 			Terrain_NavFlood (&nav, 0, &stand[KARST_START], 1, dist);
@@ -5294,6 +5416,12 @@ static void CrewStamp (terrain_t *t, const gcave_t *c, const gcrew_t *plan, cons
 	double		   bb[6];
 	RoomBuild (t, plan->kind, plan->variant, plan->at, relief, &r, &b, &P, bb); // the plan already checked the fit
 	{
+		if (t->plan)
+		{
+			const double *d = r.bounds;
+			LabBounds (t, 0, (d[0]+d[3])/2, (d[1]+d[4])/2, d[2], (d[3]-d[0])/2, (d[4]-d[1])/2, d[5]-d[2], 0, 0xff79d9ffu);
+			b.trace = t;
+		}
 		CrewConnectors (c, &r, &b);
 		for (int i = 0; i < b.prims.n; ++i)
 			for (int a = 0; a < 3; ++a)

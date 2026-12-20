@@ -162,8 +162,49 @@ static unsigned KarstFeatureMask (void)
 
 static void WalkReset (void);
 
+// The lab has exactly one local client. Give it a private, pre-edit copy so a
+// large preview does not pay for the full SDF and navigation retries twice.
+static terrain_t *lab_base;
+
+terrain_t *SV_Terrain_TakeLabBase (const int32_t origin[3], const int32_t size[3], uint32_t seed, uint64_t hash)
+{
+	terrain_t *base = lab_base;
+	if (!base || seed != base->seed || hash != sv_terrain_base_hash ||
+		memcmp (origin, base->origin, sizeof (base->origin)) || memcmp (size, base->size, sizeof (base->size)))
+		return NULL;
+	lab_base = NULL;
+	return base;
+}
+
+static void LabSnapshot (terrain_t *t)
+{
+	terrain_t *base = Terrain_Create (t->origin, t->size, t->seed);
+	for (int i = 0; i < t->size[0] * t->size[1] * t->size[2]; ++i)
+	{
+		const terrain_chunk_t *src = &t->chunks[i];
+		terrain_chunk_t *dst = &base->chunks[i];
+		dst->uniform_sdf = src->uniform_sdf;
+		if (!src->sdf)
+			continue;
+		dst->sdf = malloc (TERRAIN_CHUNK_CELLS);
+		dst->mat = malloc (TERRAIN_CHUNK_CELLS);
+		if (!dst->sdf || !dst->mat)
+		{
+			Terrain_Free (base);
+			return;
+		}
+		memcpy (dst->sdf, src->sdf, TERRAIN_CHUNK_CELLS);
+		memcpy (dst->mat, src->mat, TERRAIN_CHUNK_CELLS);
+	}
+	base->plan = t->plan;
+	t->plan = NULL;
+	lab_base = base;
+}
+
 void SV_Terrain_Clear (void)
 {
+	Terrain_Free (lab_base);
+	lab_base = NULL;
 	SV_Terrain_WormReset ();
 	SV_Terrain_IceReset ();
 	SV_Terrain_LavaReset ();
@@ -174,6 +215,22 @@ void SV_Terrain_Clear (void)
 	sv_terrain_num_ops = 0;
 	++terrain_epoch;
 	WalkReset ();
+}
+
+static unsigned LabSetting (const char *name, int maximum)
+{
+	const float v = Cvar_VariableValue (name);
+	return isfinite (v) ? (unsigned)CLAMP (0, v, maximum) : 0;
+}
+
+static unsigned LabFeatures (void)
+{
+	return (LabSetting ("lab_tunnels", 12) << KARST_LAB_TUBE) |
+		   (LabSetting ("lab_gallery", 15) << KARST_LAB_HALL) |
+		   (LabSetting ("lab_entry", 12) << KARST_LAB_ENTRY) |
+		   (LabSetting ("lab_hub", 2) << KARST_LAB_HUB) |
+		   (LabSetting ("lab_extra", 4) << KARST_LAB_EXTRA) |
+		   (LabSetting ("lab_arrival", 2) << KARST_LAB_ARRIVAL);
 }
 
 void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t size[3])
@@ -207,13 +264,8 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 					sv_karst_features |= KARST_GLACIER_ATRIUM;
 				if ((sv_karst_features & KARST_GLACIER_ATRIUM) && svs.maxclients == 1 && COM_CheckParm ("-cavelab"))
 				{
-					const char *names[] = {"lab_tunnels", "lab_gallery", "lab_entry", "lab_hub"};
-					for (int i = 0; i < 4; ++i)
-					{
-						float v = Cvar_VariableValue (names[i]);
-						if (isfinite (v))
-							sv_karst_features |= (unsigned)CLAMP (0, v, 3) << (9 + i * 2);
-					}
+					sv_karst_features |= LabFeatures ();
+					t->plan = calloc (1, sizeof (*t->plan));
 				}
 				Terrain_GenerateKarstGlacier (t, sv_relief, sv_karst_features);
 				if (sv_karst_features & KARST_GLACIER_ROOMS)
@@ -265,6 +317,8 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 	memset (sv_terrain_step_stats, 0, sizeof (sv_terrain_step_stats));
 	sv_terrain_sniff_state = 0;
 	sv_terrain_base_hash = Terrain_Hash (t);
+	if (t->plan)
+		LabSnapshot (t);
 	Con_Printf (
 		"terrain: seed %u, %dx%dx%d chunks, %d ice features, generate %.1f ms, hash %016llx\n", seed, size[0], size[1], size[2], ice,
 		(Sys_DoubleTime () - start) * 1000.0, (unsigned long long)sv_terrain_base_hash);
@@ -309,6 +363,16 @@ void SV_Terrain_NewMap (void)
 		const int	least = i == 2 ? DRG_SIZE_Z : DRG_SIZE_X;
 		size[i] = CLAMP (least, (int)ceilf ((extent + 2 * TERRAIN_CELL) / TERRAIN_CHUNK_UNITS), DRG_SIZE_MAX);
 		center[i] = (qcvm->worldmodel->mins[i] + qcvm->worldmodel->maxs[i]) * 0.5f;
+	}
+	// The private lab BSP has headroom for a 20x20x6 region. Preserve the
+	// original grid (and hashes) at the old settings, paying for growth only as needed.
+	if (svs.maxclients == 1 && COM_CheckParm ("-cavelab") && !strcmp (sv.name, "drgbig"))
+	{
+		int hall = LabSetting ("lab_gallery", 15), entry = LabSetting ("lab_entry", 12);
+		int extra = LabSetting ("lab_extra", 4);
+		int growth = q_max (0, hall - 3) + extra * 2 + q_max (0, entry - 3) / 3;
+		size[0] = size[1] = q_min (KARST_LAB_CHUNKS, 10 + (growth + 1) / 2);
+		size[2] = (hall > 7 || entry > 6 || LabSetting ("lab_arrival", 2)) ? 6 : 5;
 	}
 	// drgarena* maps are for tests and pictures: a flat terrain floor at world height 0 instead of a
 	// cave, and nothing moved or added at random (tests place what they need: terrain_spawnenemy)

@@ -50,8 +50,23 @@ typedef struct
 	uint8_t	 dirty;
 } terrain_chunk_t;
 
+#define TERRAIN_PLAN_LINES 8192
 typedef struct
 {
+	float p[2][3];
+	uint32_t color;
+	int route;
+} terrain_line_t;
+typedef struct
+{
+	int count;
+	float entry_yaw;
+	terrain_line_t lines[TERRAIN_PLAN_LINES];
+} terrain_plan_t;
+
+typedef struct
+{
+	terrain_plan_t *plan; // optional generation trace, local lab client only
 	int32_t			 origin[3]; // world position of sample (0,0,0), Quake units
 	int32_t			 size[3];	// chunks per axis
 	uint32_t		 seed;
@@ -170,7 +185,11 @@ void Terrain_GenerateKarstVaults (terrain_t *t, const int relief[RELIEF_PARAM_CO
 #define TERRAIN_KARST_ATRIUM_VERSION 9
 enum
 {
-	KARST_LAB_MASK = 255u << 9, // eight private bits, single-player -cavelab only
+	// Private single-player lab fields above the recipe bits. Never accepted from remote servers.
+	KARST_LAB_TUBE = 9, KARST_LAB_HALL = 13, KARST_LAB_ENTRY = 17, KARST_LAB_HUB = 21,
+	KARST_LAB_EXTRA = 23, KARST_LAB_ARRIVAL = 26,
+	KARST_LAB_MASK = (1u << 28) - (1u << 9),
+	KARST_LAB_CHUNKS = 20,
 	KARST_GLACIER_ATRIUM = 256, // tall, wide expedition atrium (wire version 9)
 	KARST_GLACIER_FOUNDRY = 64,	 // Bell Foundry replaces the holdout's drill gallery (KARST_UPPER)
 	KARST_GLACIER_VIADUCT = 128, // Split Viaduct replaces the survey's junction gallery
@@ -303,12 +322,15 @@ int	 Terrain_NavStepCost (const terrain_nav_t *nav, int from, int to);
 void Terrain_OpPack (const terrain_op_t *op, uint8_t out[TERRAIN_OP_BYTES]);
 void Terrain_OpUnpack (const uint8_t in[TERRAIN_OP_BYTES], terrain_op_t *op);
 
+terrain_t *SV_Terrain_TakeLabBase (const int32_t origin[3], const int32_t size[3], uint32_t seed, uint64_t hash);
 extern terrain_t *terrain_active; // the server's region
 extern unsigned	  terrain_epoch; // changes whenever terrain_active is replaced or freed
 extern terrain_t *terrain_client;		// the client's copy, built from the server's seed and op log (cl_terrain.c); what is drawn
 extern unsigned	  terrain_client_epoch; // changes whenever terrain_client is replaced or freed
 extern terrain_t *terrain_pmove;		// whichever of the two the running player move collides with
 float			  Terrain_PmoveWalkNormal (void);
+void CL_FlareLight (int key, const float *origin, float burn, float lift);
+int CL_CaveLabOverlay (void);
 void CL_CaveLabView (void);
 qboolean CL_CaveLabFullbright (void);
 qboolean CL_CaveLabCut (float *cut);

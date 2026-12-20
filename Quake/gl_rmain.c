@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_vrik_render.h"
 #include "vr_weapon_menu.h"
 #include "objective.h"
+#include "terrain.h"
 #include "voice.h"
 
 #include <float.h>
@@ -2339,6 +2340,29 @@ can be found while it is inside the rock (listen server only; a debug view)
 int	 SV_Terrain_WormPoints (float (*out)[3], int max);
 cvar_t r_terrain_worm_xray = {"r_terrain_worm_xray", "0", CVAR_NONE};
 
+static void R_CaveLabPlan (cb_context_t *cbx)
+{
+	const int mode = CL_CaveLabOverlay ();
+	if (!mode || !terrain_client || !terrain_client->plan || !terrain_client->plan->count)
+		return;
+	const terrain_plan_t *plan = terrain_client->plan;
+	VkBuffer buffer;
+	VkDeviceSize offset;
+	basicvertex_t *v = (basicvertex_t *)R_VertexAllocate (plan->count * 2 * sizeof (*v), &buffer, &offset);
+	int k = 0;
+	for (int i = 0; i < plan->count; ++i)
+	{
+		const terrain_line_t *l = &plan->lines[i];
+		if (mode == 2 && !l->route)
+			continue;
+		for (int j = 0; j < 2; ++j)
+			R_FillDebugVertex (&v[k++], l->p[j], l->color);
+	}
+	R_BindPipeline (cbx, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan_globals.debug_lines_pipeline[cbx->pipeline_variant]);
+	vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &buffer, &offset);
+	vulkan_globals.vk_cmd_draw (cbx->cb, k, 1, 0, 0);
+}
+
 static void R_ShowTerrainWorm (cb_context_t *cbx)
 {
 	float pts[32][3];
@@ -3294,6 +3318,7 @@ static void R_DrawViewModelTask (void *unused)
 	R_ShowPointFile (cbx);
 	R_DrawTerrain (cbx);
 	R_ShowTerrainWorm (cbx);
+	R_CaveLabPlan (cbx);
 	R_DrawFBTCalibrationVisuals (cbx);
 
 	if (vulkan_globals.stereo_active)

@@ -56,7 +56,7 @@ static void CL_Terrain_Init_f (void)
 	{
 		origin[a] = atoi (Cmd_Argv (2 + a));
 		size[a] = atoi (Cmd_Argv (5 + a));
-		if (size[a] < 1 || size[a] > 12 || abs (origin[a]) > 65536)
+		if (size[a] < 1 || size[a] > ((a < 2 && sv.active && svs.maxclients == 1 && COM_CheckParm ("-cavelab")) ? KARST_LAB_CHUNKS : 12) || abs (origin[a]) > 65536)
 		{
 			Con_Warning ("terrain_init: bad region size from server\n");
 			return;
@@ -122,9 +122,15 @@ static void CL_Terrain_Init_f (void)
 			}
 			vault_options[i] = (int)value;
 		}
-	terrain_t *t = Terrain_Create (origin, size, seed);
+	const qboolean local_lab = wide && sv.active && svs.maxclients == 1 && COM_CheckParm ("-cavelab");
+	terrain_t *base = local_lab ? SV_Terrain_TakeLabBase (origin, size, seed, strtoull (Cmd_Argv (11), NULL, 16)) : NULL;
+	terrain_t *t = base ? base : Terrain_Create (origin, size, seed);
+	if (local_lab && !base)
+		t->plan = calloc (1, sizeof (*t->plan));
 	const int arena_floor = argc == 11 ? atoi (Cmd_Argv (10)) : -1;
-	if (arena_floor >= 0 && arena_floor <= size[2] * TERRAIN_CHUNK)
+	if (base)
+		Con_Printf ("Lab: reusing local pre-edit field\n");
+	else if (arena_floor >= 0 && arena_floor <= size[2] * TERRAIN_CHUNK)
 		Terrain_GenerateFlat (t, arena_floor); // a debug arena's flat floor
 	else if (recipe == TERRAIN_KARST_GLACIER_VERSION)
 		Terrain_GenerateKarstGlacier (t, relief, features);

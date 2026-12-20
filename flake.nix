@@ -55,7 +55,7 @@
               mainProgram = "vkquake";
             };
           };
-        in { inherit steamaudio; default = game; vkquake-vr = game; };
+        in { inherit steamaudio; lab-qbsp = pkgs.ericw-tools; default = game; vkquake-vr = game; };
     in {
       packages = forEachSystem packagesFor;
       devShells = forEachSystem (system:

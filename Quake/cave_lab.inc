@@ -1,7 +1,8 @@
 // Desktop-only inspection tools. Enabled explicitly at startup in a private game directory.
 static cvar_t lab_geometry[] = {
 	{"lab_tunnels", "0", CVAR_NONE}, {"lab_gallery", "0", CVAR_NONE},
-	{"lab_entry", "0", CVAR_NONE}, {"lab_hub", "0", CVAR_NONE}
+	{"lab_entry", "0", CVAR_NONE}, {"lab_hub", "0", CVAR_NONE},
+	{"lab_extra", "0", CVAR_NONE}, {"lab_arrival", "0", CVAR_NONE}
 };
 static const struct lab_setting_s
 {
@@ -9,11 +10,13 @@ static const struct lab_setting_s
 	float lo, hi, step;
 } lab_settings[] = {
 	{"terrain_seed", "Seed", 1, 80, 1},
-	{"lab_tunnels", "Tube %", 0, 3, 1},
-	{"lab_gallery", "Hall %", 0, 3, 1},
-	{"lab_entry", "Entry %", 0, 3, 1},
+	{"lab_tunnels", "Tube %", 0, 12, 1},
+	{"lab_gallery", "Hall %", 0, 15, 1},
+	{"lab_entry", "Entry %", 0, 12, 1},
 	{"lab_hub", "Hub", 0, 2, 1},
 	{"terrain_karst_room", "Room", 0, 2, 1},
+	{"lab_extra", "Halls", 0, 4, 1},
+	{"lab_arrival", "Start", 0, 2, 1},
 	{"terrain_relief_warp", "Warp", 0, 150, 25},
 	{"terrain_relief_roughness", "Rough", 0, 150, 25},
 	{"terrain_relief_fractures", "Cracks", 0, 1, 1},
@@ -24,10 +27,10 @@ static const struct lab_setting_s
 	{"r_terrain_props", "Props", 0, 1, 1},
 	{"r_terrain_model_light", "Models", 0, 1, 1},
 };
-enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 9 };
+enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 11 };
 static int lab_row;
 static qboolean lab_enabled, lab_doll, lab_hide, lab_focus, lab_fullbright;
-static float lab_cut = 96, lab_distance = 4300;
+static float lab_cut = 96, lab_distance = 4900;
 static unsigned lab_epoch;
 static float lab_applied[LAB_LIVE];
 static char lab_return[160];
@@ -37,6 +40,75 @@ static int lab_points[KARST_CAMPAIGN_ANCHORS][3];
 static qboolean Lab_Active (void)
 {
 	return lab_enabled && sv.active && svs.maxclients == 1 && terrain_client && (lab_features & KARST_GLACIER_ATRIUM) && cls.signon == SIGNONS && !cls.demoplayback;
+}
+
+static int lab_overlay;
+static vec3_t *lab_lights;
+static int lab_count, lab_capacity;
+
+int CL_CaveLabOverlay (void)
+{
+	return lab_overlay && Lab_Active () ? lab_overlay : 0;
+}
+
+static void Lab_PlaceLight (void)
+{
+	vec3_t f, right, up, end;
+	const vec3_t mins = {-2,-2,-2}, maxs = {2,2,2};
+	terrain_hit_t hit;
+	AngleVectors (cl.viewangles, f, right, up);
+	VectorMA (r_refdef.vieworg, 16384, f, end);
+	if (!Terrain_TraceBox (terrain_client, r_refdef.vieworg, mins, maxs, end, &hit) || hit.startsolid)
+		return;
+	if (lab_count == lab_capacity)
+	{
+		int capacity = lab_capacity ? lab_capacity * 2 : 64;
+		vec3_t *lights = realloc (lab_lights, capacity * sizeof (*lights));
+		if (!lights)
+			return;
+		lab_lights = lights;
+		lab_capacity = capacity;
+	}
+	vec3_t contact;
+	VectorMA (r_refdef.vieworg, hit.fraction * 16384, f, contact);
+	VectorMA (contact, 14, hit.normal, lab_lights[lab_count]);
+	++lab_count;
+	Con_Printf ("Lab flare %d at %.0f %.0f %.0f\n", lab_count, contact[0], contact[1], contact[2]);
+}
+
+// Keep every placement. Only the nearest lights consume the finite client pool.
+// Frozen time never expires stale slots, so explicitly release any no longer used.
+static void Lab_Lights (void)
+{
+	enum { BUDGET = MAX_DLIGHTS / 2, KEY = -74000 };
+	static int previous;
+	int count = 0, nearest[BUDGET];
+	float dist[BUDGET];
+	if (!lab_doll)
+		for (int i = 0; i < lab_count; ++i)
+		{
+			vec3_t delta;
+			VectorSubtract (lab_lights[i], cl.entities[cl.viewentity].origin, delta);
+			float d = DotProduct (delta, delta);
+			int j = count;
+			if (j == BUDGET && d >= dist[j-1])
+				continue;
+			while (j > 0 && d < dist[j-1])
+			{
+				if (j < BUDGET)
+					dist[j] = dist[j-1], nearest[j] = nearest[j-1];
+				--j;
+			}
+			dist[j] = d;
+			nearest[j] = i;
+			if (count < BUDGET)
+				++count;
+		}
+	for (int i = count; i < previous; ++i)
+		CL_AllocDlight (KEY-i)->die = -1;
+	for (int i = 0; i < count; ++i)
+		CL_FlareLight (KEY-i, lab_lights[nearest[i]], 1, 0);
+	previous = count;
 }
 
 qboolean CL_CaveLabFullbright (void)
@@ -75,9 +147,19 @@ static void Lab_Frame (void)
 	// The frozen server never advances past svc_setangle's timestamp. Keep
 	// the angle it supplied on spawn or setpos, but let mouse input resume.
 	cl.fixangle_time = -1;
+	if (lab_epoch != terrain_client_epoch)
+	{
+		free (lab_lights);
+		lab_lights = NULL;
+		lab_capacity = lab_count = 0;
+	}
+	Lab_Lights ();
 	if (lab_epoch == terrain_client_epoch)
 		return;
 	lab_epoch = terrain_client_epoch;
+	static int last_width = 10;
+	lab_distance = CLAMP (200, lab_distance * terrain_client->size[0] / last_width, 17500);
+	last_width = terrain_client->size[0];
 	terrain_karst_layout_t layout;
 	Terrain_KarstGlacierLayout (terrain_client, lab_features, &layout);
 	memset (lab_center, 0, sizeof (lab_center));
@@ -130,7 +212,18 @@ static void Lab_Command (void)
 		{
 			char cmd[96];
 			int *p = lab_points[i];
-			snprintf (cmd, sizeof (cmd), "setpos %d %d %d\n", p[0], p[1], p[2] + 32);
+			if (i == KARST_START && terrain_client->plan && lab_applied[7])
+			{
+				// Back up along the exit axis for a view of the whole structure.
+				float yaw = terrain_client->plan->entry_yaw;
+				vec3_t angles = {0, yaw, 0}, forward, right, up;
+				AngleVectors (angles, forward, right, up);
+				float back = (720 + 40 * lab_applied[3]) * .55f;
+				snprintf (cmd, sizeof (cmd), "setpos %.1f %.1f %d -6 %.2f 0\n",
+					p[0] - back * forward[0], p[1] - back * forward[1], p[2] + 92, yaw);
+			}
+			else
+				snprintf (cmd, sizeof (cmd), "setpos %d %d %d\n", p[0], p[1], p[2] + 32);
 			Cbuf_AddText (cmd);
 			lab_focus = true;
 		}
@@ -155,6 +248,14 @@ static void Lab_Command (void)
 		Cvar_SetValue ("r_drawworld", !lab_doll);
 		Cvar_SetValue ("r_drawentities", !lab_doll);
 	}
+	else if (!strcmp (op, "overlay"))
+		lab_overlay = (lab_overlay + 1) % 3;
+	else if (!strcmp (op, "flare") && Lab_Active () && !lab_doll)
+		Lab_PlaceLight ();
+	else if (!strcmp (op, "clear"))
+		lab_count = 0;
+	else if (!strcmp (op, "undo") && lab_count)
+		--lab_count;
 	else if (!strcmp (op, "light") && !lab_doll)
 		lab_fullbright = !lab_fullbright;
 	else if (!strcmp (op, "hud"))
@@ -162,7 +263,7 @@ static void Lab_Command (void)
 	else if (!strcmp (op, "focus"))
 		lab_focus = !lab_focus;
 	else if (!strcmp (op, "zoom"))
-		lab_distance = CLAMP (200, lab_distance * (atoi (Cmd_Argv (2)) > 0 ? .8f : 1.25f), 11000);
+		lab_distance = CLAMP (200, lab_distance * (atoi (Cmd_Argv (2)) > 0 ? .8f : 1.25f), 17500);
 	else if (!strcmp (op, "cut"))
 		lab_cut = CLAMP (-1200, lab_cut + 64 * atoi (Cmd_Argv (2)), 1400);
 	else if (!strcmp (op, "row"))
@@ -177,35 +278,47 @@ static void Lab_Command (void)
 
 static void Lab_Draw (cb_context_t *cbx)
 {
-	if (lab_hide || key_dest != key_game)
+	if (key_dest != key_game)
+		return;
+	if (!lab_doll && !lab_hide)
+	{
+		GL_SetCanvas (cbx, CANVAS_MENU);
+		Draw_Character (cbx, 156, 96, '+' + 128);
+	}
+	if (lab_hide)
 		return;
 	GL_SetCanvas (cbx, CANVAS_TOPLEFT);
 	Draw_Fill (cbx, 0, 0, 128, 176, 0, .82f);
-	Draw_String (cbx, 4, 4, "CAVE / REBUILD");
+	Draw_String (cbx, 4, 4, lab_overlay == 1 ? "BOXES + ROUTES" : lab_overlay ? "ROUTES" : "CAVE / REBUILD");
 	char line[48];
 	for (int i = 0; i < LAB_COUNT; ++i)
 	{
 		float v = Cvar_VariableValue (lab_settings[i].name);
 		char pending = i < LAB_LIVE && v != lab_applied[i] ? '*' : ' ';
-		int y = 17 + i * 10 + (i >= LAB_LIVE ? 12 : 0);
+		int y = 16 + i * 9 + (i >= LAB_LIVE ? 12 : 0);
 		if (i == LAB_LIVE)
 			Draw_String (cbx, 4, y - 12, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
 		if (i >= 1 && i <= 3)
 			v = 100 + v * (i == 2 ? 10 : 25);
 		snprintf (line, sizeof (line), "%c%-7s %6.3g", pending, lab_settings[i].label, v);
+		if (i == 3 && Cvar_VariableValue ("lab_arrival") > 0)
+			snprintf (line, sizeof (line), "%cEntry R %6.0f", pending, 720 + (v-100) * 1.6f);
+		if (i == 6)
+			snprintf (line, sizeof (line), "%c%-7s %6.0f", pending, lab_settings[i].label, v + 4);
+		static const char *arrivals[] = {"Shaft", "Cist.", "Split"};
 		static const char *hubs[] = {"Seed", "Fall", "Crown"};
 		static const char *rooms[] = {"Solo", "Forge", "Span"};
 		static const char *styles[] = {"", "Shop", "Ice", "Ruin"};
-		const char **choices = i == 4 ? hubs : i == 5 ? rooms : i == LAB_LIVE ? styles : NULL;
+		const char **choices = i == 4 ? hubs : i == 5 ? rooms : i == 7 ? arrivals : i == LAB_LIVE ? styles : NULL;
 		if (choices && v >= 0 && v <= lab_settings[i].hi)
 			snprintf (line, sizeof (line), "%c%-7s %6s", pending, lab_settings[i].label, choices[(int)v]);
 		for (int j = 0; line[j]; ++j)
 			Draw_Character (cbx, 3 + 8*j, y, line[j] + (i == lab_row ? 128 : 0));
 	}
 	Draw_Fill (cbx, 0, 178, 320, 22, 0, .82f);
-	Draw_String (cbx, 4, 180, "Arrows edit  Enter build  Tab 3D  H HUD");
+	Draw_String (cbx, 4, 180, "Arrows edit  Enter build  Tab 3D  B map");
 	snprintf (line, sizeof (line), "128 grid  [] Z%5.0f  Wheel zoom  F aim", lab_cut);
-	Draw_String (cbx, 4, 190, lab_doll ? line : "L light  1-8 jump  F5 save  F9 load");
+	Draw_String (cbx, 4, 190, lab_doll ? line : "L light  Click flare  RMB undo  C clear");
 }
 
 static void Lab_Init (void)
@@ -213,7 +326,7 @@ static void Lab_Init (void)
 	lab_enabled = COM_CheckParm ("-cavelab") != 0;
 	if (!lab_enabled)
 		return;
-	for (int i = 0; i < 4; ++i)
+	for (int i = 0; i < (int)(sizeof (lab_geometry) / sizeof (lab_geometry[0])); ++i)
 		Cvar_RegisterVariable (&lab_geometry[i]);
 	Cmd_AddCommand ("lab", Lab_Command);
 }

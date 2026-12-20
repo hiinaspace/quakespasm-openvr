@@ -7,9 +7,29 @@ if (( $# )); then shift; fi
 [[ $seed =~ ^([1-9]|[1-7][0-9]|80)$ ]] || { echo "Choose seed 1–80" >&2; exit 2; }
 play=${LAB_DIR:-"$PWD/build-drg/cave-lab"}
 mkdir -p "$play/id1"
-for f in run/id1/{pak0.pak,progs,maps}; do
+for f in run/id1/{pak0.pak,progs}; do
     ln -sfn "$(realpath "$f")" "$play/id1/$(basename "$f")"
 done
+# Replace only the older launcher's maps symlink. Never compile into the installed maps.
+maps="$play/id1/maps"
+if [[ -L $maps ]]; then
+    [[ $(realpath "$maps") == "$(realpath run/id1/maps)" ]] || exit 1
+    unlink "$maps"
+fi
+mkdir -p "$maps"
+for f in run/id1/maps/*; do
+    [[ ${f##*/} == drgbig.* ]] && continue
+    ln -sfn "$(realpath "$f")" "$maps/${f##*/}"
+done
+if [[ ! -f $maps/drgbig.bsp || tests/maps/drgbig.map -nt $maps/drgbig.bsp || $0 -nt $maps/drgbig.bsp ]]; then
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    sed 's/2528/5088/g;s/2464/5024/g;s/1184/1504/g;s/1120/1440/g' tests/maps/drgbig.map >"$tmp/drgbig.map"
+    nix shell .#lab-qbsp -c qbsp "$tmp/drgbig.map" >"$tmp/build.log" || { cat "$tmp/build.log"; exit 1; }
+    mv -T "$tmp/drgbig.bsp" "$maps/drgbig.bsp"
+    rm -rf "$tmp"
+    trap - EXIT
+fi
 cat >"$play/id1/lab.cfg" <<'CFG'
 bind UPARROW "lab row -1"
 bind DOWNARROW "lab row 1"
@@ -24,6 +44,10 @@ bind ] "lab cut 1"
 bind h "lab hud"
 bind l "lab light"
 bind f "lab focus"
+bind F1 "lab_tunnels 3;lab_gallery 3;lab_entry 3;lab_extra 0;lab_arrival 0;lab build"
+bind F2 "lab_tunnels 7;lab_gallery 8;lab_entry 6;lab_extra 2;lab_arrival 1;lab build"
+bind F3 "lab_tunnels 7;lab_gallery 8;lab_entry 6;lab_extra 2;lab_arrival 2;lab build"
+bind F4 "lab_tunnels 12;lab_gallery 15;lab_entry 12;lab_extra 4;lab build"
 bind F5 "lab save"
 bind F9 "exec cave-preset.cfg;wait;lab build"
 bind 1 "lab jump 1"
@@ -40,7 +64,10 @@ bind a +moveleft
 bind d +moveright
 bind e +moveup
 bind q +movedown
-bind mouse1 workshop_flare
+bind mouse1 "lab flare"
+bind mouse2 "lab undo"
+bind c "lab clear"
+bind b "lab overlay"
 +mlook
 r_terrain_model_light 1
 r_terrain_style 1
@@ -56,6 +83,7 @@ viewsize 130
 crosshair 0
 v_centerspeed 0
 r_clearcolor 0
+gl_farclip 32768
 CFG
 exec nix develop -c stdbuf -oL ./build-drg/vkquake -basedir "$play" -userdir "$play" -cavelab -novr -window -width 1600 -height 900 \
     +exec lab.cfg +skill 1 +terrain_escape 1 +terrain_atrium 1 +terrain_seed "$seed" +terrain_karst 7 +terrain_karst_room 2 \

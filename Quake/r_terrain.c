@@ -821,7 +821,9 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 				out[k].light[c] = (byte)(CLAMP (0.0f, (lit[c] + shine) * 0.5f, 1.0f) * 255.0f);
 			out[k].light[3] = (byte)(snow * 255.0f);
 			out[k].params[0] = v->axis;
-			out[k].params[1] = v->material;
+			// In the lab the authored masonry reuses the fill slot. Give only its
+			// textured draw a distinct atlas treatment.
+			out[k].params[1] = (terrain->plan && v->material == TERRAIN_MAT_FILL) ? 5 : v->material;
 			out[k].params[2] = 0;
 			out[k].params[3] = v->ao;
 		}
