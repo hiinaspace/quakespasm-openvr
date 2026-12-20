@@ -517,6 +517,8 @@ static qboolean
 Terrain_LitFresh (terrain_draw_t *draw, int style, float lamp, const dlight_t *const *lights, const float (*light_rgb)[3], const int *near, int num_near)
 {
 	uint32_t key = Terrain_KeyMix (2166136261u, (uint32_t)style);
+	const qboolean polished = style == 1 && CL_CaveLabFinish () == 2;
+	key = Terrain_KeyMix (key, polished);
 	key = Terrain_KeyFloat (key, lamp, 1.0f);
 	key = Terrain_KeyFloat (key, r_terrain_ambient.value, 0.001f);
 	key = Terrain_KeyFloat (key, r_terrain_biome.value, 1.0f);
@@ -544,7 +546,7 @@ Terrain_LitFresh (terrain_draw_t *draw, int style, float lamp, const dlight_t *c
 	key = Terrain_KeyMix (key, lamp_reaches);
 	vec3_t moved;
 	VectorSubtract (r_origin, draw->lit_eye, moved);
-	const qboolean fresh = draw->lit_style == style && draw->lit_key == key && (!lamp_reaches || DotProduct (moved, moved) < 2.0f * 2.0f);
+	const qboolean fresh = draw->lit_style == style && draw->lit_key == key && ((!lamp_reaches && !(polished && num_near)) || DotProduct (moved, moved) < 2.0f * 2.0f);
 	if (!fresh)
 	{
 		draw->lit_style = style;
@@ -718,6 +720,7 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 		return;
 	R_BeginDebugUtilsLabel (cbx, "terrain_tex");
 
+	const qboolean polished = R_TerrainStyle_Current () == 1 && CL_CaveLabFinish () == 2;
 	const float lamp = r_terrain_lamp.value * st->lamp_reach;
 	const float lamp_falloff = lamp > 0.0f ? 1.0f / (lamp * lamp * 0.08f) : 0.0f;
 	const float ambient = r_terrain_ambient.value;
@@ -772,7 +775,13 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 			float					  lit[3];
 			for (int c = 0; c < 3; ++c)
 				lit[c] = st->ambient[c] * hemi;
-			float shine = 0.0f;
+			float shine = 0.0f, spec = 0.0f;
+			vec3_t view = {0};
+			if (polished && num_near)
+			{
+				VectorSubtract (r_origin, v->pos, view);
+				VectorScale (view, 1.f / sqrtf (DotProduct (view, view) + 1), view);
+			}
 			if (lamp > 0.0f)
 			{
 				vec3_t to_eye;
@@ -786,6 +795,11 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 						lit[c] += st->lamp[c] * r_terrain_lamp_strength.value * facing * reach;
 					const float f4 = facing * facing * facing * facing;
 					shine = st->shine * f4 * f4 * f4 * reach;
+					if (polished)
+					{
+						spec = shine;
+						shine = 0;
+					}
 				}
 			}
 			const float occlusion = 0.3f + 0.7f * ao;
@@ -801,6 +815,24 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 					continue;
 				const float dist = sqrtf (dist2);
 				float		fall = Terrain_DlightFall (dist, dl->radius);
+				// A normalized half-vector gives the moving flare highlight.
+				// Retain the warm diffuse term and wrap cool light onto grazing faces.
+				if (polished)
+				{
+					const float inv = 1.f / (dist + 1);
+					const float nl = DotProduct (to_light, v->normal) * inv;
+					if (nl > 0)
+					{
+						vec3_t halfdir;
+						VectorMA (view, inv, to_light, halfdir);
+						float h = q_max (0.f, DotProduct (v->normal, halfdir)) / sqrtf (DotProduct (halfdir, halfdir) + .0001f);
+						h *= h;
+						h *= h;
+						h *= h;
+						const float *rgb = light_rgb[near_lights[n]];
+						spec += fall * h * h * h * nl * q_max (rgb[0], q_max (rgb[1], rgb[2]));
+					}
+				}
 				const float wrap = 0.45f; // ice passes some light through
 				const float facing = (DotProduct (to_light, v->normal) / (dist + 1.0f) + wrap) / (1.0f + wrap);
 				if (facing <= 0.0f)
@@ -825,7 +857,7 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 			// textured draw a distinct atlas treatment.
 			out[k].params[1] = (terrain->plan && v->material == TERRAIN_MAT_FILL) ? 5 : v->material;
 			out[k].params[2] = 0;
-			out[k].params[3] = v->ao;
+			out[k].params[3] = polished ? (byte)(255 * CLAMP (0.f, spec, 1.f)) : v->ao;
 		}
 		Terrain_DrawLit (cbx, draw, sizeof (terrain_gpuvert_t));
 	}

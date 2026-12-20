@@ -25,6 +25,7 @@ layout (location = 1) in vec4 in_light;
 layout (location = 2) flat in uvec4 in_params;
 layout (location = 3) in float in_fog_frag_coord;
 
+layout (location = 4) in float in_glint;
 layout (location = 0) out vec4 out_frag_color;
 
 #define TILE 64
@@ -96,6 +97,37 @@ vec3 Fetch (int tile, int row, ivec2 texel, int lod)
 	return texelFetch (atlas, base + ((texel & (TILE - 1)) >> lod), lod).rgb;
 }
 
+// World-locked 64 texel fields. The crack mask and the adjacent polished
+// lip come from the same Voronoi distances, as in the Libregloom ice study.
+vec3 IceSurface (vec3 p, vec2 uv, uint axis, uint material, float cover, int lod,
+				 out float gloss, out float scatter)
+{
+	vec3 chip = Fetch (2, 3, ivec2 (floor (uv)), lod);
+	vec3 drift = Fetch (1, 3, ivec2 (floor (uv / 5.0)), max (0, lod - 2));
+	vec3 fine = Fetch (1, 3, ivec2 (floor (uv / 1.7)), max (0, lod - 1));
+	vec2 warp = (drift.rb - 0.5) * 7.0 + (chip.rg - 0.5) * 0.85;
+	vec3 plates = Fetch (0, 3, ivec2 (floor ((uv + warp) / 9.0)), max (0, lod - 3));
+	float seam = 1.0 - smoothstep (0.0, 0.32, plates.g);
+	float lip = smoothstep (0.10, 0.32, plates.g) * (1.0 - smoothstep (0.32, 0.59, plates.g));
+	float z = p.z - 0.29 * p.x + 0.16 * p.y + 19.0 * sin (p.y * 0.022 + p.x * 0.012) + 18.0 * drift.r;
+	float band = abs (fract (z / 133.0 + fine.g * 0.033) - 0.5);
+	float cloud = (1.0 - smoothstep (0.005, 0.072, band)) * (0.26 + drift.g * 0.68);
+	float wall = axis == 2u ? 0.0 : 1.0;
+	float level = plates.r * 0.30 + drift.r * 0.42 + fine.g * 0.15 + chip.r * 0.08 + wall * cloud * 0.67;
+	level += 0.19 * lip - 0.24 * seam + 0.045 * (chip.b - 0.5);
+	level = floor (clamp (level, 0.0, 1.0) * 15.0 + 0.5) / 15.0;
+	vec3 ice = mix (vec3 (0.045,0.105,0.19), vec3 (0.22,0.52,0.64), level);
+	ice = mix (ice, vec3 (0.76,0.90,0.96), smoothstep (0.57, 1.0, level));
+	if (material == MAT_OLDICE)
+		ice *= vec3 (0.66, 0.89, 1.04);
+	float driftMask = drift.r * 0.62 + drift.g * 0.16 + fine.r * 0.22 + chip.r * 0.07;
+	float snow = smoothstep (0.56, 0.64, driftMask + 0.53 * (cover - 0.92));
+	vec3 frost = vec3 (0.75,0.82,0.90) * (0.76 + floor ((fine.g + chip.r) * 4.0) * 0.043);
+	gloss = (1.0 - snow) * (0.42 + chip.r * 0.36 + 0.34 * lip) + snow * 0.04;
+	scatter = (1.0 - snow) * (0.45 + 0.46 * level + cloud * wall);
+	return mix (ice, frost, snow);
+}
+
 void main ()
 {
 	const uint axis = in_params.x;
@@ -139,6 +171,8 @@ void main ()
 	{
 		vec3 light = in_light.rgb * 2.0;
 		vec3 albedo;
+		int finish = packed >> 7;
+		float gloss = 0.0, scatter = 0.0;
 		if ((flags & FLAG_PLAIN) != 0u)
 			albedo = vec3 (0.5);
 		else if (material == 5u)
@@ -151,7 +185,20 @@ void main ()
 			float grain = Fetch (2, row, texel, lod).g;
 			float tone = float (Hash (uvec3 (ivec2 (floor (st / vec2 (96.0, 40.0))), 21)) & 63u) / 255.0;
 			albedo = vec3 (0.27, 0.36, 0.43) * (0.43 + grain + tone) * mix (0.40, 1.0, smoothstep (1.0, 3.0, edge));
-			if (cell.y < 3.0 && axis != 2u)
+			if (finish > 0)
+			{
+				vec3 rock = Fetch (3, 3, texel, lod);
+				albedo *= (0.31 + 0.60 * rock.r + 0.30 * rock.b);
+				float strap = abs (mod (uv.x + 16.0, 96.0) - 48.0);
+				if (axis != 2u && (strap < 5.0 || cell.y < 4.0))
+				{
+					albedo = vec3 (0.52, 0.31, 0.14) * (0.45 + rock.g * 0.75);
+					if (strap < 2.0 && abs (cell.y - 9.0) < 2.0)
+						albedo *= 1.8;
+				}
+				gloss = 0.12;
+			}
+			else if (cell.y < 3.0 && axis != 2u)
 				albedo = vec3 (0.69, 0.43, 0.17);
 		}
 		else if (material == MAT_GINGER)
@@ -166,6 +213,8 @@ void main ()
 			else if (g > 0.994)
 				albedo = ((h >> 12) & 1u) != 0u ? vec3 (0.80, 0.12, 0.10) : vec3 (0.18, 0.55, 0.22);
 		}
+		else if (finish > 0)
+			albedo = IceSurface (p, uv, axis, material, in_light.a, lod, gloss, scatter);
 		else
 		{
 			int tile = material == MAT_OLDICE ? 2 : 0;
@@ -202,11 +251,24 @@ void main ()
 			light = RetroLightQuant (light, dither, level_aa);
 		}
 		color = fullbright ? albedo : albedo * light;
+		if (finish == 2 && !fullbright && flags == 0u)
+		{
+			// Cheap diffusion proxy driven by incident energy. No ray tracing.
+			float energy = max (light.r, max (light.g, light.b));
+			vec3 tint = (light + vec3 (0.06)) / (energy + 0.06);
+			color += scatter * vec3 (0.06,0.28,0.38) * sqrt (max (energy - 0.018, 0.0));
+			color += gloss * (0.35 + 0.65 * tint) * floor (in_glint * 16.0 + 0.5) / 16.0;
+		}
 		if (material == 5u && axis != 2u)
 		{
 			vec2 stud = abs (mod (uv, vec2 (192.0, 40.0)) - vec2 (96.0, 20.0));
 			color += vec3 (1.0, 0.50, 0.11) * (1.0 - smoothstep (4.0, 7.0, max (stud.x * 0.4, stud.y)));
 			color += albedo * 0.14;
+			if (finish > 0 && stud.x < 15.0 && stud.y < 7.0)
+			{
+				float bars = mod (floor (uv.x), 7.0) < 1.0 ? 0.23 : 1.0;
+				color *= bars;
+			}
 		}
 
 		if ((flags & FLAG_PLAIN) == 0u)

@@ -27,6 +27,8 @@ layout (location = 1) out vec4 out_light;
 layout (location = 2) flat out uvec4 out_params;
 layout (location = 3) out float out_fog_frag_coord;
 
+layout (location = 4) out float out_glint;
+
 out gl_PerVertex
 {
 	vec4 gl_Position;
@@ -39,5 +41,6 @@ void main ()
 	out_position = in_position;
 	out_light = in_light;
 	out_params = in_params;
+	out_glint = float (in_params.w) / 255.0;
 	out_fog_frag_coord = gl_Position.w;
 }

@@ -68,6 +68,7 @@ bind mouse1 "lab flare"
 bind mouse2 "lab undo"
 bind c "lab clear"
 bind b "lab overlay"
+bind m "lab finish"
 +mlook
 r_terrain_model_light 1
 r_terrain_style 1

@@ -382,6 +382,29 @@ static void WorkshopTrial (void)
 	fclose (file);
 }
 
+// The spare row is a set of periodic fields, not a baked lighting pass.
+// Large facets and chips use different scales so a single tile can cover a
+// broad wall, a small broken shard or a frost-covered step.
+static void GenIceFields (void)
+{
+	for (int y = 0; y < TA_TILE; ++y)
+		for (int x = 0; x < TA_TILE; ++x)
+		{
+			float a, b;
+			uint32_t id = 0;
+			TexVoronoi (127, x, y, 16, &a, &b, &id);
+			const float plates[3] = {(id & 255) / 255.f, (b-a) * .38f, a * .075f};
+			Put (0, 3, x, y, plates);
+			const float drift[3] = {TexFbm (153,x,y), TexNoise (71,x,y,16,4), TexNoise (112,x,y,4,8)};
+			Put (1, 3, x, y, drift);
+			TexVoronoi (172, x, y, 8, &a, &b, &id);
+			const float chips[3] = {TexRand (37,x,y), (b-a) * .7f, (id & 255) / 255.f};
+			Put (2, 3, x, y, chips);
+			const float basalt[3] = {TexFbm (98,x,y), TexNoise (10,x,y,8,2), TexRand (314,x,y)};
+			Put (3, 3, x, y, basalt);
+		}
+}
+
 static void R_TerrainStyle_BuildAtlas (void)
 {
 	memset (terrain_atlas_data, 0, sizeof (terrain_atlas_data));
@@ -389,6 +412,7 @@ static void R_TerrainStyle_BuildAtlas (void)
 	WorkshopTrial ();
 	GenGlacier (1);
 	GenAgartha (2);
+	GenIceFields ();
 	terrain_atlas = TexMgr_LoadImage (
 		NULL, "terrain_atlas", TA_W, TA_H, SRC_RGBA, terrain_atlas_data, "", (src_offset_t)terrain_atlas_data,
 		TEXPREF_MIPMAP | TEXPREF_PERSIST | TEXPREF_NOPICMIP);
@@ -472,6 +496,8 @@ qboolean R_TerrainStyle_Bind (cb_context_t *cbx)
 		constants[19] = 0; // inspect distant surfaces without fog
 		constants[21] = (float)(R_TerrainStyle_Current () + 64); // no light steps
 	}
+	if (R_TerrainStyle_Current () == 1 && constants[21] >= 0)
+		constants[21] += 128 * CL_CaveLabFinish ();
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof (constants), constants);
 	return true;
 }

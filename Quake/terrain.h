@@ -330,6 +330,7 @@ extern unsigned	  terrain_client_epoch; // changes whenever terrain_client is re
 extern terrain_t *terrain_pmove;		// whichever of the two the running player move collides with
 float			  Terrain_PmoveWalkNormal (void);
 void CL_FlareLight (int key, const float *origin, float burn, float lift);
+int CL_CaveLabFinish (void);
 int CL_CaveLabOverlay (void);
 void CL_CaveLabView (void);
 qboolean CL_CaveLabFullbright (void);

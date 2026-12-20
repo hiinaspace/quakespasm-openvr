@@ -1,4 +1,5 @@
 // Desktop-only inspection tools. Enabled explicitly at startup in a private game directory.
+static cvar_t lab_finish = {"lab_finish", "2", CVAR_NONE};
 static cvar_t lab_geometry[] = {
 	{"lab_tunnels", "0", CVAR_NONE}, {"lab_gallery", "0", CVAR_NONE},
 	{"lab_entry", "0", CVAR_NONE}, {"lab_hub", "0", CVAR_NONE},
@@ -26,6 +27,7 @@ static const struct lab_setting_s
 	{"r_terrain_lightsteps", "Steps", 0, 2, 1},
 	{"r_terrain_props", "Props", 0, 1, 1},
 	{"r_terrain_model_light", "Models", 0, 1, 1},
+	{"lab_finish", "M Ice", 0, 2, 1},
 };
 enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 11 };
 static int lab_row;
@@ -45,6 +47,13 @@ static qboolean Lab_Active (void)
 static int lab_overlay;
 static vec3_t *lab_lights;
 static int lab_count, lab_capacity;
+
+int CL_CaveLabFinish (void)
+{
+	if (!Lab_Active () || lab_doll || !isfinite (lab_finish.value))
+		return 0;
+	return (int)CLAMP (0, lab_finish.value, 2);
+}
 
 int CL_CaveLabOverlay (void)
 {
@@ -248,6 +257,8 @@ static void Lab_Command (void)
 		Cvar_SetValue ("r_drawworld", !lab_doll);
 		Cvar_SetValue ("r_drawentities", !lab_doll);
 	}
+	else if (!strcmp (op, "finish"))
+		Cvar_SetValueQuick (&lab_finish, ((int)CLAMP (0, lab_finish.value, 2) + 1) % 3);
 	else if (!strcmp (op, "overlay"))
 		lab_overlay = (lab_overlay + 1) % 3;
 	else if (!strcmp (op, "flare") && Lab_Active () && !lab_doll)
@@ -295,9 +306,9 @@ static void Lab_Draw (cb_context_t *cbx)
 	{
 		float v = Cvar_VariableValue (lab_settings[i].name);
 		char pending = i < LAB_LIVE && v != lab_applied[i] ? '*' : ' ';
-		int y = 16 + i * 9 + (i >= LAB_LIVE ? 12 : 0);
+		int y = 16 + i * 8 + (i >= LAB_LIVE ? 10 : 0);
 		if (i == LAB_LIVE)
-			Draw_String (cbx, 4, y - 12, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
+			Draw_String (cbx, 4, y - 10, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
 		if (i >= 1 && i <= 3)
 			v = 100 + v * (i == 2 ? 10 : 25);
 		snprintf (line, sizeof (line), "%c%-7s %6.3g", pending, lab_settings[i].label, v);
@@ -308,8 +319,9 @@ static void Lab_Draw (cb_context_t *cbx)
 		static const char *arrivals[] = {"Shaft", "Cist.", "Split"};
 		static const char *hubs[] = {"Seed", "Fall", "Crown"};
 		static const char *rooms[] = {"Solo", "Forge", "Span"};
+		static const char *finish[] = {"Old", "Tile", "Ice"};
 		static const char *styles[] = {"", "Shop", "Ice", "Ruin"};
-		const char **choices = i == 4 ? hubs : i == 5 ? rooms : i == 7 ? arrivals : i == LAB_LIVE ? styles : NULL;
+		const char **choices = i == 4 ? hubs : i == 5 ? rooms : i == 7 ? arrivals : i == LAB_LIVE ? styles : i == LAB_COUNT-1 ? finish : NULL;
 		if (choices && v >= 0 && v <= lab_settings[i].hi)
 			snprintf (line, sizeof (line), "%c%-7s %6s", pending, lab_settings[i].label, choices[(int)v]);
 		for (int j = 0; line[j]; ++j)
@@ -328,5 +340,6 @@ static void Lab_Init (void)
 		return;
 	for (int i = 0; i < (int)(sizeof (lab_geometry) / sizeof (lab_geometry[0])); ++i)
 		Cvar_RegisterVariable (&lab_geometry[i]);
+	Cvar_RegisterVariable (&lab_finish);
 	Cmd_AddCommand ("lab", Lab_Command);
 }
