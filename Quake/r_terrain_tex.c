@@ -467,6 +467,11 @@ qboolean R_TerrainStyle_Bind (cb_context_t *cbx)
 	constants[21] = (float)(R_TerrainStyle_Current () + 16 * steps);
 	if (CL_CaveLabCut (&constants[20]))
 		constants[21] = -1;
+	else if (CL_CaveLabFullbright ())
+	{
+		constants[19] = 0; // inspect distant surfaces without fog
+		constants[21] = (float)(R_TerrainStyle_Current () + 64); // no light steps
+	}
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof (constants), constants);
 	return true;
 }

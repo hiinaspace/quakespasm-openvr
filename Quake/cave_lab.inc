@@ -26,7 +26,7 @@ static const struct lab_setting_s
 };
 enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 9 };
 static int lab_row;
-static qboolean lab_enabled, lab_doll, lab_hide, lab_focus;
+static qboolean lab_enabled, lab_doll, lab_hide, lab_focus, lab_fullbright;
 static float lab_cut = 96, lab_distance = 4300;
 static unsigned lab_epoch;
 static float lab_applied[LAB_LIVE];
@@ -37,6 +37,11 @@ static int lab_points[KARST_CAMPAIGN_ANCHORS][3];
 static qboolean Lab_Active (void)
 {
 	return lab_enabled && sv.active && svs.maxclients == 1 && terrain_client && (lab_features & KARST_GLACIER_ATRIUM) && cls.signon == SIGNONS && !cls.demoplayback;
+}
+
+qboolean CL_CaveLabFullbright (void)
+{
+	return lab_fullbright && !lab_doll && Lab_Active ();
 }
 
 qboolean CL_CaveLabCut (float *cut)
@@ -64,9 +69,13 @@ void CL_CaveLabView (void)
 
 static void Lab_Frame (void)
 {
-	if (Lab_Active ())
-		SCR_CenterPrintClear ();
-	if (!Lab_Active () || lab_epoch == terrain_client_epoch)
+	if (!Lab_Active ())
+		return;
+	SCR_CenterPrintClear ();
+	// The frozen server never advances past svc_setangle's timestamp. Keep
+	// the angle it supplied on spawn or setpos, but let mouse input resume.
+	cl.fixangle_time = -1;
+	if (lab_epoch == terrain_client_epoch)
 		return;
 	lab_epoch = terrain_client_epoch;
 	terrain_karst_layout_t layout;
@@ -146,6 +155,8 @@ static void Lab_Command (void)
 		Cvar_SetValue ("r_drawworld", !lab_doll);
 		Cvar_SetValue ("r_drawentities", !lab_doll);
 	}
+	else if (!strcmp (op, "light") && !lab_doll)
+		lab_fullbright = !lab_fullbright;
 	else if (!strcmp (op, "hud"))
 		lab_hide = !lab_hide;
 	else if (!strcmp (op, "focus"))
@@ -178,7 +189,7 @@ static void Lab_Draw (cb_context_t *cbx)
 		char pending = i < LAB_LIVE && v != lab_applied[i] ? '*' : ' ';
 		int y = 17 + i * 10 + (i >= LAB_LIVE ? 12 : 0);
 		if (i == LAB_LIVE)
-			Draw_String (cbx, 4, y - 12, "LIGHT / LIVE");
+			Draw_String (cbx, 4, y - 12, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
 		if (i >= 1 && i <= 3)
 			v = 100 + v * (i == 2 ? 10 : 25);
 		snprintf (line, sizeof (line), "%c%-7s %6.3g", pending, lab_settings[i].label, v);
@@ -194,7 +205,7 @@ static void Lab_Draw (cb_context_t *cbx)
 	Draw_Fill (cbx, 0, 178, 320, 22, 0, .82f);
 	Draw_String (cbx, 4, 180, "Arrows edit  Enter build  Tab 3D  H HUD");
 	snprintf (line, sizeof (line), "128 grid  [] Z%5.0f  Wheel zoom  F aim", lab_cut);
-	Draw_String (cbx, 4, 190, lab_doll ? line : "WASD fly  1-8 jump  F5 save  F9 load");
+	Draw_String (cbx, 4, 190, lab_doll ? line : "L light  1-8 jump  F5 save  F9 load");
 }
 
 static void Lab_Init (void)

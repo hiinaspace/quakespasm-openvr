@@ -12,6 +12,7 @@ Run `tests/play-lab.sh 63` or `tests/play-lab.sh 18` from a built Linux checkout
 | 1–8 | Jump to entrance, lower gallery, upper gallery, exit, supply, approach, junction or rim. This also places the orbit focus there. |
 | Up/down, left/right | Select and change a setting. A star marks a pending rebuild. |
 | Enter | Regenerate. A same-seed rebuild keeps the view when the saved eye is clear of rock. Press 1 to return to the entrance. |
+| L | In first person, switch between live lighting and fully lit materials without fog. The toggle leaves ambient, lamp and model settings untouched. |
 | H | Hide the panel for screenshots |
 | F5 / F9 | Save the displayed parameters or load them and rebuild. One slot in build-drg/cave-lab/id1/cave-preset.cfg. Copy this file elsewhere to keep several variants. |
 

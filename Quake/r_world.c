@@ -1251,7 +1251,7 @@ static void R_FlushBatch (
 		// cool ambient + a short eye light, retaining emissive texture masks.
 		extern cvar_t r_terrain_model_light;
 		if (terrain_client && r_terrain_model_light.value > 0 && cl.worldmodel && !cl.worldmodel->lightdata &&
-			r_fullbright_cheatsafe && !r_fullbright.value && !r_lightmap.value)
+			r_fullbright_cheatsafe && !r_fullbright.value && !r_lightmap.value && !CL_CaveLabFullbright ())
 			instance_flags |= 0x40000000u;
 		R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 21 * sizeof (float), sizeof (instance_flags), &instance_flags);
 

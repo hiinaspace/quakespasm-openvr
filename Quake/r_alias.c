@@ -58,7 +58,8 @@ cvar_t r_terrain_model_light = {"r_terrain_model_light", "0", CVAR_NONE};
  * ignored for alias models. Explicit r_fullbright / r_lightmap debug still wins. */
 static qboolean R_AliasTerrainModelLight (void)
 {
-	return terrain_client && cl.worldmodel && !cl.worldmodel->lightdata && r_terrain_model_light.value > 0.0f && !r_fullbright.value && !r_lightmap.value;
+	return terrain_client && cl.worldmodel && !cl.worldmodel->lightdata && r_terrain_model_light.value > 0.0f &&
+		   !r_fullbright.value && !r_lightmap.value && !CL_CaveLabFullbright ();
 }
 
 static qboolean R_AliasFullbrightFallback (void)

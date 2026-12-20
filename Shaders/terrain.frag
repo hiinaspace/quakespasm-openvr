@@ -125,7 +125,8 @@ void main ()
 	// 0 smooth, 1 the old 12 hard steps, 2 retro steps (style 1 only)
 	const int  packed = int (push_constants.style + 0.5);
 	const int  style = clamp (packed & 15, 1, 3);
-	const int  steps = packed >> 4;
+	const int  steps = (packed >> 4) & 3;
+	const bool fullbright = (packed & 64) != 0;
 	// the retro steps' derivatives, also while every lane is running
 	const float level_aa = fwidth (pow (max (max (in_light.r, max (in_light.g, in_light.b)) * 2.0, 1e-5), RL_SPACING) * RL_STEPS);
 	const int  row = style - 1;
@@ -187,7 +188,7 @@ void main ()
 			const float dither = (RLBayer4 (vec2 (texel >> lod)) + (1.0 / 32.0 - 0.5)) * RL_DITHER * (1.0 - smoothstep (0.35, 0.7, cells));
 			light = RetroLightQuant (light, dither, level_aa);
 		}
-		color = albedo * light;
+		color = fullbright ? albedo : albedo * light;
 
 		if ((flags & FLAG_PLAIN) == 0u)
 		{
