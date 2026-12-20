@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // view.c -- player eye positioning
 
 #include "quakedef.h"
+#include "terrain.h"
 #include "view.h"
 #include "world.h"
 #include "vr_aim.h"
@@ -2633,6 +2634,7 @@ void V_SetupFrame (void)
 	V_ApplyPredictionViewOffset (!con_forcedup && !cl.intermission &&
 		!cl.paused && !cls.demoplayback && cls.state == ca_connected &&
 		cls.signon == SIGNONS && !chase_active.value && base_player_view);
+	CL_CaveLabView ();
 }
 
 /*

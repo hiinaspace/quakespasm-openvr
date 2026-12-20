@@ -205,6 +205,16 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 				sv_karst_features |= room == 1 ? KARST_GLACIER_FOUNDRY : room == 2 ? KARST_GLACIER_VIADUCT : 0;
 				if (karst_atrium.value && SV_Mission_Type () == MISSION_VAULTS && !strcmp (sv.name, "drgbig"))
 					sv_karst_features |= KARST_GLACIER_ATRIUM;
+				if ((sv_karst_features & KARST_GLACIER_ATRIUM) && svs.maxclients == 1 && COM_CheckParm ("-cavelab"))
+				{
+					const char *names[] = {"lab_tunnels", "lab_gallery", "lab_entry", "lab_hub"};
+					for (int i = 0; i < 4; ++i)
+					{
+						float v = Cvar_VariableValue (names[i]);
+						if (isfinite (v))
+							sv_karst_features |= (unsigned)CLAMP (0, v, 3) << (9 + i * 2);
+					}
+				}
 				Terrain_GenerateKarstGlacier (t, sv_relief, sv_karst_features);
 				if (sv_karst_features & KARST_GLACIER_ROOMS)
 				{

@@ -170,6 +170,7 @@ void Terrain_GenerateKarstVaults (terrain_t *t, const int relief[RELIEF_PARAM_CO
 #define TERRAIN_KARST_ATRIUM_VERSION 9
 enum
 {
+	KARST_LAB_MASK = 255u << 9, // eight private bits, single-player -cavelab only
 	KARST_GLACIER_ATRIUM = 256, // tall, wide expedition atrium (wire version 9)
 	KARST_GLACIER_FOUNDRY = 64,	 // Bell Foundry replaces the holdout's drill gallery (KARST_UPPER)
 	KARST_GLACIER_VIADUCT = 128, // Split Viaduct replaces the survey's junction gallery
@@ -308,6 +309,8 @@ extern terrain_t *terrain_client;		// the client's copy, built from the server's
 extern unsigned	  terrain_client_epoch; // changes whenever terrain_client is replaced or freed
 extern terrain_t *terrain_pmove;		// whichever of the two the running player move collides with
 float			  Terrain_PmoveWalkNormal (void);
+void CL_CaveLabView (void);
+qboolean CL_CaveLabCut (float *cut);
 void			  CL_Terrain_Init (void);
 void			  CL_Terrain_Clear (void);
 void			  CL_Terrain_Probe (void); // cl_terrain_probe: a status line a second, for tests

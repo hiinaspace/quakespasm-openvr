@@ -7,6 +7,7 @@
  * per Quake unit and fetched texel-exact in terrain.frag, so they read like the world's own textures.
  */
 #include "quakedef.h"
+#include "terrain.h"
 #include "r_terrain_style.h"
 
 // the workshop look's light steps: 2 retro (spaced by brightness, soft edges, surface-locked dither; the default),
@@ -464,6 +465,8 @@ qboolean R_TerrainStyle_Bind (cb_context_t *cbx)
 	// 12 hard steps, 2 retro steps after quakevr; the workshop look only)
 	const int steps = CLAMP (0, (int)r_terrain_lightsteps.value, 2);
 	constants[21] = (float)(R_TerrainStyle_Current () + 16 * steps);
+	if (CL_CaveLabCut (&constants[20]))
+		constants[21] = -1;
 	R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 0, sizeof (constants), constants);
 	return true;
 }

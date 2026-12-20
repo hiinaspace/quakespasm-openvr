@@ -11,6 +11,7 @@
 #include <errno.h>
 
 static qboolean scanner_held;
+static unsigned lab_features;
 static int cl_terrain_ops_applied;
 static cvar_t cl_terrain_probe = {"cl_terrain_probe", "0", CVAR_NONE}; // test aid: print the map and cave hash once a second
 static cvar_t cl_test_cmdfile = {"cl_test_cmdfile", "", CVAR_NONE};	  // test aid: run each line appended to this file as a console command
@@ -97,7 +98,8 @@ static void CL_Terrain_Init_f (void)
 		char *end;
 		const unsigned long value = strtoul (arg, &end, 10);
 		const unsigned long rooms = value & KARST_GLACIER_ROOMS;
-		const unsigned long allowed = KARST_FULL_ALL | ((crew || wide) ? KARST_GLACIER_ROOMS : 0) | (wide ? KARST_GLACIER_ATRIUM : 0);
+		const qboolean lab = wide && sv.active && svs.maxclients == 1 && COM_CheckParm ("-cavelab");
+		const unsigned long allowed = (lab ? KARST_LAB_MASK : 0) | KARST_FULL_ALL | ((crew || wide) ? KARST_GLACIER_ROOMS : 0) | (wide ? KARST_GLACIER_ATRIUM : 0);
 		if (arg == end || *end || (value & ~allowed) || (wide && (!(value & KARST_GLACIER_ATRIUM) || rooms == KARST_GLACIER_ROOMS)) ||
 			(crew && rooms != KARST_GLACIER_FOUNDRY && rooms != KARST_GLACIER_VIADUCT))
 		{
@@ -146,6 +148,7 @@ static void CL_Terrain_Init_f (void)
 		return;
 	}
 	terrain_client = t;
+	lab_features = features;
 	++terrain_client_epoch;
 }
 
@@ -256,8 +259,11 @@ static void CL_Terrain_Hash_f (void)
 
 // Called every client frame while connected. With cl_terrain_probe 1, prints one line a second that a
 // test can follow: the map name, how far signon got, and the client cave's hash and op count.
+#include "cave_lab.inc"
+
 void CL_Terrain_Probe (void)
 {
+	Lab_Frame ();
 	static double next, next_file;
 	static long	  file_pos;
 	static char	  file_pending[512];
@@ -514,6 +520,11 @@ static void Scanner_Draw (cb_context_t *cbx)
 // keep their place and priority (the Titan's pulse warning, transitions); this only restates the current step.
 void CL_Objective_DrawLine (cb_context_t *cbx)
 {
+	if (Lab_Active ())
+	{
+		Lab_Draw (cbx);
+		return;
+	}
 	if (cls.state == ca_connected && cls.signon == SIGNONS && !cl.intermission && key_dest == key_game)
 		Scanner_Draw (cbx);
 	if (!cl_obj_valid || cl_obj.kind == OBJ_KIND_NONE || !cl_objective_line.value || cls.state != ca_connected || cls.signon != SIGNONS || cl.intermission ||
@@ -568,6 +579,7 @@ void CL_Terrain_Init (void)
 	Cmd_AddCommand ("terrain_clhash", CL_Terrain_Hash_f);
 	Cvar_RegisterVariable (&cl_terrain_probe);
 	Cvar_RegisterVariable (&cl_test_cmdfile);
+	Lab_Init ();
 	Cmd_AddCommand ("+cavescan", Scanner_Down);
 	Cmd_AddCommand ("-cavescan", Scanner_Up);
 	CL_Workshop_Init ();

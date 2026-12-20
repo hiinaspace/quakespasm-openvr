@@ -102,6 +102,21 @@ void main ()
 	const uint material = in_params.y;
 	const uint flags = in_params.z;
 	const vec3 p = in_position;
+	if (push_constants.style < 0.0)
+	{
+		// World-space plan grid, independent of the current material or eye lamp.
+		vec3 n = normalize (cross (dFdx (p), dFdy (p)));
+		vec2 grid = abs (fract (p.xy / 128.0 + 0.5) - 0.5) * 128.0 / max (fwidth (p.xy), vec2 (1.0));
+		float depth = push_constants.time - p.z;
+		if (depth < 0.0 || flags != 0u)
+			discard;
+		vec3 base = mix (vec3 (0.08, 0.17, 0.26), vec3 (0.48, 0.85, 0.83), smoothstep (-850.0, 300.0, p.z));
+		float shade = 0.52 + 0.48 * dot (n, normalize (vec3 (0.4, -0.5, 0.8)));
+		base *= shade;
+		base += 0.14 * abs (n.z) * (1.0 - smoothstep (0.1, 0.85, min (grid.x, grid.y)));
+		out_frag_color = vec4 (depth < 10.0 ? vec3 (1.0, 0.61, 0.24) : base, 1.0);
+		return;
+	}
 	vec2	   uv = axis == 0u ? vec2 (p.y, -p.z) : (axis == 1u ? vec2 (p.x, -p.z) : vec2 (p.x, p.y));
 	// derivatives first, while every lane of the quad is still running
 	const vec2 du = dFdx (uv), dv = dFdy (uv);

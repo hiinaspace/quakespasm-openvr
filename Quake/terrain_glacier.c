@@ -872,6 +872,8 @@ typedef struct
 	double	 half[3]; // region half extents in the layout frame
 	int		 turn;
 	bool     wide_atrium;
+	double   tunnel_scale, gallery_scale, entry_scale;
+	int      hub_override;
 	bool	 big; // a region wider than drgbox's (the drgbig shell): one more gallery, larger and taller rooms
 } gparams_t;
 
@@ -1058,7 +1060,9 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		n->R = Rr (R, glacier_arch[n->arche].r0, glacier_arch[n->arche].r1);
 		n->ax = glacier_arch[n->arche].ax, n->ay = glacier_arch[n->arche].ay, n->H = glacier_arch[n->arche].H;
 		if (P->big && n->role == R_GALLERY)
-			n->R *= 1.35, n->H *= 1.25;
+			n->R *= 1.35 * P->gallery_scale, n->H *= 1.25 * P->gallery_scale;
+		if (n->role == R_ENTRANCE)
+			n->R *= P->entry_scale, n->H *= P->entry_scale;
 		// Expand the layout footprint before routing the portals and balcony.
 		if (P->wide_atrium && n->role == R_HUB)
 			n->R *= 1.9;
@@ -2570,7 +2574,7 @@ static void BuildAtrium (groomctx_t *c)
 	{
 		// Alternate a complete frozen fall with a hanging crown. Leave the mound for cover,
 		// but preserve a long sightline below the crown in the open variant.
-		const bool crown = P->wide_atrium && (P->seed & 1);
+		const bool crown = P->wide_atrium && (P->hub_override ? P->hub_override == 2 : (P->seed & 1));
 		const double tip = crown ? z0 + H * 0.64 : mtop + 6;
 		const double fa[3] = {cx, cy, ceilz + 60}, fb[3] = {cx, cy, tip};
 		Clear (Cone (prims, 1, fa, fb, crown ? 180 : 50, crown ? 24 : 84), M_CLEARICE, 34, true);
@@ -2846,7 +2850,7 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 	const gedge_t	*e = &m->edges[ei];
 	const gnode_t	*a = &m->nodes[e->a], *b = &m->nodes[e->b];
 	const gportal_t *pa = EdgePortal (a, ei), *pb = EdgePortal (b, ei);
-	const double	 r = e->kind == E_MAIN ? 84 : e->kind == E_LOOP ? 76 : 68, rough = P->rough;
+	const double	 r = P->tunnel_scale * (e->kind == E_MAIN ? 84 : e->kind == E_LOOP ? 76 : 68), rough = P->rough;
 	const bool		 shape = P->shape;
 	const double	 s0[2] = {pa->pos[0] + pa->dir[0] * 40, pa->pos[1] + pa->dir[1] * 40}, t0[2] = {pb->pos[0] + pb->dir[0] * 40, pb->pos[1] + pb->dir[1] * 40};
 	const double	 za = pa->pos[2], zb = pb->pos[2];
@@ -4195,6 +4199,10 @@ static void Params (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], un
 		P->half[a] = t->size[a] * TERRAIN_CHUNK_UNITS / 2.0;
 	// Only a region wider than drgbox's 7 chunks (the holdout's drgbig shell) changes: drgbox caves stay as they were.
 	P->wide_atrium = (features & KARST_GLACIER_ATRIUM) != 0;
+	P->tunnel_scale = 1 + 0.25 * ((features >> 9) & 3);
+	P->gallery_scale = 1 + 0.10 * ((features >> 11) & 3);
+	P->entry_scale = 1 + 0.25 * ((features >> 13) & 3);
+	P->hub_override = (features >> 15) & 3;
 	P->big = t->size[0] > 7 || t->size[1] > 7;
 	if (P->big)
 		P->galleries = 4;
@@ -5304,7 +5312,7 @@ static void CrewStamp (terrain_t *t, const gcave_t *c, const gcrew_t *plan, cons
 
 static gcave_t *CrewCave (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features, gcrew_t *plan, terrain_room_t *room, bool *crew)
 {
-	gcave_t *c = CaveLayout (t, relief, features & (KARST_FULL_ALL | KARST_GLACIER_ATRIUM));
+	gcave_t *c = CaveLayout (t, relief, features & (KARST_FULL_ALL | KARST_GLACIER_ATRIUM | KARST_LAB_MASK));
 	*crew = CrewPlan (t, c, features, NULL, plan, room); // the plan reads default relief on every path
 	if (*crew)
 		CrewAnchors (c, room);
