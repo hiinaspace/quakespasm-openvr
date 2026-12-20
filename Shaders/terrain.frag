@@ -97,34 +97,54 @@ vec3 Fetch (int tile, int row, ivec2 texel, int lod)
 	return texelFetch (atlas, base + ((texel & (TILE - 1)) >> lod), lod).rgb;
 }
 
-// World-locked 64 texel fields. The crack mask and the adjacent polished
-// lip come from the same Voronoi distances, as in the Libregloom ice study.
-vec3 IceSurface (vec3 p, vec2 uv, uint axis, uint material, float cover, int lod,
+// Interpolate only the enlarged fields. Wrap each tap within its tile so
+// filtering never picks up an adjacent material in the atlas.
+vec3 IceField (int tile, vec2 xy, int lod)
+{
+	vec2 q = xy / float (1 << lod) - 0.5;
+	ivec2 a = ivec2 (floor (q)) * (1 << lod);
+	ivec2 b = a + (1 << lod);
+	vec2 f = fract (q);
+	return mix (mix (Fetch (tile, 3, a, lod), Fetch (tile, 3, ivec2 (b.x, a.y), lod), f.x),
+				mix (Fetch (tile, 3, ivec2 (a.x, b.y), lod), Fetch (tile, 3, b, lod), f.x), f.y);
+}
+
+vec3 IceSurface (vec3 p, vec2 uv, uint material, float cover, int lod,
 				 out float gloss, out float scatter)
 {
+	// Keep the grain pixelated. Larger strata run continuously through the
+	// volume, including across changes of dominant texture axis.
 	vec3 chip = Fetch (2, 3, ivec2 (floor (uv)), lod);
-	vec3 drift = Fetch (1, 3, ivec2 (floor (uv / 5.0)), max (0, lod - 2));
 	vec3 fine = Fetch (1, 3, ivec2 (floor (uv / 1.7)), max (0, lod - 1));
-	vec2 warp = (drift.rb - 0.5) * 7.0 + (chip.rg - 0.5) * 0.85;
-	vec3 plates = Fetch (0, 3, ivec2 (floor ((uv + warp) / 9.0)), max (0, lod - 3));
-	float seam = 1.0 - smoothstep (0.0, 0.32, plates.g);
-	float lip = smoothstep (0.10, 0.32, plates.g) * (1.0 - smoothstep (0.32, 0.59, plates.g));
-	float z = p.z - 0.29 * p.x + 0.16 * p.y + 19.0 * sin (p.y * 0.022 + p.x * 0.012) + 18.0 * drift.r;
-	float band = abs (fract (z / 133.0 + fine.g * 0.033) - 0.5);
-	float cloud = (1.0 - smoothstep (0.005, 0.072, band)) * (0.26 + drift.g * 0.68);
-	float wall = axis == 2u ? 0.0 : 1.0;
-	float level = plates.r * 0.30 + drift.r * 0.42 + fine.g * 0.15 + chip.r * 0.08 + wall * cloud * 0.67;
-	level += 0.19 * lip - 0.24 * seam + 0.045 * (chip.b - 0.5);
-	level = floor (clamp (level, 0.0, 1.0) * 15.0 + 0.5) / 15.0;
+	float mass = ValueNoise (p / 387.0);
+	float fold = ValueNoise (p / 141.0 + vec3 (3.7, 8.1, 0.3));
+	float height = p.z - 0.21 * p.x + 0.13 * p.y + 102.0 * mass + 44.0 * fold;
+	vec3 bed = vec3 (p.xy / 261.0, height / 52.0);
+	float layer = ValueNoise (bed);
+	float cloud = smoothstep (0.53, 0.84, layer) * smoothstep (0.22, 0.72, fold);
+
+	// Break up recurring plate silhouettes with local shear and vary how
+	// much of the fracture network is visible through the cloudy ice.
+	vec2 warp = vec2 (mass, fold) * vec2 (136.0, 43.0);
+	vec3 drift = IceField (1, (uv + warp) / 5.3, max (0, lod - 2));
+	vec2 warped = uv + warp + (drift.rb - 0.5) * 12.0;
+	vec3 plates = IceField (0, mat2 (0.93, 0.37, -0.37, 0.93) * warped / 7.6, max (0, lod - 3));
+	float exposure = smoothstep (0.31, 0.72, 0.6 * fold + 0.4 * drift.g);
+	float seam = (1.0 - smoothstep (0.09, 0.40, plates.g)) * exposure;
+	float lip = smoothstep (0.12, 0.37, plates.g) * (1.0 - smoothstep (0.37, 0.64, plates.g)) * exposure;
+	float level = 0.10 * plates.r + 0.16 * drift.r + 0.10 * fine.g + 0.07 * chip.r;
+	level += 0.26 * mass + 0.20 * layer + 0.13 * fold + 0.17 * cloud;
+	level += 0.12 * lip - 0.21 * seam + 0.045 * (chip.b - 0.5);
+	level = floor (clamp (level, 0.0, 1.0) * 31.0 + 0.5) / 31.0;
 	vec3 ice = mix (vec3 (0.045,0.105,0.19), vec3 (0.22,0.52,0.64), level);
 	ice = mix (ice, vec3 (0.76,0.90,0.96), smoothstep (0.57, 1.0, level));
 	if (material == MAT_OLDICE)
 		ice *= vec3 (0.66, 0.89, 1.04);
-	float driftMask = drift.r * 0.62 + drift.g * 0.16 + fine.r * 0.22 + chip.r * 0.07;
+	float driftMask = mass * 0.32 + fold * 0.22 + drift.r * 0.28 + fine.r * 0.18 + chip.r * 0.06;
 	float snow = smoothstep (0.56, 0.64, driftMask + 0.53 * (cover - 0.92));
 	vec3 frost = vec3 (0.75,0.82,0.90) * (0.76 + floor ((fine.g + chip.r) * 4.0) * 0.043);
 	gloss = (1.0 - snow) * (0.42 + chip.r * 0.36 + 0.34 * lip) + snow * 0.04;
-	scatter = (1.0 - snow) * (0.45 + 0.46 * level + cloud * wall);
+	scatter = (1.0 - snow) * (0.45 + 0.46 * level + cloud * 0.5);
 	return mix (ice, frost, snow);
 }
 
@@ -214,7 +234,7 @@ void main ()
 				albedo = ((h >> 12) & 1u) != 0u ? vec3 (0.80, 0.12, 0.10) : vec3 (0.18, 0.55, 0.22);
 		}
 		else if (finish > 0)
-			albedo = IceSurface (p, uv, axis, material, in_light.a, lod, gloss, scatter);
+			albedo = IceSurface (p, uv, material, in_light.a, lod, gloss, scatter);
 		else
 		{
 			int tile = material == MAT_OLDICE ? 2 : 0;
