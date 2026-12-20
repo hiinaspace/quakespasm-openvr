@@ -102,11 +102,28 @@ static cvar_t terrain_ice = {"terrain_ice", "1", CVAR_NONE}; // grow ice pillars
 #define MAX_FLARE_ENTITIES 64
 static cvar_t terrain_flare_burn = {"terrain_flare_burn", "75", CVAR_NONE};
 
+// Shared with sv_workshop.c (declared extern there): 1 turns on the escape tuning, 0 keeps the baseline.
+cvar_t terrain_escape = {"terrain_escape", "0", CVAR_NONE};
+
 static struct
 {
 	double until, next;
 	float  top_z, dir[2];
+	// terrain_escape only
+	double buffer_until, ground_at, log_at, crowd_log_at;
+	float landing_xy[2];
+	qboolean jump_was;
 } sv_terrain_vaults[MAX_SCOREBOARD + 1];
+
+#define ESCAPE_BUFFER	0.18 // a jump pressed this shortly before a ledge is in reach still counts
+#define ESCAPE_COYOTE	0.32 // ground contact this recent still counts as standing (no climbing from mid-air)
+#define ESCAPE_CROWD_N	16
+static struct
+{
+	int	   ent;
+	double reset;
+	float  used;
+} sv_terrain_escape_budget[ESCAPE_CROWD_N];
 
 #define MAX_CRAWLERS   32
 typedef struct
@@ -232,6 +249,7 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 	++terrain_epoch;
 	memset (sv_terrain_next_dig, 0, sizeof (sv_terrain_next_dig));
 	memset (sv_terrain_vaults, 0, sizeof (sv_terrain_vaults));
+	memset (sv_terrain_escape_budget, 0, sizeof (sv_terrain_escape_budget));
 	sv_terrain_num_crawlers = 0;
 	nav_ops_seen = -1;
 	memset (sv_terrain_step_stats, 0, sizeof (sv_terrain_step_stats));
@@ -2686,6 +2704,105 @@ static void SV_Terrain_AxeFeedback (edict_t *ent, const terrain_hit_t *hit, cons
 }
 
 /*
+terrain_escape: a player pressing into a close crowd gets a lane. Ordinary walking monsters that are
+in the way, and near enough to be attacking, are slid sideways a few units a frame (at most
+ESCAPE_CROWD_MAX per second each), by a swept move that must stay clear of everything, keep a floor
+under it and never overlap the player. Bosses, flyers, swimmers, crawlers and big bodies are left alone.
+*/
+#define ESCAPE_CROWD_STEP 4.0f
+#define ESCAPE_CROWD_MAX  20.0f
+static void Escape_CrowdLane (edict_t *ent, int num)
+{
+	const usercmd_t *cmd = &svs.clients[num - 1].cmd;
+	if (!cmd->forwardmove && !cmd->sidemove)
+		return;
+	const float yaw = ent->v.v_angle[1] * M_PI / 180.0f;
+	vec3_t		fwd = {cosf (yaw), sinf (yaw), 0}, right = {sinf (yaw), -cosf (yaw), 0}, want;
+	for (int a = 0; a < 2; ++a)
+		want[a] = fwd[a] * cmd->forwardmove + right[a] * cmd->sidemove;
+	want[2] = 0;
+	if (VectorNormalize (want) < 0.5f)
+		return;
+
+	int		near_count = 0, moved = 0;
+	edict_t *crowd[8];
+	for (int e = 1; e < qcvm->num_edicts && near_count < 8; ++e)
+	{
+		edict_t *m = EDICT_NUM (e);
+		if (m == ent || m->free || m->v.health <= 0 || !((int)m->v.flags & FL_MONSTER))
+			continue;
+		vec3_t d;
+		VectorSubtract (m->v.origin, ent->v.origin, d);
+		if (DotProduct (d, d) < 96.0f * 96.0f && fabsf (d[2]) < 48.0f)
+			crowd[near_count++] = m;
+	}
+	if (near_count < 2)
+		return; // one monster is a fight, not a crowd
+	for (int i = 0; i < near_count; ++i)
+	{
+		edict_t *m = crowd[i];
+		const char *cls = PR_GetString (m->v.classname);
+		if (m->v.movetype != MOVETYPE_STEP || !((int)m->v.flags & FL_ONGROUND) || ((int)m->v.flags & (FL_FLY | FL_SWIM)) || m->v.solid != SOLID_SLIDEBOX ||
+			m->v.maxs[0] - m->v.mins[0] > 40.0f || strstr (cls, "boss") || strstr (cls, "oldone") || SV_Terrain_IsCrawlerEnt (m))
+			continue;
+		vec3_t d;
+		VectorSubtract (m->v.origin, ent->v.origin, d);
+		d[2] = 0;
+		const float dist = VectorNormalize (d);
+		if (dist > 64.0f || DotProduct (d, want) < 0.35f)
+			continue; // not in the way of where the player is pressing
+		// slide it off the line: to whichever side of the player's heading it already stands
+		const float side = d[0] * want[1] - d[1] * want[0];
+		vec3_t		perp = {-want[1] * (side >= 0 ? -1.0f : 1.0f), want[0] * (side >= 0 ? -1.0f : 1.0f), 0};
+		// per-monster budget so a monster is eased, not shoved around forever
+		int slot = -1, free_slot = 0;
+		const int en = NUM_FOR_EDICT (m);
+		for (int b = 0; b < ESCAPE_CROWD_N; ++b)
+		{
+			if (sv_terrain_escape_budget[b].ent == en)
+				slot = b;
+			if (sv_terrain_escape_budget[b].reset < sv_terrain_escape_budget[free_slot].reset)
+				free_slot = b;
+		}
+		if (slot < 0)
+		{
+			slot = free_slot;
+			if (sv_terrain_escape_budget[slot].reset > qcvm->time)
+				continue; // don't evict an active budget under load
+			sv_terrain_escape_budget[slot].ent = en;
+			sv_terrain_escape_budget[slot].reset = 0;
+		}
+		if (qcvm->time >= sv_terrain_escape_budget[slot].reset)
+		{
+			sv_terrain_escape_budget[slot].reset = qcvm->time + 1.0;
+			sv_terrain_escape_budget[slot].used = 0;
+		}
+		if (sv_terrain_escape_budget[slot].used >= ESCAPE_CROWD_MAX)
+			continue;
+		vec3_t to, down;
+		VectorMA (m->v.origin, ESCAPE_CROWD_STEP, perp, to);
+		trace_t slide = SV_Move (m->v.origin, m->v.mins, m->v.maxs, to, MOVE_NORMAL, m);
+		if (slide.startsolid || slide.allsolid || slide.fraction < 1.0f)
+			continue;
+		VectorCopy (to, down);
+		down[2] -= 18.0f;
+		trace_t floor = SV_Move (to, m->v.mins, m->v.maxs, down, MOVE_NOMONSTERS, m);
+		if (floor.startsolid || floor.fraction == 1.0f || floor.plane.normal[2] < SV_Terrain_WalkNormal ())
+			continue; // no sliding off a ledge
+		VectorCopy (to, m->v.origin);
+		SV_LinkEdict (m, false);
+		sv_terrain_escape_budget[slot].used += ESCAPE_CROWD_STEP;
+		++moved;
+	}
+	__typeof__ (sv_terrain_vaults[0]) *vs = &sv_terrain_vaults[num];
+	if (moved && qcvm->time >= vs->crowd_log_at)
+	{
+		vs->crowd_log_at = qcvm->time + 0.5;
+		Con_DPrintf ("escape: crowd lane eased %d of %d near monsters\n", moved, near_count);
+	}
+}
+
+/*
 Per-player terrain abilities, run once per server frame before the player moves.
 Both work from fields every progs.dat has, so they need no QuakeC support.
 */
@@ -2703,6 +2820,9 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 	// client's latest command instead.
 	const int buttons = svs.clients[num - 1].cmd.buttons | (ent->v.button0 ? 1 : 0) | (ent->v.button2 ? 2 : 0);
 
+	if (terrain_escape.value && ent->v.movetype == MOVETYPE_WALK)
+		Escape_CrowdLane (ent, num);
+
 	// Ledge vault: hold jump against a ledge no higher than terrain_vault_height above the feet
 	// and the player is lifted over its lip. Detection: blocked ahead, a walkable top a little
 	// further on, and room for the body above where it stands now.
@@ -2710,9 +2830,22 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 	if (terrain_vault.value && ent->v.movetype == MOVETYPE_WALK)
 	{
 		__typeof__ (sv_terrain_vaults[0]) *vs = &sv_terrain_vaults[num];
-		if (!(buttons & 2))
-			vs->until = 0; // releasing jump cancels the climb
-		if (vs->until > qcvm->time && (buttons & 2))
+		const qboolean escape = terrain_escape.value != 0.0f;
+		const qboolean jump = (buttons & 2) != 0;
+		if (escape)
+		{
+			if (jump && !vs->jump_was)
+				vs->buffer_until = qcvm->time + ESCAPE_BUFFER; // a fresh press stays live for a moment
+			vs->jump_was = jump;
+			if ((int)ent->v.flags & FL_ONGROUND)
+				vs->ground_at = qcvm->time;
+			if (!jump && vs->until > qcvm->time && vs->buffer_until <= qcvm->time)
+				Con_DPrintf ("escape: mantle cancelled (jump released)\n");
+		}
+		// A buffered tap can start a climb. Once it starts, release cancels the assist.
+		if (!jump && !(escape && vs->buffer_until > qcvm->time))
+			vs->until = 0;
+		if (vs->until > qcvm->time && (jump || escape))
 		{
 			vaulting = true;
 			ent->v.flags = (int)ent->v.flags & ~FL_ONGROUND;
@@ -2727,42 +2860,85 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 				ent->v.velocity[0] = vs->dir[0] * 190.0f;
 				ent->v.velocity[1] = vs->dir[1] * 190.0f;
 				ent->v.velocity[2] = 40.0f;
-				vs->until = 0;
-				vs->next = qcvm->time + 0.3;
+				// Carry across the checked lip instead of dropping the assist at its edge.
+				const float remaining = (vs->landing_xy[0] - ent->v.origin[0]) * vs->dir[0] +
+					(vs->landing_xy[1] - ent->v.origin[1]) * vs->dir[1];
+				if (!escape || remaining <= 4)
+				{
+					vs->until = 0;
+					vs->next = qcvm->time + 0.3;
+				}
 			}
 		}
-		else if ((buttons & 2) && qcvm->time >= vs->next)
+		else if ((jump || (escape && vs->buffer_until > qcvm->time)) && qcvm->time >= vs->next &&
+				 (!escape || (qcvm->time - vs->ground_at <= ESCAPE_COYOTE && ent->v.velocity[2] <= 270.0f))) // escape: no climbing from the air
 		{
 			vs->until = 0;
-			const float yaw = ent->v.v_angle[1] * M_PI / 180.0f;
-			vec3_t		dir = {cosf (yaw), sinf (yaw), 0}, ahead;
-			VectorMA (ent->v.origin, 26.0f, dir, ahead);
-			trace_t wall = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, ahead, MOVE_NOMONSTERS, ent);
-			for (float reach = 24.0f; wall.fraction < 1.0f && !wall.startsolid && !vs->until && reach <= 64.0f; reach += 8.0f)
+			const char *why = "no wall";
+			// Aim first; escape also tries the way the player is sliding and a glancing angle either side.
+			float yaws[4];
+			int	  ndirs = 1;
+			yaws[0] = ent->v.v_angle[1] * M_PI / 180.0f;
+			if (escape)
 			{
-				vec3_t top, bottom, above;
-				VectorMA (ent->v.origin, reach, dir, top);
-				VectorCopy (top, bottom);
-				top[2] += CLAMP (20.0f, terrain_vault_height.value, 144.0f);
-				bottom[2] += 19.0f; // anything lower is an ordinary step
-				trace_t ledge = SV_Move (top, ent->v.mins, ent->v.maxs, bottom, MOVE_NOMONSTERS, ent);
-				if (ledge.startsolid || ledge.allsolid || ledge.fraction == 1.0f || ledge.plane.normal[2] < SV_Terrain_WalkNormal ())
+				if (ent->v.velocity[0] * ent->v.velocity[0] + ent->v.velocity[1] * ent->v.velocity[1] > 60.0f * 60.0f)
+					yaws[ndirs++] = atan2f (ent->v.velocity[1], ent->v.velocity[0]);
+				yaws[ndirs++] = yaws[0] + 0.61f; // about 35 degrees
+				yaws[ndirs++] = yaws[0] - 0.61f;
+			}
+			for (int di = 0; di < ndirs && !vs->until; ++di)
+			{
+				const float yaw = yaws[di];
+				vec3_t		dir = {cosf (yaw), sinf (yaw), 0}, ahead;
+				VectorMA (ent->v.origin, escape ? 32.0f : 26.0f, dir, ahead);
+				trace_t wall = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, ahead, MOVE_NOMONSTERS, ent);
+				if (wall.fraction >= 1.0f || wall.startsolid)
 					continue;
-				VectorCopy (ent->v.origin, above);
-				above[2] = ledge.endpos[2] + 2.0f;
-				trace_t rise = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, above, MOVE_NOMONSTERS, ent);
-				if (rise.fraction < 1.0f || rise.startsolid)
-					continue;
-				// A floor behind a thin wall is not a ledge. Sweep the whole body across the lip.
-				vec3_t landing = {ledge.endpos[0], ledge.endpos[1], above[2]};
-				trace_t across = SV_Move (above, ent->v.mins, ent->v.maxs, landing, MOVE_NOMONSTERS, ent);
-				if (across.startsolid || across.allsolid || across.fraction < 1.0f)
-					continue;
-				vs->top_z = above[2];
-				vs->dir[0] = dir[0];
-				vs->dir[1] = dir[1];
-				vs->until = qcvm->time + 0.25 + (above[2] - ent->v.origin[2]) / 200.0;
-				Con_DPrintf ("terrain: vault %.0f up\n", above[2] - ent->v.origin[2]);
+				why = "no ledge";
+				for (float reach = 24.0f; !vs->until && reach <= 64.0f; reach += 8.0f)
+				{
+					vec3_t top, bottom, above;
+					VectorMA (ent->v.origin, reach, dir, top);
+					VectorCopy (top, bottom);
+					top[2] += CLAMP (20.0f, terrain_vault_height.value, 144.0f);
+					bottom[2] += 19.0f; // anything lower is an ordinary step
+					trace_t ledge = SV_Move (top, ent->v.mins, ent->v.maxs, bottom, MOVE_NOMONSTERS, ent);
+					if (ledge.startsolid || ledge.allsolid || ledge.fraction == 1.0f || ledge.plane.normal[2] < SV_Terrain_WalkNormal ())
+						continue;
+					VectorCopy (ent->v.origin, above);
+					above[2] = ledge.endpos[2] + 2.0f;
+					const int sweep = escape ? MOVE_NORMAL : MOVE_NOMONSTERS;
+					trace_t rise = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, above, sweep, ent);
+					if (rise.fraction < 1.0f || rise.startsolid)
+					{
+						why = "no headroom";
+						continue;
+					}
+					// A floor behind a thin wall is not a ledge. Sweep the whole body across the lip.
+					vec3_t landing = {ledge.endpos[0], ledge.endpos[1], above[2]};
+					trace_t across = SV_Move (above, ent->v.mins, ent->v.maxs, landing, sweep, ent);
+					if (across.startsolid || across.allsolid || across.fraction < 1.0f)
+					{
+						why = "blocked across lip";
+						continue;
+					}
+					vs->top_z = above[2];
+					vs->dir[0] = dir[0];
+					vs->dir[1] = dir[1];
+					vs->until = qcvm->time + 0.25 + (above[2] - ent->v.origin[2]) / 200.0;
+					vs->landing_xy[0] = landing[0];
+					vs->landing_xy[1] = landing[1];
+					if (jump)
+						vs->buffer_until = 0;
+					Con_DPrintf ("terrain: vault %.0f up\n", above[2] - ent->v.origin[2]);
+					if (escape)
+						Con_DPrintf ("escape: mantle ok %.0f up via %s\n", above[2] - ent->v.origin[2], di == 0 ? "aim" : "glance");
+				}
+			}
+			if (escape && !vs->until && jump && qcvm->time >= vs->log_at)
+			{
+				vs->log_at = qcvm->time + 0.5;
+				Con_DPrintf ("escape: mantle refused: %s\n", why);
 			}
 		}
 	}
@@ -3515,6 +3691,7 @@ void SV_Terrain_CrawlerForget (edict_t *ent)
 void SV_Terrain_Init (void)
 {
 	Cvar_RegisterVariable (&terrain_seed);
+	Cvar_RegisterVariable (&terrain_escape);
 	Cvar_RegisterVariable (&terrain_karst);
 	Cvar_RegisterVariable (&karst_finale);
 	Cvar_RegisterVariable (&karst_features);

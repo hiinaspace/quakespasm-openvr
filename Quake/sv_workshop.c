@@ -125,6 +125,7 @@ typedef struct
 	double	 fire_frame_until;
 	edict_t *hook;
 	int		 hook_state; // 0 none, 1 flying, 2 holding
+	qboolean escape_pulled; // terrain_escape: the first pull of this hook has been logged
 	vec3_t	 anchor;
 	int		 on_giant; // the hook caught the giant (sv_giant.c) and rides giant_at
 	giant_attach_t giant_at;
@@ -491,6 +492,17 @@ static void Grapple_Release (ws_player_t *p)
 	VectorCopy (vec3_origin, p->anchor_vel);
 }
 
+enum
+{
+	ESC_FLYING,
+	ESC_WORLD,
+	ESC_GIANT,
+	ESC_MONSTER,
+	ESC_MISS
+};
+extern cvar_t terrain_escape; // sv_terrain.c: 1 = the escape tuning (instant hook, mantle, crowd lane)
+static int Grapple_Sweep (edict_t *player, ws_player_t *p, edict_t *hook, vec3_t end);
+
 static void Grapple_Throw (edict_t *player, int num, ws_player_t *p)
 {
 	vec3_t forward, right, up;
@@ -513,6 +525,27 @@ static void Grapple_Throw (edict_t *player, int num, ws_player_t *p)
 	p->hook = hook;
 	p->hook_state = 1;
 	SV_StartSound (player, NULL, CHAN_WEAPON, "weapons/ax1.wav", 255, ATTN_NORM);
+	p->escape_pulled = false;
+	if (terrain_escape.value)
+	{
+		// Instant, authoritative: one full sweep from the eye to the first contact inside the range, through the same
+		// attach / monster / occlusion rules as the flying hook, so the pull starts this frame.
+		vec3_t eye, end;
+		VectorAdd (player->v.origin, player->v.view_ofs, eye);
+		VectorCopy (eye, hook->v.origin);
+		VectorMA (eye, workshop_grapple_range.value, forward, end);
+		Con_DPrintf ("escape: grapple fire at %.2f\n", qcvm->time);
+		const int result = Grapple_Sweep (player, p, hook, end);
+		static const char *names[] = {"miss", "hit world", "hit giant", "hit monster", "miss"};
+		if (result == ESC_FLYING)
+		{
+			Grapple_Release (p); // nothing within range
+			p->hook_rethrow_at = qcvm->time + 0.2; // a held button does not throw every frame
+		}
+		else if (result == ESC_MISS)
+			p->hook_rethrow_at = qcvm->time + 0.2;
+		Con_DPrintf ("escape: grapple %s\n", names[result == ESC_FLYING ? ESC_MISS : result]);
+	}
 }
 
 static void Grapple_HookFrame (int num, ws_player_t *p)
@@ -546,8 +579,16 @@ static void Grapple_HookFrame (int num, ws_player_t *p)
 	}
 	if (p->hook_state != 1)
 		return;
-	vec3_t		end, from_player;
+	vec3_t end;
 	VectorMA (hook->v.origin, dt, hook->v.velocity, end);
+	Grapple_Sweep (player, p, hook, end);
+}
+
+// One sweep of the hook from its origin to end: bites the giant, a monster (released) or the world (held), or
+// moves the hook on. Returns what happened (ESC_*), used by the instant throw and its probes.
+static int Grapple_Sweep (edict_t *player, ws_player_t *p, edict_t *hook, vec3_t end)
+{
+	vec3_t	from_player;
 	trace_t tr = SV_Move (hook->v.origin, vec3_origin, vec3_origin, end, MOVE_MISSILE, player);
 	float	giant_frac;
 	if (SV_Giant_TraceRay (hook->v.origin, end, tr.startsolid ? 0.0f : tr.fraction, &giant_frac, &p->giant_at))
@@ -560,7 +601,7 @@ static void Grapple_HookFrame (int num, ws_player_t *p)
 		VectorCopy (p->anchor, hook->v.origin);
 		SV_LinkEdict (hook, false);
 		SV_StartSound (hook, NULL, CHAN_AUTO, "weapons/tink1.wav", 255, ATTN_NORM);
-		return;
+		return ESC_GIANT;
 	}
 	VectorSubtract (tr.endpos, player->v.origin, from_player);
 	if (tr.fraction < 1.0f || tr.startsolid)
@@ -572,22 +613,23 @@ static void Grapple_HookFrame (int num, ws_player_t *p)
 			p->hook_rethrow_at = qcvm->time + workshop_grapple_rethrow.value;
 			SV_StartSound (hook, NULL, CHAN_AUTO, "weapons/tink1.wav", 255, ATTN_NORM);
 			Grapple_Release (p);
-			return;
+			return ESC_MONSTER;
 		}
 		VectorCopy (tr.endpos, hook->v.origin);
 		VectorCopy (tr.endpos, p->anchor);
 		p->hook_state = 2;
 		SV_LinkEdict (hook, false);
 		SV_StartSound (hook, NULL, CHAN_AUTO, "weapons/tink1.wav", 255, ATTN_NORM);
-		return;
+		return ESC_WORLD;
 	}
 	if (DotProduct (from_player, from_player) > workshop_grapple_range.value * workshop_grapple_range.value)
 	{
 		Grapple_Release (p);
-		return;
+		return ESC_MISS;
 	}
 	VectorCopy (end, hook->v.origin);
 	SV_LinkEdict (hook, false);
+	return ESC_FLYING;
 }
 
 // While the hook holds, the line pulls the player toward it; near it, the player hangs there.
@@ -837,7 +879,14 @@ void SV_Workshop_PreThink (edict_t *ent)
 		else if (!attack && p->hook_state)
 			Grapple_Release (p);
 		if (p->hook_state == 2)
+		{
+			if (terrain_escape.value && !p->escape_pulled)
+			{
+				p->escape_pulled = true;
+				Con_DPrintf ("escape: grapple first pull at %.2f\n", qcvm->time);
+			}
 			Grapple_Pull (ent, p);
+		}
 	}
 }
 

@@ -244,3 +244,28 @@ With the usual local run/id1 assets and a build-drg build:
 
 Set SKIP_CACHE=1 on the loopback to leave the side objective alone. Seed loads
 verify placement only. The loopback drives progression with test commands.
+
+### Escape practice (opt in)
+
+Run `tests/play-escape.sh` on desktop. It uses a private arena under /tmp
+with no director. F1 selects baseline and F2 selects the trial (initial).
+F3 places you at a glancing ledge. Hold forward and jump together. F4
+equips and aims the grapple from a pit. Hold fire, then release. F5 puts
+two solid knights in your path. Press forward. F6 resets the course,
+including the knights, before comparing modes. F7 toggles god and notarget
+together for stationary collision checks. These bindings live in the
+temporary game directory.
+
+Use `ESCAPE=1 tests/play-expedition.sh 63` for the same movement in a cave.
+The server cvar `terrain_escape` defaults to 0. At 1, the hook sweeps from
+the eye in one server command, keeping the 1600-unit reach and 620 pull.
+Jump has a 180 ms buffer. Ledge checks also use recent ground contact,
+movement and glancing angles, with body clearance through to the landing.
+Pressing toward a crowd eases small grounded enemies sideways by up to
+20 units each per second if their path is clear and supported. A single
+enemy retains its space. No explosive or director parameters change.
+
+Regression checks with headless sway, inside a GPU job:
+
+    bash tests/escape_probe.sh
+    EXPEDITION=1 ESCAPE_PROBE=1 VARIANT_ARGS="+terrain_hub_seeds_vaults 63" bash tests/coop_variants_loopback.sh 27989 vaults

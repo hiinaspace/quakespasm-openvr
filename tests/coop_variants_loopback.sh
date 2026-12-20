@@ -80,7 +80,7 @@ export SDL_VIDEODRIVER=wayland
 unset DISPLAY
 start() {
 	timeout 1400 nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$T/client\$1" -novr -nosound -window \\
-		-width 640 -height 360 +name "Player\$1" +cl_terrain_probe 1 +connect 127.0.0.1:$port > "$T/client\$1.log" 2>&1 &
+		-width 640 -height 360 +name "Player\$1" +cl_terrain_probe 1 +cl_test_cmdfile "$T/cmd\$1" +connect 127.0.0.1:$port > "$T/client\$1.log" 2>&1 &
 	echo \$! >> "$T/clients.pids"
 }
 start A; sleep 3; start B
@@ -109,6 +109,24 @@ for v in "${variants[@]}"; do
 	t1=$(date +%s.%N)
 	echo "ok $v p: seed $SEED on $map, hash $H1 on the server and both clients (generate $GEN ms; portal to both clients matching $(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.1f", b-a}') s)"
 	expect "$v o" "mission: $v start" 40 $((starts + 1))
+	# Optional escape check: the server and both clients must see one held grapple.
+	if [[ ${ESCAPE_PROBE:-0} == 1 && $v == vaults ]]; then
+		say "developer 1"
+		say "terrain_escape 1"
+		echo "workshop_tool grapple; +attack" >> "$T/cmdA"
+		sleep 1
+		for c in A B; do echo "entities" >> "$T/cmd$c"; done
+		expect "$v hook" "escape: grapple first pull" 4
+		anchor=
+		for c in A B; do
+			wait_for "$T/client$c.log" 'progs/(workshop/starhook|hook)\.mdl:' 4 || fail "missing grapple on $c"
+			got=$(last "$T/client$c.log" 'progs/(workshop/starhook|hook)\.mdl:' | cut -d'(' -f2 | cut -d')' -f1)
+			[[ -n $got && ( -z $anchor || $anchor == "$got" ) ]] || fail "grapple anchors differ: $anchor vs $got"
+			anchor=$got
+		done
+		echo "ok $v: both clients see hook at $anchor"
+		echo "-attack; workshop_tool off" >> "$T/cmdA"
+	fi
 	case "$v" in
 	vaults)
 		if [[ ${EXPEDITION:-0} == 1 && ${SKIP_CACHE:-0} == 0 ]]; then
