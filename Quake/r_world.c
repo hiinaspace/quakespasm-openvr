@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_world.c: world model rendering
 
 #include "quakedef.h"
+#include "terrain.h"
 #include "atomics.h"
 
 extern cvar_t gl_fullbrights;
@@ -1245,7 +1246,13 @@ static void R_FlushBatch (
 		// Texture-chain draws bake the entity transform into their MVP. The
 		// reserved bit selects Ironwail's clip-space brush offset without
 		// changing the shared world push-constant layout.
-		const uint32_t instance_flags = use_zbias ? 0x80000000u : 0u;
+		uint32_t instance_flags = use_zbias ? 0x80000000u : 0u;
+		// Direct chains use no instance buffer. Mark unbaked cave geometry for
+		// cool ambient + a short eye light, retaining emissive texture masks.
+		extern cvar_t r_terrain_model_light;
+		if (terrain_client && r_terrain_model_light.value > 0 && cl.worldmodel && !cl.worldmodel->lightdata &&
+			r_fullbright_cheatsafe && !r_fullbright.value && !r_lightmap.value)
+			instance_flags |= 0x40000000u;
 		R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 21 * sizeof (float), sizeof (instance_flags), &instance_flags);
 
 		if (!r_fullbright_cheatsafe)

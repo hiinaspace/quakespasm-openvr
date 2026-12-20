@@ -50,6 +50,21 @@ float r_avertexnormals[NUMVERTEXNORMALS][3] = {
 #define SHADEDOT_QUANT 16
 
 cvar_t r_aliasbatch = {"r_aliasbatch", "1", CVAR_ARCHIVE};
+// Opt-in: on terrain maps (no baked light) light alias models by the dark ambient + dlights
+// instead of the unlit fullbright fallback.
+cvar_t r_terrain_model_light = {"r_terrain_model_light", "0", CVAR_NONE};
+
+/* True when the cheat-safe fullbright fallback (forced by a world without lightdata) should be
+ * ignored for alias models. Explicit r_fullbright / r_lightmap debug still wins. */
+static qboolean R_AliasTerrainModelLight (void)
+{
+	return terrain_client && cl.worldmodel && !cl.worldmodel->lightdata && r_terrain_model_light.value > 0.0f && !r_fullbright.value && !r_lightmap.value;
+}
+
+static qboolean R_AliasFullbrightFallback (void)
+{
+	return r_fullbright_cheatsafe && !R_AliasTerrainModelLight ();
+}
 COMPILE_TIME_ASSERT (alias_instance_stride, sizeof (aliasubo_t) == 112);
 COMPILE_TIME_ASSERT (alias_instance_flags, offsetof (aliasubo_t, flags) == 96);
 COMPILE_TIME_ASSERT (alias_batch_uniform_size, sizeof (aliasubo_t) * ALIAS_BATCH_MAX_INSTANCES <= MAX_UNIFORM_ALLOC);
@@ -402,7 +417,7 @@ static void GL_DrawAliasFrame (
 		memcpy (ubo->light_color, lightcolor, 3 * sizeof (float));
 		ubo->flags = (fb != NULL) ? 0x1 : 0x0;
 
-		if (force_unlit || r_fullbright_cheatsafe || (r_lightmap_cheatsafe && r_fullbright.value))
+		if (force_unlit || R_AliasFullbrightFallback () || (r_lightmap_cheatsafe && r_fullbright.value))
 			ubo->flags |= 0x2;
 		if (coop_overlay_mode >= 0)
 			ubo->flags |= 0x8;
@@ -452,7 +467,7 @@ static void GL_DrawAliasFrame (
 		ubo->blend_factor = tracked_palette ? 0.0f : blend;
 		memcpy (ubo->light_color, lightcolor, 3 * sizeof (float));
 		ubo->flags = (fb != NULL) ? 0x1 : 0x0;
-		if (force_unlit || r_fullbright_cheatsafe || (r_lightmap_cheatsafe && r_fullbright.value))
+		if (force_unlit || R_AliasFullbrightFallback () || (r_lightmap_cheatsafe && r_fullbright.value))
 			ubo->flags |= 0x2;
 		if (coop_overlay_mode >= 0)
 			ubo->flags |= 0x8;
@@ -800,7 +815,8 @@ static void R_SetupAliasLighting (entity_t *e, vec3_t *shadevector, vec3_t *ligh
 	// if the initial trace is completely black, try again from above
 	// this helps with models whose origin is slightly below ground level
 	// (e.g. some of the candles in the DOTM start map)
-	const qboolean workshop = terrain_client && R_TerrainStyle_Current () == 1;
+	// With r_terrain_model_light, the other terrain styles (no baked light either) get the same dark base.
+	const qboolean workshop = terrain_client && (R_TerrainStyle_Current () == 1 || (R_AliasTerrainModelLight () && !cl.worldmodel->lightdata));
 	if (workshop)
 	{
 		// The empty BSP shell has no baked light for cave models. Its usual fallback is
@@ -1205,7 +1221,7 @@ static void R_DrawAliasSurfaces (
 		if (!gl_fullbrights.value)
 			fb = NULL;
 
-		if (!force_unlit && r_fullbright_cheatsafe)
+		if (!force_unlit && R_AliasFullbrightFallback ())
 		{
 			lightcolor[0] = 0.5f;
 			lightcolor[1] = 0.5f;

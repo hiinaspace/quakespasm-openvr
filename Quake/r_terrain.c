@@ -458,6 +458,8 @@ void R_Terrain_Init (void)
 	Cvar_RegisterVariable (&r_terrain_ambient);
 	Cvar_RegisterVariable (&r_terrain_biome);
 	Cvar_RegisterVariable (&r_terrain_dlights);
+	extern cvar_t r_terrain_model_light;
+	Cvar_RegisterVariable (&r_terrain_model_light);
 	Cvar_RegisterVariable (&r_terrain_style);
 	Cvar_RegisterVariable (&r_terrain_props);
 	R_TerrainStyle_Init ();

@@ -12,7 +12,7 @@ layout (push_constant) uniform PushConsts
 	vec3  fog_color;
 	float fog_density;
 	float alpha;
-	uint  instance_base; // high bit: z-fix; low 31 bits: 0 for identity, else buffer base offset + 1
+	uint  instance_base; // high bit: z-fix; bit 30: cave light; low 30 bits: 0 for identity, else buffer base offset + 1
 }
 push_constants;
 
@@ -51,7 +51,7 @@ void main ()
 #endif
 
 	vec3 position = in_position;
-	const uint instance_base = push_constants.instance_base & 0x7fffffffu;
+	const uint instance_base = push_constants.instance_base & 0x3fffffffu;
 	if (instance_base != 0)
 	{
 		const uint instance_index = vertex_instances[gl_VertexIndex];

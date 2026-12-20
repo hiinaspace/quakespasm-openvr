@@ -24,6 +24,11 @@ vec4 WorldFragmentColor ()
 	}
 	else
 		light = texture (lightmap_tex, in_texcoords.zw).rgb * lm_multiplier;
+	if ((in_instance_flags & 0x40000000u) != 0u)
+	{
+		float reach = max (1.0 - in_fog_frag_coord / 205.0, 0.0);
+		light = vec3 (0.11, 0.14, 0.20) + vec3 (0.36, 0.33, 0.29) * reach;
+	}
 	if (clustered)
 	{
 		/* Native update_lightmap.inc stores unscaled dynamic units for 8-bit,
