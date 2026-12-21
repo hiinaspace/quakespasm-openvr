@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the eight modular UTW brush kit modules: Misc/vq_pak/maps/kit/kit_*.bsp.
+"""Builds the eleven modular UTW brush kit modules: Misc/vq_pak/maps/kit/kit_*.bsp.
 
     uv run --with pillow --with numpy --with scipy python tools/utw_art/build_kit.py [--work /tmp/r3kit] [--only name] [--preview]
 
@@ -383,7 +383,7 @@ IRON, DECK, TIMBER, HAZARD, TRIM, LAMP, BASALT, RELIEF, RUNE = (
     "kit_iron", "kit_deck", "kit_timber", "kit_hazard", "kit_trim", "kit_lamp", "kit_basalt", "kit_relief", "kit_rune")
 
 
-# =============================================================== the eight modules
+# =============================================================== the eleven modules
 def pier_collar():
     B, L = [], []
     for k in range(8):  # collar segments, apothem 84..128, z 0..108
@@ -614,10 +614,140 @@ def agartha_shrine():
     return B, L
 
 
+def _ibeam(cx, cy, z0, z1, tex=IRON):
+    """Steel I-beam piling, web along x, centred on (cx, cy)."""
+    return [box(cx - 8, cx - 4, cy - 8, cy + 8, z0, z1, tex), box(cx + 4, cx + 8, cy - 8, cy + 8, z0, z1, tex),
+            box(cx - 4, cx + 4, cy - 2, cy + 2, z0, z1, tex)]
+
+
+def scaffold_tower():
+    """Two-level Workshop watchtower: ground deck, lookout deck at z 140 with a front parapet over +X, roof canopy with twin
+    floodlights, and an eight-step stair outside the -Y face (rise 16, tread 32) that arrives at the deck's -Y side."""
+    B, L = [], []
+    B.append(box(-76, 76, -76, 76, -12, 0, IRON, {"zp": DECK}))  # ground deck
+    for x0, x1, y0, y1 in ((-76, 76, 70, 76), (-76, 76, -76, -70), (70, 76, -70, 70), (-76, -70, -70, 70)):
+        B.append(box(x0, x1, y0, y1, -12, 0, IRON, {"zp": HAZARD}))  # hazard rim
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            cx, cy = sx * 64, sy * 64
+            B.extend(_ibeam(cx, cy, -96, -12))  # rock-anchor pilings
+            B.append(box(cx - 6, cx + 6, cy - 6, cy + 6, 0, 236, TIMBER if sx > 0 else IRON))  # corner legs
+            B.append(box(cx - 8, cx + 8, cy - 8, cy + 8, 0, 14, IRON))  # foot plates
+            for z in (62, 188):  # iron strap bands
+                B.append(box(cx - 8, cx + 8, cy - 8, cy + 8, z, z + 8, IRON))
+    for z0, z1 in ((14, 116), (140, 224)):  # diagonal X-bracing on the +Y and -X faces
+        zi0, zi1 = z0 + 4, z1
+        for a, b in ((-1, 1), (1, -1)):
+            B.append(bar((a * 64, 64, zi0), (b * 64, 64, zi1), 6, IRON))
+            B.append(bar((-64, a * 64, zi0), (-64, b * 64, zi1), 6, IRON))
+    for z in (60, 116):  # cross girts
+        B.append(box(-64, 64, 61, 67, z, z + 6, IRON))
+        B.append(box(-67, -61, -64, 64, z, z + 6, IRON))
+    B.append(box(-76, 76, -76, 76, 128, 140, IRON, {"zp": DECK}))  # lookout deck
+    for x0, x1, y0, y1 in ((-76, 76, 70, 76), (-76, 76, -76, -70), (70, 76, -70, 70), (-76, -70, -70, 70)):
+        B.append(box(x0, x1, y0, y1, 128, 140, IRON, {"zp": HAZARD}))
+    B.append(box(66, 76, -76, 76, 140, 160, TIMBER, {"zp": IRON}))  # front shooting parapet over +X
+    B.append(box(62, 76, -76, 76, 160, 166, IRON))
+    for y0, y1 in ((-76, -68), (68, 76)):  # parapet end posts
+        B.append(box(62, 76, y0, y1, 140, 176, IRON))
+    for y0, y1, x0, x1 in ((70, 76, -76, 62), (-76, -70, -76, 36)):  # waist railings: +Y side, -Y side (open at the stair head)
+        B.append(box(x0, x1, y0, y1, 168, 174, IRON))
+        B.append(box(x0, x1, y0 + 1, y1 - 1, 152, 156, IRON))
+        for x in range(x0 + 4, x1, 56):
+            B.append(box(x - 3, x + 3, y0, y1, 140, 168, IRON))
+    B.append(box(-76, -70, -76, 76, 168, 174, IRON))  # back railing
+    B.append(box(-76, -70, -75, 75, 152, 156, IRON))
+    for y in range(-72, 76, 48):
+        B.append(box(-76, -70, y - 3, y + 3, 140, 168, IRON))
+    B.append(box(-80, 80, -80, 80, 236, 248, TIMBER, {"zp": IRON, "zn": TIMBER}))  # roof canopy
+    for x in range(-72, 80, 24):  # corrugation ribs
+        B.append(box(x - 3, x + 3, -80, 80, 248, 252, IRON))
+    for sy in (-1, 1):  # twin floodlight cages under the roof's front edge
+        yc = sy * 38
+        B.append(box(46, 50, yc - 2, yc + 2, 232, 236, IRON))
+        B.append(box(40, 56, yc - 8, yc + 8, 214, 232, LAMP, fit=True))
+        B.append(box(40, 56, yc - 8, yc + 8, 210, 214, IRON))
+        L.append(light(48, yc, 196, 210))
+    # exterior stair along -Y: tread i spans x (44 - 32 * (7 - i)) .. +32, top 16 * (i + 1); the last step meets the deck
+    for i in range(8):
+        x1 = 76 - 32 * (7 - i)
+        B.append(box(x1 - 32, x1, -116, -76, -12, 16 * (i + 1), IRON, {"zp": DECK if i < 7 else HAZARD}))
+    B.append(prism_xz([(-180, -12), (-180, 16), (76, 128), (76, -12)], -120, -116, IRON))
+    for x in (-164, 76 - 32 * 7 + 16, 60):  # stair foot/head pilings
+        B.extend(_ibeam(x, -100, -96, -12))
+    for i in (1, 3, 5, 7):  # outer rail posts + rail
+        x = -164 + 32 * i
+        B.append(box(x - 3, x + 3, -120, -116, 16 * (i + 1), 16 * (i + 1) + 36, IRON))
+    B.append(bar((-132, -118, 32 + 36), (60, -118, 128 + 36), 5, IRON))
+    L += [light(0, 0, 70, 130), light(0, 0, 190, 150), light(-100, -96, 60, 120), light(60, -96, 160, 140)]
+    return B, L
+
+
+def stair_flight():
+    """Bolted pit-wall stair run, climbing +X from a bottom landing to a top landing 128 up: seven 32-tread steps of
+    rise 16 plus the 32-long top landing (z 116..128 deck), iron stringers, outer rail on +Y, lantern post up top."""
+    B, L = [], []
+    B.append(box(-144, -112, -48, 48, -12, 0, IRON, {"zp": DECK}))  # bottom landing
+    B.append(box(-144, -136, -48, 48, -12, 0, IRON, {"zp": HAZARD}))
+    for i in range(7):
+        x0 = -112 + 32 * i
+        B.append(box(x0, x0 + 32, -44, 44, -12, 16 * (i + 1), IRON, {"zp": DECK}))
+    B.append(box(112, 144, -44, 44, -12, 116, IRON))
+    B.append(box(112, 144, -44, 44, 116, 128, IRON, {"zp": DECK}))  # top landing slab
+    B.append(box(112, 120, -44, 44, 116, 128, IRON, {"zp": HAZARD}))
+    for sy in (-1, 1):  # stringers hugging the flight
+        y0, y1 = sorted((sy * 44, sy * 48))
+        B.append(prism_xz([(-112, -12), (-112, 0), (112, 112), (144, 128), (144, -12)], y0, y1, IRON))
+    for x in (-128, 128):  # buried wall-anchor brackets under both landings
+        for y in (-32, 32):
+            B.extend(_ibeam(x, y, -96, -12))
+    B.append(box(-144, -136, -48, 48, -96, -12, IRON))
+    B.append(box(136, 144, -48, 48, -96, 116, IRON))
+    for i in range(8):  # outer rail posts on +Y
+        x = -96 + 32 * i if i < 7 else 128
+        zt = 16 * (i + 1) if i < 7 else 128
+        B.append(box(x - 3, x + 3, 40, 46, zt, zt + 36, IRON))
+    B.append(bar((-96, 43, 52), (128, 43, 164), 5, IRON))
+    B.append(bar((-96, 43, 36), (128, 43, 148), 4, IRON))
+    B.append(box(-144, -112, 40, 46, 0, 36, IRON))  # landing rail
+    B.append(box(124, 136, 36, 44, 128, 156, IRON))  # lantern post + cage
+    B.append(box(120, 140, 32, 48, 156, 172, LAMP, fit=True))
+    L += [light(112, 24, 150, 180), light(-120, 0, 70, 110), light(0, 0, 70, 100)]
+    return B, L
+
+
+def rim_walkway():
+    """Cantilevered pit-edge overlook: wall plate and pilings at -X, a grated deck jutting out +X with hazard lip, knee
+    struts below, railings on both sides, a low parapet at the nose and a searchlight stanchion in the +X +Y corner."""
+    B, L = [], []
+    B.append(box(-72, -48, -60, 60, -96, 16, IRON))  # wall anchor plate
+    for y in (-44, 44):
+        B.extend(_ibeam(-60, y, -96, -16))
+    B.append(box(-48, 148, -64, 64, -16, 0, IRON, {"zp": DECK}))  # grated deck
+    B.append(box(132, 148, -64, 64, -16, 0, IRON, {"zp": HAZARD}))
+    for sy in (-1, 1):
+        y0, y1 = sorted((sy * 36, sy * 44))
+        B.append(bar((-52, sy * 40, -88), (112, sy * 40, -16), 8, IRON))  # diagonal knee-struts
+        B.append(box(-52, 112, y0, y1, -20, -16, IRON))
+        r0, r1 = sorted((sy * 58, sy * 64))
+        B.append(box(-48, 148, r0, r1, 32, 38, IRON))  # rails
+        B.append(box(-48, 148, r0, r1, 16, 20, IRON))
+        for x in range(-40, 148, 56):
+            B.append(box(x - 3, x + 3, r0, r1, 0, 32, IRON))
+    B.append(box(140, 148, -64, 64, 0, 22, TIMBER, {"zp": IRON}))  # nose parapet
+    B.append(box(-48, -40, -64, 64, 0, 40, IRON))  # back kick-rail
+    B.append(box(124, 136, 44, 52, 0, 72, IRON))  # searchlight stanchion
+    B.append(box(120, 140, 40, 56, 72, 96, LAMP, fit=True))
+    B.append(box(120, 140, 40, 56, 96, 104, IRON))
+    L += [light(124, 32, 88, 190), light(0, 0, 60, 120), light(100, 0, -40, 90)]
+    return B, L
+
+
 MODULES = {
     "kit_pier_collar": pier_collar, "kit_bridge_span": bridge_span, "kit_gantry_deck": gantry_deck,
     "kit_bulkhead_arch": bulkhead_arch, "kit_headframe": headframe, "kit_agartha_plinth": agartha_plinth,
     "kit_agartha_gate": agartha_gate, "kit_agartha_shrine": agartha_shrine,
+    "kit_scaffold_tower": scaffold_tower, "kit_stair_flight": stair_flight, "kit_rim_walkway": rim_walkway,
 }
 
 

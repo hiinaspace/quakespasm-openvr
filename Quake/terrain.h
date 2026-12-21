@@ -82,6 +82,8 @@ typedef struct
 	int macro_rooms[6];	  // galleries per macro family: classic, terrace, cathedral, well, chasm, shaft
 	int macro_tunnels[3]; // connectors: helix, stepped drop, throat
 	int macro_merged;	  // merged double-chamber breaches (one per macro cave)
+	int macro_weaves;	  // connector stretches split into two woven strands
+	int macro_nooks;	  // recessed cover cubbies and raised enemy perches along connectors
 	int num_rooms;
 	terrain_plan_room_t rooms[TERRAIN_PLAN_ROOMS];
 	float chords[64][2][3];
@@ -99,10 +101,13 @@ typedef enum
 	TERRAIN_KIT_AGARTHA_PLINTH,
 	TERRAIN_KIT_AGARTHA_GATE,
 	TERRAIN_KIT_AGARTHA_SHRINE,
+	TERRAIN_KIT_SCAFFOLD_TOWER,
+	TERRAIN_KIT_STAIR_FLIGHT,
+	TERRAIN_KIT_RIM_WALKWAY,
 	TERRAIN_KIT_KIND_COUNT
 } terrain_kit_kind_t;
 
-#define TERRAIN_MAX_SOCKETS 64
+#define TERRAIN_MAX_SOCKETS 80
 typedef struct
 {
 	float pos[3]; // world coords: base contact plane z = 0 of the .bsp module

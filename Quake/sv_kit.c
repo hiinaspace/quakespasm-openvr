@@ -26,6 +26,9 @@ static const char *const kit_models[TERRAIN_KIT_KIND_COUNT] = {
 	[TERRAIN_KIT_AGARTHA_PLINTH] = "maps/kit/kit_agartha_plinth.bsp",
 	[TERRAIN_KIT_AGARTHA_GATE] = "maps/kit/kit_agartha_gate.bsp",
 	[TERRAIN_KIT_AGARTHA_SHRINE] = "maps/kit/kit_agartha_shrine.bsp",
+	[TERRAIN_KIT_SCAFFOLD_TOWER] = "maps/kit/kit_scaffold_tower.bsp",
+	[TERRAIN_KIT_STAIR_FLIGHT] = "maps/kit/kit_stair_flight.bsp",
+	[TERRAIN_KIT_RIM_WALKWAY] = "maps/kit/kit_rim_walkway.bsp",
 };
 
 // Positions rather than edicts: a piece's collision for the walking grid is a function of where it stands.

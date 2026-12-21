@@ -719,7 +719,9 @@ static void MacroStrings (const terrain_t *t, uint32_t *rng)
 	} frames[] = {{TERRAIN_KIT_HEADFRAME, 164.0f, 82.0f, 0.0f},
 				  {TERRAIN_KIT_PIER_COLLAR, 108.0f, 138.0f, 0.0f},
 				  {TERRAIN_KIT_GANTRY_DECK, 88.0f, 124.0f, 0.0f},
-				  {TERRAIN_KIT_BULKHEAD_ARCH, 148.0f, 82.0f, 44.0f}};
+				  {TERRAIN_KIT_BULKHEAD_ARCH, 148.0f, 82.0f, 44.0f},
+				  {TERRAIN_KIT_SCAFFOLD_TOWER, 172.0f, 72.0f, 0.0f},
+				  {TERRAIN_KIT_RIM_WALKWAY, 88.0f, 60.0f, 110.0f}};
 	const int nframes = (int)(sizeof (frames) / sizeof (frames[0]));
 	int		  count[TERRAIN_MAX_SOCKETS] = {0};
 	for (int i = 0; i < t->num_sockets && terrain_num_strings < MAX_TERRAIN_STRINGS; ++i)
@@ -936,6 +938,12 @@ static void BuildMacro (const terrain_t *t, uint32_t *rng)
 					KitGlow (so, 150.0f, 190.0f, amber);
 				else if (so->kind == TERRAIN_KIT_AGARTHA_GATE)
 					KitGlow (so, 196.0f, 170.0f, teal);
+				else if (so->kind == TERRAIN_KIT_SCAFFOLD_TOWER)
+					KitGlow (so, 224.0f, 220.0f, amber);
+				else if (so->kind == TERRAIN_KIT_RIM_WALKWAY)
+					KitGlow (so, 88.0f, 190.0f, amber);
+				else if (so->kind == TERRAIN_KIT_STAIR_FLIGHT)
+					KitGlow (so, 148.0f, 180.0f, amber);
 			}
 			else if (so->kind == TERRAIN_KIT_AGARTHA_SHRINE)
 				KitGlow (so, 72.0f, 170.0f, gold);

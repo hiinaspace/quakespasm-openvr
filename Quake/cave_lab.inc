@@ -198,9 +198,9 @@ static void Lab_Frame (void)
 	if (terrain_client->plan && terrain_client->plan->macro_mode > 0)
 	{
 		const terrain_plan_t *plan = terrain_client->plan;
-		Con_Printf ("Lab macro: mode %d rooms T:%d C:%d W:%d X:%d S:%d connectors helix:%d drop:%d throat:%d merged:%d\n", plan->macro_mode,
+		Con_Printf ("Lab macro: mode %d rooms T:%d C:%d W:%d X:%d S:%d connectors helix:%d drop:%d throat:%d merged:%d weave:%d nook:%d\n", plan->macro_mode,
 			plan->macro_rooms[1], plan->macro_rooms[2], plan->macro_rooms[3], plan->macro_rooms[4], plan->macro_rooms[5],
-			plan->macro_tunnels[0], plan->macro_tunnels[1], plan->macro_tunnels[2], plan->macro_merged);
+			plan->macro_tunnels[0], plan->macro_tunnels[1], plan->macro_tunnels[2], plan->macro_merged, plan->macro_weaves, plan->macro_nooks);
 	}
 	static int last_width = 10;
 	lab_distance = CLAMP (200, lab_distance * terrain_client->size[0] / last_width, 17500);

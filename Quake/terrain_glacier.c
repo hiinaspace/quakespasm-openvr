@@ -1806,7 +1806,7 @@ typedef struct
 	bool	   has_balcony, has_mound;
 	double	   balc_rin, balc_a0, balc_span, balc_z, mound[4]; // mound: x, y, r, top
 	int		   gallery_side;								   // rift: the long wall the gallery runs behind
-	gsock_t	   socks[6];									   // kit mount points this room asks for (macro caves only), layout frame
+	gsock_t	   socks[8];									   // kit mount points this room asks for (macro caves only), layout frame
 	int		   nsocks;
 	double	   plates[40][3];								   // x, y, radius: terraces and decks that kit pieces and decor must keep off (macro caves)
 	int		   nplates;
@@ -1842,7 +1842,7 @@ static bool SpineClear (const gsegs_t *spines, double x, double y, double z, dou
 static void AddSock (groomctx_t *c, int kind, double x, double y, double z, double yaw)
 {
 	groom_t *b = c->b;
-	if (b->nsocks >= 6)
+	if (b->nsocks >= 8)
 		return;
 	b->socks[b->nsocks++] = (gsock_t){x, y, z, yaw, kind, c->n->id};
 }
@@ -2967,6 +2967,167 @@ static void MacroCompoundLobes (groomctx_t *c)
 	}
 }
 
+// Round 6: Workshop pit-edge pieces (scaffold tower, rim walkway, stair flight). A candidate is a local (u, v) as fractions of
+// (rx, ry) and a local facing; `facing < -9` means "toward the hall's centre". Every probe point of the module's footprint must
+// keep off walkways, doorways and earlier pieces, and the ground at the origin must be open standing ground with headroom.
+static bool SockPit (groomctx_t *c, int kind, const double (*cd)[3], int ncd, double z, double headroom, bool surface)
+{
+	static const struct
+	{
+		int	   kind, np;
+		double p[3][3]; // module-local x, y, probe radius
+	} probe[] = {{TERRAIN_KIT_SCAFFOLD_TOWER, 2, {{0, 0, 112}, {-130, -96, 56}, {0, 0, 0}}},
+				 {TERRAIN_KIT_RIM_WALKWAY, 3, {{0, 0, 60}, {-60, 0, 26}, {140, 0, 36}}},
+				 {TERRAIN_KIT_STAIR_FLIGHT, 3, {{-128, 0, 64}, {0, 0, 72}, {128, 0, 64}}}};
+	int pi = 0;
+	while (probe[pi].kind != kind)
+		++pi;
+	// tall (1:1) halls are small: a piece may squeeze closer to walkways, down to about its own footprint
+	for (int pass = 0; pass < 3; ++pass)
+	{
+		const double sc = pass == 0 ? 1.0 : pass == 1 ? 0.78 : 0.6;
+		for (int i = 0; i < ncd; ++i)
+		{
+			const double u = cd[i][0] * c->rx, v = cd[i][1] * c->ry, yaw = cd[i][2] < -9 ? GAtan2 (-v, -u) : cd[i][2], wyaw = c->n->theta + yaw;
+			double		 w[3], zf, zr;
+			MW (c, u, v, 0, w);
+			bool ok = !surface || (MSurface (c, u, v, &zf, &zr) && fabs (zf - z) < 24 && zr - zf > headroom);
+			for (int k = 0; k < probe[pi].np && ok; ++k)
+			{
+				const double *q = probe[pi].p[k], px = w[0] + q[0] * GCos (wyaw) - q[1] * GSin (wyaw), py = w[1] + q[0] * GSin (wyaw) + q[1] * GCos (wyaw);
+				ok = MFree (c, px, py, z, q[2] * sc) && MFree (c, px, py, z + 96, q[2] * sc);
+			}
+			if (!ok)
+				continue;
+			AddSock (c, kind, w[0], w[1], z, wyaw);
+			for (int k = 0; k < probe[pi].np; ++k)
+			{
+				const double *q = probe[pi].p[k];
+				MKeep (c, w[0] + q[0] * GCos (wyaw) - q[1] * GSin (wyaw), w[1] + q[0] * GSin (wyaw) + q[1] * GCos (wyaw), q[2] * sc + 20);
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+// Open standing ground anywhere in the hall, rim-first, facing the centre: the fallback when the preferred spots are taken (small 1:1 halls).
+static bool SockGrid (groomctx_t *c, int kind, double z, double headroom)
+{
+	double cd[40][3];
+	int	   n = 0;
+	static const double f[8] = {0.72, -0.72, 0.5, -0.5, 0.3, -0.3, 0.12, -0.12};
+	for (int ring = 0; ring < 2; ++ring)
+		for (int i = 0; i < 8; ++i)
+			for (int j = 0; j < 8; ++j)
+			{
+				const bool outer = fabs (f[i]) > 0.4 || fabs (f[j]) > 0.4;
+				if (outer == !ring && n < 40)
+					cd[n][0] = f[i], cd[n][1] = f[j], cd[n++][2] = -10;
+			}
+	return SockPit (c, kind, cd, n, z, headroom, true);
+}
+
+static void MacroPitKit (groomctx_t *c)
+{
+	const gnode_t *n = c->n;
+	const double   rx = c->rx, ry = c->ry, z0 = c->z0;
+	if (n->subbiome == SB_AGARTHA)
+		return;
+	for (int i = 0; i < c->b->nsocks; ++i) // earlier sockets are footprints too
+		MKeep (c, c->b->socks[i].x, c->b->socks[i].y, 100);
+	switch (n->macro_kind)
+	{
+	case MK_WELL:
+	{
+		// the rim ring is a full circle of walkway, so nothing with a radial footprint fits between it and the wall: the tower stands
+		// on the sump floor instead (its lookout deck lands level with the rim), and the walkway juts from the inner rim over the lip
+		const double Rw = 0.95 * Mind (rx, ry), rs = Mind (0.75 * Rw, Maxd (0.55 * Rw, 330)), zs = z0 - Mind (160.0, Maxd (112.0, (rs - 96.0) * TAN27));
+		// the walkway's nose reaches ~120 u past the lip
+		double lip[8][3];
+		const double ro = rs + 8;
+		for (int i = 0; i < 8; ++i)
+		{
+			const double a = (i < 4 ? 0.5 : 0.0) + G_TAU * i / 8 + 0.3;
+			lip[i][0] = ro * GCos (a) / rx, lip[i][1] = ro * GSin (a) / ry, lip[i][2] = -10;
+		}
+		if (!SockPit (c, TERRAIN_KIT_RIM_WALKWAY, lip, 8, z0, 130, false))
+			SockGrid (c, TERRAIN_KIT_RIM_WALKWAY, z0, 130);
+		double		 sump[24][3];
+		for (int i = 0; i < 24; ++i)
+		{
+			const double a = 0.9 + G_TAU * (i % 8) / 8, rho = (0.5 + 0.17 * (i / 8)) * rs;
+			sump[i][0] = rho * GCos (a) / rx, sump[i][1] = rho * GSin (a) / ry, sump[i][2] = -10;
+		}
+		if (!SockPit (c, TERRAIN_KIT_SCAFFOLD_TOWER, sump, 24, zs, 270, false))
+			SockGrid (c, TERRAIN_KIT_SCAFFOLD_TOWER, z0, 270);
+		break;
+	}
+	case MK_CHASM:
+	{
+		const double ut = 0.27 * rx;
+		static const double bank[8][3] = {{0.45, 0.3, G_PI}, {0.45, -0.3, G_PI}, {0.48, 0.0, G_PI}, {0.42, 0.45, G_PI}, {0.42, -0.45, G_PI}, {0.5, 0.2, G_PI}, {0.5, -0.2, G_PI}, {0.46, 0.55, G_PI}};
+		if (!SockPit (c, TERRAIN_KIT_SCAFFOLD_TOWER, bank, 8, z0, 270, false))
+			SockGrid (c, TERRAIN_KIT_SCAFFOLD_TOWER, z0, 270);
+		double rimc[8][3];
+		const double fu = -(ut + 70) / rx, vs[8] = {0.3, -0.3, 0.0, 0.45, -0.45, 0.15, -0.15, 0.55};
+		for (int i = 0; i < 8; ++i)
+			rimc[i][0] = fu, rimc[i][1] = vs[i], rimc[i][2] = 0.0;
+		if (!SockPit (c, TERRAIN_KIT_RIM_WALKWAY, rimc, 8, z0, 130, false))
+			SockGrid (c, TERRAIN_KIT_RIM_WALKWAY, z0, 130);
+		break;
+	}
+	case MK_SHAFT:
+	{
+		const double Rs = 0.9 * Mind (rx, ry), zf = z0 - 80, zt = z0 + 176, span = 240 * (G_PI / 180);
+		double		 land = n->theta + G_PI / 2;
+		for (int k = 0; k < n->nportals; ++k)
+			if (!n->portals[k].arrival && n->portals[k].lvl > 0)
+				land = n->portals[k].phi;
+		const double a0 = land - 0.5 - span, rring = Maxd (0.36 * Rs, 230), rin = Maxd (0.58 * Rs, rring + 70), rm = (rin + Rs) / 2;
+		// from the flat landing under the upper doorway, nose over the shaft
+		for (int i = 0; i < 3; ++i)
+		{
+			const double a = a0 + span + 0.2 + 0.3 * i, w[3] = {n->x + GCos (a) * rm, n->y + GSin (a) * rm, zt};
+			if (MFree (c, w[0], w[1], zt, 70) && MFree (c, w[0] + GCos (a + G_PI) * 140, w[1] + GSin (a + G_PI) * 140, zt, 44) && MFree (c, w[0] - GCos (a + G_PI) * 60, w[1] - GSin (a + G_PI) * 60, zt, 50))
+			{
+				AddSock (c, TERRAIN_KIT_RIM_WALKWAY, w[0], w[1], zt, a + G_PI);
+				MKeep (c, w[0], w[1], 90);
+				break;
+			}
+		}
+		// the clear funnel floor below
+		static const double low[6][3] = {{0.0, 0.34, -10}, {0.0, -0.34, -10}, {0.2, 0.3, -10}, {-0.2, -0.3, -10}, {0.0, 0.5, -10}, {0.0, -0.5, -10}};
+		if (!SockPit (c, TERRAIN_KIT_SCAFFOLD_TOWER, low, 6, zf, 270, false))
+			SockGrid (c, TERRAIN_KIT_SCAFFOLD_TOWER, zf, 270);
+		break;
+	}
+	case MK_TERRACE:
+	{
+		// a 128 flight bridges one 120 flank step: its top landing butts against the step's face
+		static const double mid[4][3] = {{0.30 - 0.0, 0.64, 0.0}, {0.30, -0.64, 0.0}, {0.30, 0.2, 0.0}, {0.30, -0.2, 0.0}};
+		double			   st[4][3];
+		bool			   done = false;
+		for (int pass = 0; pass < 2 && !done; ++pass)
+		{
+			const double us = pass ? -0.08 : 0.30, zb = pass ? z0 - 120 : z0;
+			for (int i = 0; i < 4; ++i)
+				st[i][0] = us - 128 / rx, st[i][1] = mid[i][1], st[i][2] = 0.0;
+			done = SockPit (c, TERRAIN_KIT_STAIR_FLIGHT, st, 4, zb, 200, true);
+		}
+		if (!done)
+		{
+			static const double up[4][3] = {{0.68, 0.5, G_PI}, {0.68, -0.5, G_PI}, {0.7, 0.0, G_PI}, {0.64, 0.3, G_PI}};
+			if (!SockPit (c, TERRAIN_KIT_SCAFFOLD_TOWER, up, 4, z0 + 120, 270, true))
+				SockGrid (c, TERRAIN_KIT_SCAFFOLD_TOWER, z0, 270);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
 static void MacroSockets (groomctx_t *c)
 {
 	const gnode_t *n = c->n;
@@ -3018,7 +3179,7 @@ static void MacroSockets (groomctx_t *c)
 			have |= c->b->socks[i].kind == TERRAIN_KIT_AGARTHA_PLINTH || c->b->socks[i].kind == TERRAIN_KIT_AGARTHA_SHRINE;
 		if (!have)
 			SockAtFree (c, n->macro_kind == MK_WELL ? TERRAIN_KIT_AGARTHA_SHRINE : TERRAIN_KIT_AGARTHA_PLINTH, any, 10, z0, 120, 0, 0);
-	}
+	}	MacroPitKit (c);
 }
 
 static void MCore (groomctx_t *c, double u, double v, double z)
@@ -4380,6 +4541,7 @@ typedef struct
 	gsegs_t spines;
 	gpts_t	ambush; // closets off a braid
 	int		helix, stepdrop, throat; // lab_macro connectors laid on this tunnel
+	int		weaves, nooks;			 // round 6: woven second strands and recessed cubbies/perches
 } gtunnel_t;
 
 typedef struct
@@ -5046,6 +5208,159 @@ static void BreachLobes (const gmission_t *m, const gedge_t *e, const gparams_t 
 	}
 }
 
+/* ---- round 6 (lab_macro): woven dual-strand connectors, duck-in cover cubbies and raised enemy perches ---- */
+
+static double WeavePathLen (const gpts_t *p)
+{
+	double L = 0;
+	for (int i = 0; i + 1 < p->n; ++i)
+		L += Hyp3 (p->p[i + 1][0] - p->p[i][0], p->p[i + 1][1] - p->p[i][1], p->p[i + 1][2] - p->p[i][2]);
+	return L;
+}
+// The point at arc distance d along a polyline (clamped to its ends).
+static void WeavePathAt (const gpts_t *p, double d, double out[3])
+{
+	double acc = 0;
+	for (int i = 0; i + 1 < p->n; ++i)
+	{
+		const double *A = p->p[i], *B = p->p[i + 1], l = Hyp3 (B[0] - A[0], B[1] - A[1], B[2] - A[2]);
+		if (d <= acc + l || i + 2 == p->n)
+		{
+			const double f = l > 1e-6 ? Clampd ((d - acc) / l, 0, 1) : 0;
+			for (int k = 0; k < 3; ++k)
+				out[k] = A[k] + (B[k] - A[k]) * f;
+			return;
+		}
+		acc += l;
+	}
+}
+// Horizontal unit tangent of the polyline around distance d (a chord of +-45 u, so corners do not kink it).
+static bool WeavePathDir (const gpts_t *p, double d, double len, double *tx, double *ty)
+{
+	double a[3], b[3];
+	WeavePathAt (p, Maxd (0, d - 45), a), WeavePathAt (p, Mind (len, d + 45), b);
+	const double h = Hyp2 (b[0] - a[0], b[1] - a[1]);
+	if (h < 20)
+		return false;
+	*tx = (b[0] - a[0]) / h, *ty = (b[1] - a[1]) / h;
+	return true;
+}
+static bool MacroSpotClear (const gmission_t *m, const gedge_t *e, const gparams_t *P, const gtaken_t *taken, double x, double y, double z, double edge, double room_pad, double near)
+{
+	if (fabs (x) > P->half[0] - edge || fabs (y) > P->half[1] - edge)
+		return false;
+	if (P->tall_vertical ? InOtherRoomZ (m, e->a, e->b, x, y, z, room_pad) : InOtherRoom (m, e->a, e->b, x, y, room_pad))
+		return false;
+	return near <= 0 || !(P->tall_vertical ? NearTakenZ (taken, x, y, z, near) : NearTaken (taken, x, y, near));
+}
+
+// Two strands for a stretch of a long connector. Form 0 bows a second tube sideways and back, which leaves a rock pillar
+// between the strands; form 1 raises a second tube beside the route as a high-ground bypass with ramped ends. The main
+// route (already laid, and spined) is never touched, so the strands are pure combat flanks.
+static int MacroWeaveConnector (const gmission_t *m, int ei, const gparams_t *P, const gtaken_t *taken, gprims_t *prims, gtunnel_t *tn, double r, double wall, double rough)
+{
+	const gedge_t *e = &m->edges[ei];
+	const double   len = WeavePathLen (&tn->path);
+	if (len < 560)
+		return 0;
+	grng_t		 wr = Rng (Hash32 (P->seed, 0x57454156u + (uint32_t)ei));
+	const int	 nw = len >= 1350 ? 2 : 1;
+	const double margin = Clampd ((len - 300) / 2, 120, 240), span = len - 2 * margin;
+	int			 made = 0;
+	enum { NS = 9 };
+	for (int k = 0; k < nw; ++k)
+	{
+		const int	 form = (ei + k) & 1;
+		const double slot = span / nw, lo = margin + slot * k;
+		const double wl = Mind (form ? Rr (&wr, 380, 460) : Rr (&wr, 280, 440), slot);
+		const double d0 = lo + Rr (&wr, 0, Maxd (0, slot - wl)), sg0 = Rsign (&wr);
+		const double amp = Maxd (Rr (&wr, 1.75, 2.15) * r, wall + 0.78 * r + 64), off1 = Rr (&wr, 1.05, 1.35) * r;
+		const double raise = Mind (Rr (&wr, 76, 104), 0.225 * wl);
+		if (wl < 260)
+			continue;
+		double base[NS][3], tx[NS], ty[NS];
+		bool   ok = true;
+		for (int i = 0; i < NS && ok; ++i)
+		{
+			WeavePathAt (&tn->path, d0 + wl * i / (NS - 1), base[i]);
+			ok = WeavePathDir (&tn->path, d0 + wl * i / (NS - 1), len, &tx[i], &ty[i]);
+		}
+		if (!ok || fabs (base[NS - 1][2] - base[0][2]) > 0.3 * wl)
+			continue;
+		for (int s = 0; s < 2; ++s)
+		{
+			const double sd = s ? -sg0 : sg0;
+			double		 c[NS][3], fl[NS];
+			for (int i = 0; i < NS; ++i)
+			{
+				const double t = (double)i / (NS - 1), u = Mind (t, 1 - t);
+				double		 lat, rz = 0;
+				if (form == 0)
+					lat = amp * GSin (G_PI * t);
+				else
+					lat = off1 * Clampd (u / 0.2, 0, 1), rz = raise * Clampd (u / 0.45, 0, 1);
+				fl[i] = base[i][2] + rz;
+				c[i][0] = base[i][0] - ty[i] * sd * lat, c[i][1] = base[i][1] + tx[i] * sd * lat, c[i][2] = fl[i] + 0.62 * r;
+			}
+			bool clear = true;
+			for (int i = 2; i <= 6 && clear; ++i)
+				clear = MacroSpotClear (m, e, P, taken, c[i][0], c[i][1], fl[i], r + 96, r + 64, 1.7 * r);
+			if (!clear)
+				continue;
+			for (int i = 0; i + 1 < NS; ++i)
+			{
+				gprim_t *q = OTubeF (prims, c[i], c[i + 1], fl[i], fl[i + 1], 0.78 * r, 0.85 * r);
+				TunnelBase (q, rough);
+				q->k = 28;
+			}
+			++made;
+			break;
+		}
+	}
+	return made;
+}
+
+// Recessed side pockets along a connector: floor-level cover cubbies (with a rock lip shielding one flank) and raised
+// ledges that enemies can perch on above eye level.
+static int MacroConnectorNooks (const gmission_t *m, int ei, const gparams_t *P, const gtaken_t *taken, gprims_t *prims, gtunnel_t *tn, double r, double wall, double rough)
+{
+	const gedge_t *e = &m->edges[ei];
+	const double   len = WeavePathLen (&tn->path);
+	grng_t		   nr = Rng (Hash32 (P->seed, 0x4e4f4f4bu + (uint32_t)ei));
+	int			   made = 0, idx = 0;
+	double		   d = 220 + Rr (&nr, 0, 60);
+	const double   sg0 = Rsign (&nr);
+	for (; d <= len - 220; d += Rr (&nr, 320, 420), ++idx)
+	{
+		double c[3], f[3], tx, ty;
+		WeavePathAt (&tn->path, d, c), WeavePathAt (&tn->path, Mind (len, d + 60), f);
+		const int	 type = ((idx >> 1) ^ ei) & 1;
+		const double rn = Rr (&nr, 88, 118), depth = Rr (&nr, 100, 135), raise = Rr (&nr, 56, 78);
+		if (!WeavePathDir (&tn->path, d, len, &tx, &ty) || fabs (f[2] - c[2]) > 0.55 * 60)
+			continue;
+		for (int s = 0; s < 2; ++s)
+		{
+			const double sd = (idx & 1 ? -sg0 : sg0) * (s ? -1 : 1), lx = -ty * sd, ly = tx * sd;
+			const double cen = wall + 0.4 * depth, ox = c[0] + lx * cen, oy = c[1] + ly * cen, tipx = c[0] + lx * (wall + depth), tipy = c[1] + ly * (wall + depth);
+			if (!MacroSpotClear (m, e, P, taken, ox, oy, c[2], 96, 80, 0) || !MacroSpotClear (m, e, P, taken, tipx, tipy, c[2], 96, 80, 0))
+				continue;
+			const double fz = c[2] + (type ? raise : 0), theta = GAtan2 (ly, lx);
+			gprim_t		*q = Ell (prims, 0, ox, oy, fz + 0.5 * 104, 0.6 * depth, 0.62 * rn, 0.5 * 104, theta);
+			TunnelBase (q, rough);
+			q->k = 24, q->amp = 6 * rough, q->has_floor = true, q->floor = fz, q->has_ceil = true, q->ceil = fz + 104;
+			if (!type && P->decor && wall >= 70)
+			{
+				const double fs = (idx & 2) ? 1 : -1, off = (0.62 * rn + 22) * fs;
+				gprim_t		*b = Box (prims, 1, c[0] + lx * 0.8 * wall + tx * off, c[1] + ly * 0.8 * wall + ty * off, c[2] + 30, 26, 14, 34, GAtan2 (ty, tx), 0, 0);
+				b->mat = (idx & 1) ? M_BASALT : M_ICE, b->k = 8, b->r = 4, b->decor = true;
+			}
+			++made;
+			break;
+		}
+	}
+	return made;
+}
+
 static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, gtaken_t *taken, gprims_t *prims, gtunnel_t *tn)
 {
 	const gedge_t	*e = &m->edges[ei];
@@ -5414,6 +5729,12 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 			}
 	if (P->macro_mode > 0 && e->merged)
 		BreachLobes (m, e, P, r, prims, tn);
+	if (P->macro_mode > 0 && !e->merged && e->kind != E_DROP && tn->path.n >= 5)
+	{
+		const double wall = glacier_profiles[prof].s[0].rw * r;
+		tn->weaves = MacroWeaveConnector (m, ei, P, taken, prims, tn, r, wall, rough);
+		tn->nooks = MacroConnectorNooks (m, ei, P, taken, prims, tn, r, wall, rough);
+	}
 	SegsToSpines (&tn->spines, prims, 0);
 	TakenPush (taken, &tn->path);
 }
@@ -6947,7 +7268,15 @@ static void LabRecordRoom (terrain_t *t, const gcave_t *c, int idx)
 		float ep[3], lp[3];
 		LabWorldPt (t, turn, ew[0], ew[1], n->z0 + cands[k][2], ep);
 		LabWorldPt (t, turn, lw[0], lw[1], n->z0 + cands[k][5], lp);
-		const float d = Terrain_SampleWorld (t, ep);
+		float d = Terrain_SampleWorld (t, ep);
+		// Keep the room's hero viewpoint outside any prebuilt .bsp kit piece (e.g. scaffold tower posts).
+		for (int s = 0; s < c->rooms[idx].nsocks; ++s)
+		{
+			const gsock_t *so = &c->rooms[idx].socks[s];
+			const double   ez = n->z0 + cands[k][2];
+			if (Hyp2 (ew[0] - so->x, ew[1] - so->y) < 180.0 && ez > so->z - 32.0 && ez < so->z + 280.0)
+				d -= 240.0f;
+		}
 		if (d > best_clear)
 		{
 			best_clear = d;
@@ -6968,11 +7297,11 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 	t->plan->macro_mode = c->P.macro_mode;
 	memset (t->plan->macro_rooms, 0, sizeof (t->plan->macro_rooms));
 	memset (t->plan->macro_tunnels, 0, sizeof (t->plan->macro_tunnels));
-	t->plan->macro_merged = 0;
+	t->plan->macro_merged = 0, t->plan->macro_weaves = t->plan->macro_nooks = 0;
 	for (int i = 0; i < c->m.nedges; ++i)
 		t->plan->macro_merged += c->m.edges[i].merged;
 	for (int i = 0; i < c->m.nedges; ++i)
-		t->plan->macro_tunnels[0] += tunnels[i].helix, t->plan->macro_tunnels[1] += tunnels[i].stepdrop, t->plan->macro_tunnels[2] += tunnels[i].throat;
+		t->plan->macro_tunnels[0] += tunnels[i].helix, t->plan->macro_tunnels[1] += tunnels[i].stepdrop, t->plan->macro_tunnels[2] += tunnels[i].throat, t->plan->macro_weaves += tunnels[i].weaves, t->plan->macro_nooks += tunnels[i].nooks;
 	for (int i = 0; i < c->m.nnodes; ++i)
 	{
 		const gnode_t *n = &c->m.nodes[i];
@@ -7126,6 +7455,25 @@ static void ContactPrims (const gcave_t *c, gprims_t *prims)
 			q->k = 0, q->structural = true;
 			break;
 		}
+		case TERRAIN_KIT_SCAFFOLD_TOWER:
+		{
+			const double cs = GCos (s->yaw), sn = GSin (s->yaw);
+			q = Cyl (prims, 2, s->x, s->y, s->z - 15, 100, 13); // apron, top at -2
+			q->mat = M_SCARRED, q->structural = true;
+			q = Cyl (prims, 3, s->x, s->y, s->z + 134, 108, 126); // headroom +8..+260
+			q->k = 0, q->structural = true;
+			q = Box (prims, 3, s->x - 52 * cs + 98 * sn, s->y - 52 * sn - 98 * cs, s->z + 84, 132, 26, 76, s->yaw, 0, 0); // the -Y stair run, +8..+160
+			q->k = 0, q->structural = true;
+			break;
+		}
+		case TERRAIN_KIT_RIM_WALKWAY:
+			q = Box (prims, 3, s->x + 38 * GCos (s->yaw), s->y + 38 * GSin (s->yaw), s->z + 64, 112, 66, 56, s->yaw, 0, 0); // +8..+120
+			q->k = 0, q->structural = true;
+			break;
+		case TERRAIN_KIT_STAIR_FLIGHT:
+			q = Box (prims, 3, s->x, s->y, s->z + 120, 150, 54, 112, s->yaw, 0, 0); // +8..+232: the whole flight keeps its headroom
+			q->k = 0, q->structural = true;
+			break;
 		default:
 			break;
 		}

@@ -87,3 +87,6 @@ maps/kit/kit_headframe.bsp
 maps/kit/kit_agartha_plinth.bsp
 maps/kit/kit_agartha_gate.bsp
 maps/kit/kit_agartha_shrine.bsp
+maps/kit/kit_scaffold_tower.bsp
+maps/kit/kit_stair_flight.bsp
+maps/kit/kit_rim_walkway.bsp
