@@ -118,9 +118,8 @@ the winch and checks that both clients receive victory.
 ## Clash at the North Pole (giant_duel)
 
 Use the same local run/id1 and engine build as giant_rig. Run
-`tests/play-duel.sh` to generate the separate BSP, scaled Titan and two
-sprites. Each machine needs its own pak0.pak. The launcher bakes the armored
-Santa from local ogre motion and the Titan from its glTF source. Use the same build
+`tests/play-duel.sh` to generate the separate BSP, both animated mechs and the
+service and socket markers. Each machine needs its own pak0.pak. Use the same build
 and generated files on all peers. For the dedicated server use
 `+coop 1 +deathmatch 0 +terrain_escape 1 +map giant_duel`.
 
@@ -142,12 +141,26 @@ shooters, a two-knight raid, repair and a forced finish on both clients.
 
 ### Duel art sources
 
-The duel launcher needs NumPy and Pillow through uv. Generated MDLs and
-textures stay in run/id1/progs/titan. Keep the original Glacier and rig
-models separate. Santa uses new hard-surface geometry driven by vertex
-landmarks from the local Quake ogre. The layout is nine idle poses, fourteen
-swing poses and five impact poses. The Titan keeps its original rig and skin.
-Its body braces during the jab and has three additional recoil frames.
+The duel launcher needs NumPy and Pillow through uv. Both models are posed
+offline. The engine plays standard MDL frame sequences. It interpolates
+vertices linearly between keys, so a fast rotation can still compress a
+part between two rigid poses. The original Glacier and rig models are separate.
+
+* `tools/giant/foundry.py` builds Santa from 14 independent pieces with
+  fixed boots. Nine idle, fourteen saw and five hit keys preserve the duel
+  timing. The ogre sound remains. No ogre mesh or pose data is used.
+* `tools/giant/rigid_titan.py` separates the original Titan by face, caps
+  cut edges and fits rigid transforms to nine sections. The greaves pivot
+  about the ankles and the feet stay fixed. The shoulder and hand sections
+  follow the source rig's punch and hit tracks.
+* `tools/giant/duel_models.py` writes the MDLs and textures. The damageable
+  sockets have separate closed and open shutter poses and throw off the
+  same individual plates on breakage. Whole limbs stay attached.
+* `tools/giant/duel_glb.py` exports the same keys as named rigid objects
+  and clips in `run/id1/progs/titan/{santa,duel}.glb`. Blender imports
+  these for inspection and editing. Rebuilding overwrites the exports.
+  Save edits elsewhere. The Python bake remains the source of truth.
+  Each bake checks the fitted rigid transforms against the key poses.
 
 The four upper-arm and forearm direction tracks in tools/giant/duel_motion.json
 come from UnarmedAttackR2 and UnarmedGetHitF1 in Explosive LLC's

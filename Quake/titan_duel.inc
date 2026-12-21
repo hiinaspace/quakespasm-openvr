@@ -2,7 +2,8 @@
 // armorvalue the bank exposed by this swing, teleport_time the director deadline.
 // Service beacons store remaining repair time in health. All survive saves.
 enum { DUEL_READY, DUEL_SWING, DUEL_OPEN, DUEL_COUNTER, DUEL_STALL, DUEL_DOWN };
-#define DUEL_TARGET "progs/titan/open.spr"
+#define DUEL_TARGET "progs/titan/shutter.mdl"
+#define DUEL_SHARD "progs/titan/shard.mdl"
 #define DUEL_CROSS "progs/titan/repair.spr"
 
 static const char *const duel_banks[] = {"knees", "arms", "back"};
@@ -26,9 +27,9 @@ static void Duel_Burst (vec3_t p, qboolean debris)
 	{
 		edict_t *e = ED_Alloc ();
 		e->v.classname = PR_SetEngineString ("duel_fragment");
-		e->v.model = PR_SetEngineString (TITAN_LOCK);
-		e->v.modelindex = SV_ModelIndex (TITAN_LOCK);
-		e->v.skin = 1;
+		e->v.model = PR_SetEngineString (DUEL_SHARD);
+		e->v.modelindex = SV_ModelIndex (DUEL_SHARD);
+		e->v.angles[2] = 90 * i;
 		e->v.movetype = MOVETYPE_TOSS;
 		VectorCopy (p, e->v.origin);
 		e->v.velocity[0] = i & 1 ? 310 : -310;
@@ -47,6 +48,7 @@ static void Duel_Init (void)
 	SV_Precache_Model (DUEL_SANTA);
 	SV_Precache_Model (DUEL_CROSS);
 	SV_Precache_Model (DUEL_TARGET);
+	SV_Precache_Model (DUEL_SHARD);
 	SV_Precache_Sound ("ogre/ogsawatk.wav");
 	edict_t *s = giant.santa = ED_Alloc ();
 	s->v.classname = PR_SetEngineString ("duel_santa");
@@ -78,6 +80,8 @@ static void Duel_Init (void)
 	{
 		giant.weak[i].vert = Giant_ClosestVertex (giant.titan_frames[0], duel_mounts[i]);
 		edict_t *e = giant.weak[i].ent;
+		e->v.model = PR_SetEngineString (DUEL_TARGET);
+		e->v.modelindex = SV_ModelIndex (DUEL_TARGET);
 		e->v.angles[1] = i == 4 ? 180 : (i%2 ? 90 : 270);
 		e->v.health = e->v.max_health = WEAK_HEALTH + (i == 4 ? 48 : 24);
 	}
@@ -146,7 +150,7 @@ static void Duel_Animate (float now)
 	const float left = boss->v.ltime - now;
 	int frame = giant.titan_frames[0] + (int)(now/.65f)%4;
 	int pose = (int)(now/.55f)%9;
-	// Stock swing1..14. The saw crosses the centre on swing5 and swing13.
+	// Foundry double cut. The two passes share the original swing timing.
 	if (stage == DUEL_SWING)
 		pose = 9 + CLAMP (0, (int)((2.f-left)/.4f), 4);
 	else if (stage == DUEL_OPEN)
@@ -197,12 +201,9 @@ static void Duel_Animate (float now)
 			Duel_Burst (e->v.origin, true);
 			SV_StartSound (e, NULL, 0, "hknight/pain1.wav", 255, 0);
 		}
-		// A bright concentric reticle separates vulnerable sockets from
-		// the permanent purple glow of the armour at long range.
-		const char *model = open ? DUEL_TARGET : TITAN_LOCK;
-		e->v.modelindex = live ? SV_ModelIndex (model) : 0;
-		e->v.model = PR_SetEngineString (model);
-		e->v.skin = !open;
+		// The four shutters slide apart on the same socket edict.
+		e->v.modelindex = live ? SV_ModelIndex (DUEL_TARGET) : 0;
+		e->v.frame = open;
 		e->v.solid = open ? SOLID_BBOX : SOLID_NOT;
 		e->v.takedamage = open;
 		e->v.effects = open ? EF_BRIGHTLIGHT : 0;
