@@ -5455,10 +5455,96 @@ static void LabBounds (terrain_t *t, int turn, double x, double y, double z, dou
 	}
 }
 
+static void LabWorldPt (const terrain_t *t, int turn, double x, double y, double z, float out[3])
+{
+	double xy[2];
+	TurnXY (turn, x, y, xy);
+	out[0] = (float)(xy[0] + t->origin[0] + t->size[0] * TERRAIN_CHUNK_UNITS * 0.5);
+	out[1] = (float)(xy[1] + t->origin[1] + t->size[1] * TERRAIN_CHUNK_UNITS * 0.5);
+	out[2] = (float)(z + t->origin[2] + t->size[2] * TERRAIN_CHUNK_UNITS * 0.5);
+}
+
+static void LabRecordRoom (terrain_t *t, const gcave_t *c, int idx)
+{
+	terrain_plan_t *plan = t->plan;
+	if (!plan || plan->num_rooms >= TERRAIN_PLAN_ROOMS)
+		return;
+	const gnode_t	  *n = &c->m.nodes[idx];
+	const int		   turn = c->P.turn;
+	terrain_plan_room_t *r = &plan->rooms[plan->num_rooms++];
+	memset (r, 0, sizeof (*r));
+	LabWorldPt (t, turn, n->x, n->y, n->z0, r->center);
+	r->rx = (float)(n->R * n->ax);
+	r->ry = (float)(n->R * n->ay);
+	r->h = (float)n->H;
+	r->theta = (float)(n->theta + turn * (G_PI * 0.5));
+	r->role = n->role;
+	r->macro = n->role == R_GALLERY ? n->macro_kind : 0;
+	static const char *const macro_names[MK_COUNT] = {"CLASSIC", "TERRACE", "CATHEDRAL", "WELL", "CHASM", "SHAFT"};
+	const char *label = n->role == R_ENTRANCE ? (c->P.arrival == 1 ? "ENTRY:CISTERN" : c->P.arrival == 2 ? "ENTRY:SPLIT" : "ENTRY:SHAFT") :
+						n->role == R_HUB ? "HUB:ATRIUM" :
+						n->role == R_EXTRACTION ? "EXTRACTION" :
+						n->role == R_POCKET ? "SUPPLY POCKET" : macro_names[n->macro_kind];
+	strncpy (r->name, label, sizeof (r->name) - 1);
+
+	// Pick an elevated open-air hero viewpoint inside the room looking across its main axis.
+	double cands[4][6] = {
+		{-0.55, 0.15, 130, 0.35, -0.05, 40}, {0.55, -0.15, 130, -0.35, 0.05, 40},
+		{0.0, 0.55, 130, 0.0, -0.25, 40}, {0.0, -0.55, 130, 0.0, 0.25, 40}
+	};
+	if (n->role == R_GALLERY && n->macro_kind == MK_TERRACE)
+	{
+		double v[4][6] = {{0.55, 0.28, 175, -0.35, -0.15, -35}, {0.48, -0.28, 170, -0.35, 0.15, -35}, {-0.55, 0.25, 90, 0.35, -0.1, 70}, {0.35, 0.0, 185, -0.45, 0.0, -40}};
+		memcpy (cands, v, sizeof (v));
+	}
+	else if (n->role == R_GALLERY && n->macro_kind == MK_CATHEDRAL)
+	{
+		double v[4][6] = {{-0.62, 0.12, 140, 0.45, -0.05, 160}, {0.62, -0.12, 140, -0.45, 0.05, 160}, {-0.50, 0.0, 110, 0.50, 0.0, 150}, {0.50, 0.0, 110, -0.50, 0.0, 150}};
+		memcpy (cands, v, sizeof (v));
+	}
+	else if (n->role == R_GALLERY && n->macro_kind == MK_WELL)
+	{
+		double v[4][6] = {{-0.72, 0.0, 120, 0.15, 0.0, -70}, {0.72, 0.0, 120, -0.15, 0.0, -70}, {0.0, 0.72, 120, 0.0, -0.15, -70}, {0.0, -0.72, 120, 0.0, 0.15, -70}};
+		memcpy (cands, v, sizeof (v));
+	}
+	else if (n->role == R_GALLERY && n->macro_kind == MK_CHASM)
+	{
+		double v[4][6] = {{-0.55, -0.42, 140, 0.22, 0.12, -20}, {0.55, 0.42, 140, -0.22, -0.12, -20}, {-0.55, 0.42, 130, 0.22, -0.12, -30}, {0.55, -0.42, 130, -0.22, 0.12, -30}};
+		memcpy (cands, v, sizeof (v));
+	}
+	else if (n->role == R_GALLERY && n->macro_kind == MK_SHAFT)
+	{
+		double v[4][6] = {{0.0, 0.62, 195, 0.0, -0.15, 10}, {0.0, -0.62, 195, 0.0, 0.15, 10}, {0.62, 0.0, 195, -0.15, 0.0, 10}, {-0.62, 0.0, 195, 0.15, 0.0, 10}};
+		memcpy (cands, v, sizeof (v));
+	}
+	float best_eye[3] = {r->center[0], r->center[1], r->center[2] + 64}, best_look[3] = {r->center[0] + 100, r->center[1], r->center[2] + 40};
+	float best_clear = -999.0f;
+	for (int k = 0; k < 4; ++k)
+	{
+		double ew[2], lw[2];
+		ToWorld (n, cands[k][0] * r->rx, cands[k][1] * r->ry, ew);
+		ToWorld (n, cands[k][3] * r->rx, cands[k][4] * r->ry, lw);
+		float ep[3], lp[3];
+		LabWorldPt (t, turn, ew[0], ew[1], n->z0 + cands[k][2], ep);
+		LabWorldPt (t, turn, lw[0], lw[1], n->z0 + cands[k][5], lp);
+		const float d = Terrain_SampleWorld (t, ep);
+		if (d > best_clear)
+		{
+			best_clear = d;
+			memcpy (best_eye, ep, sizeof (ep));
+			memcpy (best_look, lp, sizeof (lp));
+		}
+	}
+	r->view[0] = best_eye[0], r->view[1] = best_eye[1], r->view[2] = best_eye[2] - 22.0f;
+	const double dx = best_look[0] - best_eye[0], dy = best_look[1] - best_eye[1], dz = best_look[2] - best_eye[2];
+	r->yaw = (float)(GAtan2 (dy, dx) * 180.0 / G_PI);
+	r->pitch = (float)(-GAtan2 (dz, Hyp2 (dx, dy)) * 180.0 / G_PI);
+}
+
 static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 {
 	const int turn = c->P.turn;
-	t->plan->count = t->plan->num_chords = 0;
+	t->plan->count = t->plan->num_chords = t->plan->num_rooms = 0;
 	t->plan->macro_mode = c->P.macro_mode;
 	memset (t->plan->macro_rooms, 0, sizeof (t->plan->macro_rooms));
 	memset (t->plan->macro_tunnels, 0, sizeof (t->plan->macro_tunnels));
@@ -5475,6 +5561,7 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 		static const uint32_t macro_color[MK_COUNT] = {0x53bfffffu, 0x38d9a9ffu, 0xb197fcffu, 0xffa94dffu, 0x4dabf7ffu, 0xe7f5ffffu};
 		const uint32_t		  color = n->role == R_ENTRANCE ? 0x64ff87ffu : n->role == R_EXTRACTION ? 0xff7088ffu : n->role == R_GALLERY ? macro_color[n->macro_kind] : 0x53bfffffu;
 		LabBounds (t, turn, n->x, n->y, n->z0, n->R * n->ax, n->R * n->ay, n->H, n->theta, color);
+		LabRecordRoom (t, c, i);
 		if (n->role == R_GALLERY)
 			t->plan->macro_rooms[n->macro_kind]++;
 		if (c->P.macro_mode > 0) // a small vertical diamond at each doorway shows the staggered portal heights

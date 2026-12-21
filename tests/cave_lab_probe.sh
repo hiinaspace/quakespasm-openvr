@@ -7,7 +7,7 @@ echo "Lab captures and log in $t"
 cat >"$t/play" <<EOF
 unset DISPLAY
 export SDL_VIDEODRIVER=wayland LAB_DIR="$t"
-timeout 210 tests/play-lab.sh 63 -nosound +cl_test_cmdfile "$t/cmd" >"$t/log" 2>&1
+timeout 210 tests/play-lab.sh 63 classic -nosound +cl_test_cmdfile "$t/cmd" >"$t/log" 2>&1
 swaymsg exit
 EOF
 cat >"$t/drive" <<'EOF'

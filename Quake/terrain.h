@@ -51,6 +51,7 @@ typedef struct
 } terrain_chunk_t;
 
 #define TERRAIN_PLAN_LINES 8192
+#define TERRAIN_PLAN_ROOMS 16
 typedef struct
 {
 	float p[2][3];
@@ -59,12 +60,24 @@ typedef struct
 } terrain_line_t;
 typedef struct
 {
+	float center[3]; // world coords: room center x, y, floor z0
+	float view[3];   // verified open hero viewpoint inside the room (world coords)
+	float pitch, yaw;
+	float rx, ry, h, theta;
+	int   role;      // 0=entry, 1=hub, 2=gallery, 3=exit, 4=pocket
+	int   macro;     // 0=classic, 1=terrace, 2=cathedral, 3=well, 4=chasm, 5=shaft
+	char  name[20];
+} terrain_plan_room_t;
+typedef struct
+{
 	int count;
 	float entry_yaw;
 	int num_chords;
 	int macro_mode;
 	int macro_rooms[6];	  // galleries per macro family: classic, terrace, cathedral, well, chasm, shaft
 	int macro_tunnels[3]; // connectors: helix, stepped drop, throat
+	int num_rooms;
+	terrain_plan_room_t rooms[TERRAIN_PLAN_ROOMS];
 	float chords[64][2][3];
 	terrain_line_t lines[TERRAIN_PLAN_LINES];
 } terrain_plan_t;

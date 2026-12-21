@@ -5,6 +5,26 @@ cd "$(dirname "$0")/.."
 seed=${1:-63}
 if (( $# )); then shift; fi
 [[ $seed =~ ^([1-9]|[1-7][0-9]|80)$ ]] || { echo "Choose seed 1–80" >&2; exit 2; }
+mode=${LAB_MODE:-mix}
+if (( $# )); then
+    case "${1,,}" in
+        mix|classic|terrace|terr|cathedral|cath|well|chasm|chsm|shaft|shft|split|cistern)
+            mode="${1,,}"
+            shift
+            ;;
+    esac
+fi
+init_tunnels=7; init_gallery=8; init_entry=6; init_extra=2; init_arrival=1; init_bends=1; init_macro=1; init_room=0
+case "$mode" in
+    classic)   init_tunnels=0; init_gallery=0; init_entry=0; init_extra=0; init_arrival=0; init_bends=0; init_macro=0; init_room=2 ;;
+    mix|cistern) init_macro=1; init_arrival=1 ;;
+    split)     init_macro=1; init_arrival=2 ;;
+    terrace|terr) init_macro=2 ;;
+    cathedral|cath) init_macro=3 ;;
+    well)      init_macro=4 ;;
+    chasm|chsm) init_macro=5 ;;
+    shaft|shft) init_macro=6 ;;
+esac
 play=${LAB_DIR:-"$PWD/build-drg/cave-lab"}
 mkdir -p "$play/id1"
 for f in run/id1/{pak0.pak,progs}; do
@@ -44,9 +64,9 @@ bind ] "lab cut 1"
 bind h "lab hud"
 bind l "lab light"
 bind f "lab focus"
-bind F1 "lab_tunnels 3;lab_gallery 3;lab_entry 3;lab_extra 0;lab_arrival 0;lab_bends 0;lab_macro 0;lab build"
-bind F2 "lab_tunnels 7;lab_gallery 8;lab_entry 6;lab_extra 2;lab_arrival 1;lab_bends 1;lab_macro 1;lab build"
-bind F3 "lab_tunnels 7;lab_gallery 8;lab_entry 6;lab_extra 2;lab_arrival 2;lab_bends 1;lab_macro 1;lab build"
+bind F1 "lab_tunnels 3;lab_gallery 3;lab_entry 3;lab_extra 0;lab_arrival 0;lab_bends 0;lab_macro 0;terrain_karst_room 2;lab build"
+bind F2 "lab_tunnels 7;lab_gallery 8;lab_entry 6;lab_extra 2;lab_arrival 1;lab_bends 1;lab_macro 1;terrain_karst_room 0;lab build"
+bind F3 "lab_tunnels 7;lab_gallery 8;lab_entry 6;lab_extra 2;lab_arrival 2;lab_bends 1;lab_macro 1;terrain_karst_room 0;lab build"
 bind F4 "lab_tunnels 12;lab_gallery 15;lab_entry 12;lab_extra 4;lab_bends 0;lab build"
 bind F5 "lab save"
 bind F9 "exec cave-preset.cfg;wait;lab build"
@@ -69,6 +89,8 @@ bind mouse2 "lab undo"
 bind c "lab clear"
 bind j "lab bends"
 bind t "lab macro"
+bind n "lab next"
+bind p "lab prev"
 bind b "lab overlay"
 bind m "lab finish"
 +mlook
@@ -89,5 +111,7 @@ r_clearcolor 0
 gl_farclip 32768
 CFG
 exec nix develop -c stdbuf -oL ./build-drg/vkquake -basedir "$play" -userdir "$play" -cavelab -novr -window -width 1600 -height 900 \
-    +exec lab.cfg +skill 1 +terrain_escape 1 +terrain_atrium 1 +terrain_seed "$seed" +terrain_karst 7 +terrain_karst_room 2 \
+    +exec lab.cfg +skill 1 +terrain_escape 1 +terrain_atrium 1 +terrain_seed "$seed" +terrain_karst 7 +terrain_karst_room "$init_room" \
+    +lab_tunnels "$init_tunnels" +lab_gallery "$init_gallery" +lab_entry "$init_entry" +lab_extra "$init_extra" \
+    +lab_arrival "$init_arrival" +lab_bends "$init_bends" +lab_macro "$init_macro" \
     "$@" +mission_next vaults +map drgbig

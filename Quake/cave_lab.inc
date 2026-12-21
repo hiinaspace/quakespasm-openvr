@@ -33,7 +33,7 @@ static const struct lab_setting_s
 	{"lab_finish", "M Ice", 0, 2, 1},
 };
 enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 13 };
-static int lab_row;
+static int lab_row, lab_room_cursor = -1;
 static qboolean lab_enabled, lab_doll, lab_hide, lab_focus, lab_fullbright;
 static float lab_cut = 96, lab_distance = 4900;
 static unsigned lab_epoch;
@@ -191,6 +191,7 @@ static void Lab_Frame (void)
 	if (lab_epoch == terrain_client_epoch)
 		return;
 	lab_epoch = terrain_client_epoch;
+	lab_room_cursor = -1;
 	Lab_Sightlines (terrain_client);
 	if (terrain_client->plan && terrain_client->plan->macro_mode > 0)
 	{
@@ -256,6 +257,29 @@ static void Lab_Command (void)
 		else
 			lab_return[0] = 0;
 		Cbuf_AddText ("mission_next vaults;map drgbig\n");
+	}
+	else if ((!strcmp (op, "next") || !strcmp (op, "prev")) && Lab_Active () && terrain_client->plan && terrain_client->plan->num_rooms > 0)
+	{
+		const terrain_plan_t *plan = terrain_client->plan;
+		const int step = !strcmp (op, "next") ? 1 : -1;
+		int idx = lab_room_cursor;
+		// Cycle across galleries first (or all rooms if none), landing at each room's hero viewpoint.
+		int gcount = 0;
+		for (int i = 0; i < plan->num_rooms; ++i)
+			gcount += plan->rooms[i].role == 2;
+		for (int tries = 0; tries < plan->num_rooms; ++tries)
+		{
+			idx = idx < 0 ? (step > 0 ? 0 : plan->num_rooms - 1) : (idx + plan->num_rooms + step) % plan->num_rooms;
+			if (!gcount || plan->rooms[idx].role == 2)
+				break;
+		}
+		lab_room_cursor = idx;
+		const terrain_plan_room_t *r = &plan->rooms[idx];
+		char cmd[128];
+		snprintf (cmd, sizeof (cmd), "setpos %.1f %.1f %.1f %.1f %.1f 0\n", r->view[0], r->view[1], r->view[2], r->pitch, r->yaw);
+		Cbuf_AddText (cmd);
+		lab_focus = true;
+		Con_Printf ("Lab room %d/%d: %s\n", idx + 1, plan->num_rooms, r->name);
 	}
 	else if (!strcmp (op, "jump") && Lab_Active ())
 	{
@@ -330,6 +354,29 @@ static void Lab_Command (void)
 	}
 }
 
+static const terrain_plan_room_t *Lab_CurrentRoom (const terrain_plan_t *plan, const vec3_t pos)
+{
+	if (!plan || !plan->num_rooms)
+		return NULL;
+	const terrain_plan_room_t *best = NULL;
+	float best_d = 1e9f;
+	for (int i = 0; i < plan->num_rooms; ++i)
+	{
+		const terrain_plan_room_t *r = &plan->rooms[i];
+		const float dx = pos[0] - r->center[0], dy = pos[1] - r->center[1];
+		const float c = cosf (r->theta), s = sinf (r->theta);
+		const float u = dx * c + dy * s, v = -dx * s + dy * c;
+		const float nu = u / q_max (1.0f, r->rx), nv = v / q_max (1.0f, r->ry);
+		const float d2 = nu * nu + nv * nv;
+		if (d2 <= 1.25f && pos[2] >= r->center[2] - 220.0f && pos[2] <= r->center[2] + r->h + 160.0f && d2 < best_d)
+		{
+			best_d = d2;
+			best = r;
+		}
+	}
+	return best;
+}
+
 static void Lab_Draw (cb_context_t *cbx)
 {
 	if (key_dest != key_game)
@@ -341,17 +388,43 @@ static void Lab_Draw (cb_context_t *cbx)
 	}
 	if (lab_hide)
 		return;
+	if (terrain_client && terrain_client->plan)
+	{
+		const terrain_plan_t *plan = terrain_client->plan;
+		static const char *const mode_names[] = {"CLASSIC", "MIX", "TERRACE", "CATHEDRAL", "WELL", "CHASM", "SHAFT"};
+		const int m = CLAMP (0, plan->macro_mode, 6);
+		char top1[32], top2[32], top3[32];
+		snprintf (top1, sizeof (top1), "MACRO: %s", mode_names[m]);
+		if (lab_doll)
+		{
+			snprintf (top2, sizeof (top2), "T:%d C:%d W:%d X:%d S:%d",
+				plan->macro_rooms[1], plan->macro_rooms[2], plan->macro_rooms[3], plan->macro_rooms[4], plan->macro_rooms[5]);
+			snprintf (top3, sizeof (top3), "TL:T PR:C AM:W BL:X WH:S");
+		}
+		else
+		{
+			const terrain_plan_room_t *cur = Lab_CurrentRoom (plan, r_refdef.vieworg);
+			snprintf (top2, sizeof (top2), "IN: %.17s", cur ? cur->name : "TUNNEL");
+			snprintf (top3, sizeof (top3), "N/P ROOM  T MODE  1 IN");
+		}
+		GL_SetCanvas (cbx, CANVAS_TOPLEFT);
+		Draw_Fill (cbx, 130, 0, 190, 30, 0, .82f);
+		for (int j = 0; top1[j] && j < 23; ++j)
+			Draw_Character (cbx, 134 + 8 * j, 2, top1[j] + 128);
+		Draw_String (cbx, 134, 11, top2);
+		Draw_String (cbx, 134, 20, top3);
+	}
 	GL_SetCanvas (cbx, CANVAS_TOPLEFT);
-	Draw_Fill (cbx, 0, 0, 128, 184, 0, .82f);
-	Draw_String (cbx, 4, 4, lab_overlay == 1 ? "BOXES + ROUTES" : lab_overlay ? "ROUTES" : "CAVE / REBUILD");
+	Draw_Fill (cbx, 0, 0, 128, 178, 0, .82f);
+	Draw_String (cbx, 4, 2, lab_overlay == 1 ? "BOXES + ROUTES" : lab_overlay ? "ROUTES" : "CAVE / REBUILD");
 	char line[48];
 	for (int i = 0; i < LAB_COUNT; ++i)
 	{
 		float v = Cvar_VariableValue (lab_settings[i].name);
 		char pending = i < LAB_LIVE && v != lab_applied[i] ? '*' : ' ';
-		int y = 14 + i * 8 + (i >= LAB_LIVE ? 10 : 0);
+		int y = 11 + i * 8 + (i >= LAB_LIVE ? 8 : 0);
 		if (i == LAB_LIVE)
-			Draw_String (cbx, 4, y - 10, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
+			Draw_String (cbx, 4, y - 8, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
 		if (i >= 1 && i <= 3)
 			v = 100 + v * (i == 2 ? 10 : 25);
 		snprintf (line, sizeof (line), "%c%-7s %6.3g", pending, lab_settings[i].label, v);
@@ -371,10 +444,10 @@ static void Lab_Draw (cb_context_t *cbx)
 		for (int j = 0; line[j]; ++j)
 			Draw_Character (cbx, 3 + 8*j, y, line[j] + (i == lab_row ? 128 : 0));
 	}
-	Draw_Fill (cbx, 0, 186, 320, 22, 0, .82f);
-	Draw_String (cbx, 4, 188, "Arrows edit  Enter build  Tab 3D  B map");
-	snprintf (line, sizeof (line), "128 grid  [] Z%5.0f  Wheel zoom  F aim", lab_cut);
-	Draw_String (cbx, 4, 198, lab_doll ? line : "L light  Click flare  RMB undo  C clear");
+	Draw_Fill (cbx, 0, 179, 320, 21, 0, .82f);
+	Draw_String (cbx, 4, 181, "Arrows edit  Enter build  Tab 3D  B map");
+	snprintf (line, sizeof (line), "[] Z%5.0f  Wheel zoom  F aim  T macro", lab_cut);
+	Draw_String (cbx, 4, 190, lab_doll ? line : "N/P room  T macro  L lit  Click flare");
 }
 
 static void Lab_Init (void)
