@@ -42,6 +42,7 @@ static cvar_t terrain_hub_seeds_holdout = {"terrain_hub_seeds_holdout", "", CVAR
 static cvar_t terrain_hub_seeds_worm = {"terrain_hub_seeds_worm", "", CVAR_NONE};
 
 #define HUB_TITAN_MAP "giant_glacier"
+#define HUB_MECH_MODEL "progs/hub/santa_mech.mdl"
 #define HUB_MAX_PORTALS 8
 #define HUB_LABEL_REPEAT 3.0   // seconds between repeats of a label while a player stays near
 #define HUB_LABEL_RANGE	 96.0f // horizontal reach beyond a portal volume
@@ -62,11 +63,15 @@ struct hub_entry_s
 	int			mission;
 	const char *cave;
 	int			recipe;
+	// sleigh drills (Hub_Drill): the skill and terrain_director_difficulty the bay sets; mission is picked at random
+	int			skill;
+	const char *director;
 };
 
 static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size);
 static int Hub_FlightFirst (const hub_entry_t *entry, char *map, size_t size);
 static int Hub_Titan (const hub_entry_t *entry, char *map, size_t size);
+static int Hub_Drill (const hub_entry_t *entry, char *map, size_t size);
 
 // The one table of reserved names. A cave mission variant is one row: name, label, difficulty, Hub_Mission,
 // its sv_mission.c type, its shell map and its recipe. Any finished cave mission counts toward the Titan.
@@ -77,7 +82,10 @@ static const hub_entry_t hub_table[] = {
 	 "drgbox", TERRAIN_KARST_VAULT_VERSION},
 	{"holdout_new", "DRILL HOLDOUT\nStart the drill and hold\nuntil it is through", "Big glacier: waves for 90 seconds", Hub_Mission,
 	 MISSION_HOLDOUT, "drgbig", TERRAIN_KARST_GLACIER_VERSION},
-	{"worm_new", "WORM HUNT\nKill the ice worm,\nor outlast it", "Big sphere cave: the worm is the threat", Hub_Mission, MISSION_WORM, "drgbig", 0},
+	// worm_new is cut from the hub for now (the Worm mission itself is untouched in sv_mission.c)
+	{"drill_easy", "EASY SLEIGH DRILL\nRandom Cave Mission (Skill 0 - Normal)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 0, "normal"},
+	{"drill_medium", "MEDIUM SLEIGH DRILL\nRandom Cave Mission (Skill 1 - Normal)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 1, "normal"},
+	{"drill_hard", "HARD SLEIGH DRILL\nRandom Cave Mission (Skill 2 - Hard)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 2, "hard"},
 	{"flight_first", "TASTING FLIGHT\nStep in to start it", NULL, Hub_FlightFirst},
 	{"titan", "GLACIER TITAN", NULL, Hub_Titan}, // the label is made by Hub_Label
 };
@@ -90,6 +98,7 @@ static struct
 static int	  hub_num_portals;
 static double hub_last_label[MAX_SCOREBOARD][HUB_MAX_PORTALS];
 static unsigned hub_last_seed, hub_run_count;
+static qboolean hub_want_macro; // the next Hub_Mission launches a macro cave (drgtall, terrain_macro 1)
 static qboolean hub_run_pending; // a Karst portal started the level that is loading
 static qboolean hub_run;		 // this level is a cave (or the Titan) entered from the hub
 static int		hub_missions;	 // Karst missions finished from the hub in this server session
@@ -208,6 +217,13 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 		Con_Printf ("hub: deathmatch is on, so the cave map will not get a cave (use coop 1, deathmatch 0)\n");
 	const unsigned listed = Hub_ShortlistSeed (entry->mission);
 	const unsigned seed = listed ? listed : Hub_NewSeed ();
+	{
+		// terrain_macro exists once the integration gate is merged; until then only Hub_Drill's fallback shell is used
+		cvar_t *macro = Cvar_FindVar ("terrain_macro");
+		if (macro)
+			Cvar_SetValue ("terrain_macro", hub_want_macro ? 1.f : 0.f);
+		hub_want_macro = false;
+	}
 	Cvar_SetValue ("terrain_karst", (float)recipe);
 	Cvar_SetValue ("terrain_karst_features", KARST_FULL_ALL);
 	Cvar_SetValue ("terrain_seed", (float)seed);
@@ -231,6 +247,32 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 	hub_run_pending = true;
 	q_strlcpy (map, cave, size);
 	return SV_HUB_LEVEL;
+}
+
+// A sleigh drill bay: skill and director difficulty from the row, then a random Survey, Vaults or Holdout (never the
+// Worm) on the large shell: drgtall with terrain_macro 1 when both exist, else drgbig.
+static int Hub_Drill (const hub_entry_t *entry, char *map, size_t size)
+{
+	static const int missions[] = {MISSION_SURVEY, MISSION_VAULTS, MISSION_HOLDOUT};
+	static const char *const mission_names[] = {"Karst Survey", "Vault Run", "Drill Holdout"};
+	static int last_pick = -1;
+	int pick = (int)(Hub_NewSeed () % countof (missions));
+	if (pick == last_pick)
+		pick = (pick + 1) % (int)countof (missions);
+	last_pick = pick;
+	const qboolean macro = COM_FileExists ("maps/drgtall.bsp", NULL) && Cvar_FindVar ("terrain_macro");
+	hub_entry_t	   drill = *entry;
+	drill.mission = missions[pick];
+	drill.cave = macro ? "drgtall" : "drgbig";
+	drill.recipe = TERRAIN_KARST_GLACIER_VERSION; // the large shell is the Glacier recipe's, as in the expedition
+	Cvar_SetValue ("skill", (float)entry->skill);
+	Cvar_Set ("terrain_director_difficulty", entry->director);
+	hub_want_macro = macro;
+	static const char *const tier[] = {"EASY", "MEDIUM", "HARD"};
+	const char *text = va ("%s SLEIGH DRILL\n%s\nSkill %d - %s", tier[CLAMP (0, entry->skill, 2)], mission_names[pick], entry->skill, entry->director);
+	Con_Printf ("hub: drill %s -> %s, skill %d, director %s, shell %s\n", entry->name, mission_names[pick], entry->skill, entry->director, drill.cave);
+	Hub_CenterprintAll (text);
+	return Hub_Mission (&drill, map, size);
 }
 
 // terrain_hub_boss_after below 0 closes the Titan portal for the session (UTW beta, 2026-12-14)
@@ -354,7 +396,7 @@ static void Hub_Portal_f (void)
 {
 	if (Cmd_Argc () != 2)
 	{
-		Con_Printf ("hub_portal <name>: does what touching that portal does (karst_new, vaults_new, holdout_new, worm_new, flight_first, titan)\n");
+		Con_Printf ("hub_portal <name>: does what touching that portal does (karst_new, vaults_new, holdout_new, drill_easy, drill_medium, drill_hard, flight_first, titan)\n");
 		return;
 	}
 	if (!sv.active)
@@ -378,6 +420,35 @@ void SV_Hub_PrepareMissionRestart (void)
 {
 	hub_run_pending = hub_run;
 	SV_Mission_Prepare (SV_Mission_Type ());
+}
+
+// The static Santa mech of the workshop hub: one SOLID_BBOX alias edict per info_notnull "hub_santa_mech" (origin at
+// its boots, angles[1] its facing). Called while the level loads, so the model can still be precached.
+static void Hub_SpawnMech (void)
+{
+	if (!COM_FileExists (HUB_MECH_MODEL, NULL))
+		return;
+	for (int e = svs.maxclients + 1; e < qcvm->num_edicts; ++e)
+	{
+		edict_t *ent = EDICT_NUM (e);
+		if (ent->free || strcmp (PR_GetString (ent->v.classname), "info_notnull") || strcmp (Hub_FieldString (ent, "targetname"), "hub_santa_mech"))
+			continue;
+		edict_t *mech = ED_Alloc ();
+		mech->v.classname = PR_SetEngineString ("hub_santa_mech");
+		mech->v.model = PR_SetEngineString (HUB_MECH_MODEL);
+		mech->v.modelindex = SV_Precache_Model (HUB_MECH_MODEL);
+		mech->v.solid = SOLID_BBOX;
+		mech->v.movetype = MOVETYPE_NONE;
+		mech->v.mins[0] = mech->v.mins[1] = -64;
+		mech->v.mins[2] = 0;
+		mech->v.maxs[0] = mech->v.maxs[1] = 64;
+		mech->v.maxs[2] = 384;
+		VectorSubtract (mech->v.maxs, mech->v.mins, mech->v.size);
+		VectorCopy (ent->v.origin, mech->v.origin);
+		mech->v.angles[1] = ent->v.angles[1];
+		SV_LinkEdict (mech, false);
+		Con_Printf ("hub: Santa mech docked at %.0f %.0f %.0f yaw %.0f\n", mech->v.origin[0], mech->v.origin[1], mech->v.origin[2], mech->v.angles[1]);
+	}
 }
 
 void SV_Hub_NewMap (void)
@@ -408,6 +479,7 @@ void SV_Hub_NewMap (void)
 			break;
 		}
 	}
+	Hub_SpawnMech ();
 	if (hub_run)
 		Con_Printf ("hub: this level was entered from the hub; the end of it returns to \"%s\"\n", terrain_hub.string);
 }
