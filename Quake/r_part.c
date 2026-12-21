@@ -444,7 +444,7 @@ void R_ParticleExplosion (vec3_t org)
 	particle_t *p;
 
 	const qboolean duel = !strcmp (cl.mapname, "giant_duel");
-	for (i = 0; i < (duel ? 240 : 1024); i++)
+	for (i = 0; i < (duel ? 1152 : 1024); i++)
 	{
 		if (!free_particles)
 			return;
@@ -461,7 +461,7 @@ void R_ParticleExplosion (vec3_t org)
 			p->type = pt_explode;
 			for (j = 0; j < 3; j++)
 			{
-				p->org[j] = org[j] + ((COM_Rand () % 32) - 16) * (duel ? 6 : 1);
+				p->org[j] = org[j] + ((COM_Rand () % 32) - 16) * (duel ? 13 : 1);
 				p->vel[j] = (COM_Rand () % 512) - 256;
 			}
 		}
@@ -470,7 +470,7 @@ void R_ParticleExplosion (vec3_t org)
 			p->type = pt_explode2;
 			for (j = 0; j < 3; j++)
 			{
-				p->org[j] = org[j] + ((COM_Rand () % 32) - 16) * (duel ? 6 : 1);
+				p->org[j] = org[j] + ((COM_Rand () % 32) - 16) * (duel ? 13 : 1);
 				p->vel[j] = (COM_Rand () % 512) - 256;
 			}
 		}
@@ -973,7 +973,9 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 			scale = 1 + scale * 0.004;
 
 		if (duel && (p->type == pt_explode || p->type == pt_explode2))
-			scale *= 5.f - .38f * p->ramp;
+			scale *= 12.f - 1.f * p->ramp;
+		if (duel && p->type == pt_slowgrav && (p->color >= 248 || (p->color >= 224 && p->color < 232)))
+			scale *= 4.f;
 		scale *= texturescalefactor; // johnfitz -- compensate for apparent size of different particle textures
 
 		byte *c = (byte *)&d_8to24table[(int)p->color];

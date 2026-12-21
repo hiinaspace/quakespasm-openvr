@@ -24,22 +24,23 @@ static void Duel_Burst (vec3_t p, qboolean debris)
 	vec3_t up = {0,0,12};
 	SV_StartParticle (p, up, 232, 200);
 	dfunction_t *remove = ED_FindFunction ("SUB_Remove");
-	for (int i = 0; debris && remove && i < 4; i++)
+	for (int i = 0; debris && remove && i < 14; i++)
 	{
 		edict_t *e = ED_Alloc ();
 		e->v.classname = PR_SetEngineString ("duel_fragment");
 		e->v.model = PR_SetEngineString (DUEL_SHARD);
 		e->v.modelindex = SV_ModelIndex (DUEL_SHARD);
-		e->v.angles[2] = 90 * i;
+		const float a = i * 2.4f;
+		e->v.angles[2] = i*137;
 		e->v.movetype = MOVETYPE_TOSS;
 		VectorCopy (p, e->v.origin);
-		e->v.velocity[0] = i & 1 ? 220 : -220;
-		e->v.velocity[1] = i & 2 ? 290 : -290;
-		e->v.velocity[2] = 400 + 45*i;
+		e->v.velocity[0] = cosf (a) * (330 + i*19);
+		e->v.velocity[1] = sinf (a) * (330 + i*19);
+		e->v.velocity[2] = 340 + 75*(i%6);
 		e->v.avelocity[0] = 115;
-		e->v.avelocity[1] = 95 + 26*i;
+		e->v.avelocity[1] = 95 + 21*(i%5);
 		e->v.think = remove - qcvm->functions;
-		e->v.nextthink = qcvm->time + 2.6f;
+		e->v.nextthink = qcvm->time + 3.1f;
 		eval_t *gravity = GetEdictFieldValue (e, ED_FindFieldOffset ("gravity"));
 		if (gravity)
 			gravity->_float = .44f;
@@ -47,11 +48,14 @@ static void Duel_Burst (vec3_t p, qboolean debris)
 	}
 }
 
+#include "titan_barrage.inc"
+
 static void Duel_Init (void)
 {
 	SV_Precache_Model (DUEL_SANTA);
-	if (giant.numframes != 41 || sv.models[SV_ModelIndex (DUEL_SANTA)]->numframes != 68)
+	if (giant.numframes != 171 || sv.models[SV_ModelIndex (DUEL_SANTA)]->numframes != 68)
 		Host_Error ("Rebuild both duel models with tests/play-duel.sh");
+	Duel_InitBarrage ();
 	SV_Precache_Model (DUEL_CROSS);
 	SV_Precache_Model (DUEL_TARGET);
 	SV_Precache_Model (DUEL_SHARD);
@@ -203,13 +207,13 @@ static void Duel_Animate (float now)
 	}
 	else if (stage == DUEL_COUNTER)
 		frame = windup + CLAMP (0, (int)((2.f-left)/.66f), 2);
-	else if (stage == DUEL_READY && left > 2.65f)
+	else if (stage == DUEL_READY && left > 2.65f && boss->v.weapon >= 0)
 		frame = strike + CLAMP (0, (int)((4.f-left)/.45f), 2);
 	else if (stage == DUEL_DOWN)
 		frame = giant.titan_frames[3] + CLAMP (0, (int)(-left/.45f), 3);
 	if (stage == DUEL_STALL)
 		pose = 25;
-	else if (stage == DUEL_READY && left > 2.65f)
+	else if (stage == DUEL_READY && left > 2.65f && boss->v.weapon >= 0)
 		pose = left > 3.55f ? 0 : 23 + CLAMP (0, (int)((3.55f-left)/.18f), 4);
 	if (s->v.frame != pose)
 	{
@@ -225,10 +229,20 @@ static void Duel_Animate (float now)
 		Duel_Impact (580, -535, variant == 1 ? 1780 : variant == 2 ? 1320 : 1630);
 		SV_StartSound (boss, NULL, 0, "titan/strike.wav", 255, 0);
 	}
+	duel_shot_t shot = Duel_AimFrame (now, stage, turns, &frame);
+	// A repair can interrupt the turn. Unwind in 30 degree increments
+	// before stepping, avoiding a half-turn in a single MDL blend.
+	if (recovery && boss->v.weapon < 0 && left > 2)
+	{
+		int sector = (int)boss->v.idealpitch;
+		int limit = (int)((left-2)/.15f);
+		frame = 41 + (6+CLAMP (-limit, sector, limit))*10;
+	}
 	if (frame != giant.frame)
 		Giant_StartFrame (frame);
 	giant.world_time = -1;
 	Giant_UpdateWorld ();
+	Duel_FireFX (shot);
 	for (int i = 0; i < NUM_WEAK; ++i)
 	{
 		edict_t *e = giant.weak[i].ent;
@@ -337,6 +351,7 @@ static void Duel_Frame (void)
 			break;
 		case DUEL_COUNTER:
 			boss->v.ideal_yaw += 1;
+			boss->v.weapon = 0;
 			giant.repair[giant.repair[0]->v.health > 0 ? 1 : 0]->v.health = 2;
 			boss->v.frags = DUEL_READY;
 			boss->v.ltime = now + 4;
@@ -346,12 +361,14 @@ static void Duel_Frame (void)
 	if (boss->v.frags == DUEL_READY && Duel_Faults () == 2 && boss->v.ltime-now < 2.65f)
 	{
 		boss->v.frags = DUEL_STALL;
+		boss->v.ltime = now;
 		Rig_Cue ("Santa stalled!\nStand on a lit + to repair.");
 	}
 	if (boss->v.frags == DUEL_STALL && Duel_Faults () < 2)
 	{
 		boss->v.frags = DUEL_READY;
-		boss->v.ltime = now + 2;
+		boss->v.idealpitch = giant.frame < 41 ? 0 : (giant.frame-41)/10-6;
+		boss->v.ltime = now + 2 + .15f*fabsf (boss->v.idealpitch);
 	}
 	for (int j = 0; j < 2; ++j)
 	{

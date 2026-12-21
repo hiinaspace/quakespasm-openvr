@@ -92,7 +92,8 @@ static struct
 	qboolean active;
 	qboolean finale;
 	qboolean rig, duel;
-	edict_t *santa, *repair[2];
+	edict_t *santa, *repair[2], *shots[9];
+	int muzzle[4];
 	edict_t *palm;
 	struct
 	{
@@ -1018,6 +1019,7 @@ void SV_Giant_RestoreFinale (void)
 	for (int i = 0; i < NUM_WEAK; ++i)
 		giant.weak[i].ent = NULL;
 	giant.santa = giant.repair[0] = giant.repair[1] = NULL;
+	memset (giant.shots, 0, sizeof (giant.shots));
 	if (!giant.rig && !giant.duel)
 		Titan_ReadDecks (true);
 	for (int n = svs.maxclients + 1; n < qcvm->num_edicts; ++n)
@@ -1028,6 +1030,8 @@ void SV_Giant_RestoreFinale (void)
 		const char *classname = PR_GetString (e->v.classname);
 		if (!strcmp (classname, "glacier_titan"))
 			giant.ent = e;
+		else if (giant.duel && !strcmp (classname, "duel_preview") && e->v.impulse >= 0 && e->v.impulse < countof (giant.shots))
+			giant.shots[(int)e->v.impulse] = e;
 		else if (giant.duel && !strcmp (classname, "duel_santa"))
 			giant.santa = e;
 		else if (giant.duel && !strcmp (classname, "duel_repair"))

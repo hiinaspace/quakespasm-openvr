@@ -176,3 +176,31 @@ Include [the MIT notice](../tools/giant/duel_motion.LICENSE) with derived builds
 To resample from the original Unarmed.glb, use
 `uv run --no-project --with numpy --with pillow python tools/giant/sample_duel.py /path/to/Unarmed.glb`.
 The baked poses keep the target's bind twist and use authored torso movement.
+
+### Ranged attack art preview
+
+For all three previews, leave a knee intact and let both repair pads light.
+The Titan aims during knee exposure and cycles attacks while Santa is
+stalled. Arm and back exposures keep the original stationary targets.
+The lock picks a living player in rotation and remembers their position
+at the start of the turn. Dodge sideways to see the shot pass. These
+effects cannot hurt players, collide with cover or chase a moving player.
+
+* The crown projects twin lightning beams. The right hand fires eight
+  finned rockets. The left releases eight violet pods on curling paths.
+* The three GLB clips show the same windup and recoil at a sample heading.
+  The MDL contains thirteen headings at 30 degree intervals. Only the upper
+  castings traverse. The server can unwind a turn interrupted by repair
+  before the next sidestep.
+* The server uses a six-second timeline in Quake/titan_barrage.inc.
+  Duel_AimFrame selects the heading and pose. Duel_FireFX samples the
+  moving eye and palm vertices after Giant_UpdateWorld. The contracting
+  dial runs from 1.0 to 2.6 seconds, then the beam lasts 1.2 seconds or
+  missiles launch 140 ms apart. Duel_PreviewVolley owns the eight
+  non-solid stand-ins. Replace these paths with real missile spawns
+  when adding combat. Keep the flying shots independent of the shooter's
+  state after release. The current preview clears on interruption.
+* Quake/cl_tent.c scales the two boss beam channels. Quake/r_part.c
+  exaggerates standard explosion particles throughout giant_duel, including
+  player explosions. Tune shard count in Duel_Burst and shard size in
+  tools/giant/duel_models.py. The other maps retain normal effects.

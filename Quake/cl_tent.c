@@ -379,9 +379,28 @@ static qboolean CL_DrawBeam (const beam_t *b, const vec3_t start)
 			pitch += 360;
 	}
 
+	// Oversize the Titan's stock bolt segments. Increase spacing too, so
+	// a pair of long eye beams stays below the temp entity budget.
+	float scale = 1;
+	if (!strcmp (cl.mapname, "giant_duel") && b->entity > 0 && b->entity < cl.num_entities)
+	{
+		const qmodel_t *source = cl.entities[b->entity].model;
+		if (source && (!strcmp (source->name, "progs/titan/duel.mdl") || !strcmp (source->name, "progs/titan/santa.mdl")))
+			scale = !strcmp (b->model->name, "progs/bolt2.mdl") ? 14 : 5;
+	}
 	// add new entities for the lightning
 	VectorCopy (start, org);
 	d = VectorNormalize (dist);
+	// Leave the last stretch clear on the targeted client's screen.
+	// A segment is 420 units long and otherwise intersects the camera.
+	if (scale == 14 && cl.viewentity > 0 && cl.viewentity < cl.num_entities)
+	{
+		vec3_t eye;
+		VectorSubtract (cl.entities[cl.viewentity].origin, b->end, eye);
+		eye[2] += cl.viewheight;
+		if (DotProduct (eye, eye) < 300*300)
+			d -= 810;
+	}
 	while (d > 0)
 	{
 		ent = CL_NewTempEntity ();
@@ -389,13 +408,35 @@ static qboolean CL_DrawBeam (const beam_t *b, const vec3_t start)
 			return false;
 		VectorCopy (org, ent->origin);
 		ent->model = b->model;
+		ent->netstate.scale = ENTSCALE_ENCODE (scale);
 		ent->angles[0] = pitch;
 		ent->angles[1] = yaw;
 		ent->angles[2] = COM_Rand () % 360;
 
+		// Three luminous filaments around the gun bolt. Each fits in the
+		// normal beam pool even on a diagonal across the arena.
+		if (scale == 14)
+		{
+			vec3_t forward_axis, right, up;
+			vec3_t angles = {-pitch, yaw, 0};
+			AngleVectors (angles, forward_axis, right, up);
+			for (int j = 0; j < 3; j++)
+			{
+				const float a = j*2*M_PI/3 + cl.time*9;
+				entity_t *arc = CL_NewTempEntity ();
+				if (!arc)
+					return false;
+				arc->model = b->model;
+				VectorCopy (ent->angles, arc->angles);
+				arc->angles[2] += 120*j;
+				arc->netstate.scale = ent->netstate.scale;
+				VectorMA (org, 42*cosf (a), right, arc->origin);
+				VectorMA (arc->origin, 42*sinf (a), up, arc->origin);
+			}
+		}
 		for (int j = 0; j < 3; j++)
-			org[j] += dist[j] * 30;
-		d -= 30;
+			org[j] += dist[j] * 30 * scale;
+		d -= 30 * scale;
 	}
 	return true;
 }

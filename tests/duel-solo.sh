@@ -51,6 +51,8 @@ shoot 2 -1960 -1830 1350
 shoot 3 -1960 1830 1350
 send 'host_timescale 4'
 waitfor 'Santa stalled'
+waitfor "duel: visual fire 2"
+waitfor "duel: visual fire 1"
 send 'host_timescale 1;setpos 1010 -2350 980 17 25 0'
 send screenshot
 send 'setpos 1952 -1820 615 0 180 0;noclip'
@@ -75,6 +77,7 @@ grep -aq "escape: grapple first pull" "$t/log"
 grep -aq 'Santa wins' "$t/log"
 grep -aq 'raid players 1 spawned 1' "$t/log"
 for variant in 0 1 2; do
+    grep -aq "^duel: visual fire $variant" "$t/log"
     grep -aq "^duel: orbit $((20*variant)) variant $variant" "$t/log"
 done
-echo 'PASS: three strikes, two steps, five sockets, stall, repair, raid, collapse and BSP grapple'
+echo 'PASS: three ranged previews, three strikes, two steps, five sockets, stall, repair, raid, collapse and BSP grapple'

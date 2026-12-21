@@ -9,7 +9,7 @@ from foundry import build
 from duel_glb import export
 
 
-def mdl(path, poses, faces, uv, skin):
+def mdl(path, poses, faces, uv, skin, flags=0):
     # One normal per vertex, batched to keep the high-poly Titan bake quick.
     a = np.array([p for _, p in poses])
     lo, hi = a.min(axis=(0, 1)), a.max(axis=(0, 1))
@@ -34,7 +34,7 @@ def mdl(path, poses, faces, uv, skin):
             len(faces),
             len(poses),
             0,
-            0,
+            flags,
             1,
         )
     )
@@ -107,6 +107,10 @@ def titan(folder):
 
     parts, poses, faces, uv = castings(poses, faces, uv, rig)
     stride = sidestep(poses, parts)
+    from duel_barrage import traverse, salvo_models
+
+    clips = traverse(poses, parts)
+    salvo_models(folder, mdl)
     base = REPO / "Misc/vq_pak/progs/titan/glacier_titan.mdl"
     skin = np.frombuffer(
         base.read_bytes(), offset=88, count=512 * 512, dtype="u1"
@@ -127,6 +131,7 @@ def titan(folder):
             "Orbit_step": (stride, 0.15),
             "Uppercut": ([0, *range(17, 23), 0], 0.45),
             "Low_hook": ([0, *range(23, 29), 0], 0.45),
+            **clips,
             "Counter": ([0, 4, 5, 6, 7, 8, 9, 0], 0.45),
             "Collapse": ([0, 10, 11, 12, 13], 0.45),
             "Hit": ([0, 14, 15, 16, 0], 0.45),
@@ -285,7 +290,7 @@ def shutters(folder):
             if i == 0 and not k:
                 mdl(
                     folder / "shard.mdl",
-                    [("shard", 1.65 * (np.array(mesh.points) - [0, 57, 0]))],
+                    [("shard", 2.65 * (np.array(mesh.points) - [0, 57, 0]))],
                     np.array(mesh.faces),
                     mesh.uv,
                     skin,
