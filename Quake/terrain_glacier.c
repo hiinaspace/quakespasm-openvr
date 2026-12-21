@@ -964,33 +964,43 @@ static bool Fused (const gmission_t *m, int i, int j)
 	return false;
 }
 
-// Round 5: one main connector per macro cave becomes a merged double chamber. Prefer two galleries on the same floor whose
-// portals all sit at level 0 (wells, cathedrals, chasms): those fuse outright and overlap. Otherwise the pair with the smallest
-// tier gap keeps its tunnel, widened into a vaulted breach. No random draws.
-static void MarkMerged (gmission_t *m)
+// Round 5/8: main connectors of a macro cave become merged double chambers. Ranking: two galleries on the same tier (any macro
+// archetype) fuse outright and overlap in plan; then gallery pairs on adjacent tiers keep their tunnel, widened into a vaulted
+// breach with a gentle ramp or spine; then hub pairs; a smaller gap wins and an earlier edge wins ties. A cave with four or more
+// galleries merges up to two vertex-disjoint pairs. No random draws.
+#define FUSE_K 0.72 // fused halls sit at this fraction of the sum of their radii (about 28 % overlap)
+static int PickMerged (gmission_t *m, int taken_a, int taken_b, bool allow_fuse, unsigned long long skip)
 {
-	int best = -1, best_gap = 99;
+	int	 best = -1, best_rank = 1000;
 	bool best_fused = false;
 	for (int k = 0; k < m->nedges; ++k)
 	{
 		const gedge_t *e = &m->edges[k];
-		if (e->kind != E_MAIN)
+		if (e->kind != E_MAIN || e->merged || (skip >> k & 1))
+			continue;
+		if (e->a == taken_a || e->a == taken_b || e->b == taken_a || e->b == taken_b)
 			continue;
 		const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
 		const bool	   gal = a->role == R_GALLERY && b->role == R_GALLERY;
-		if (!gal && a->role != R_GALLERY && b->role != R_GALLERY)
+		if (!gal && (!allow_fuse || (a->role != R_GALLERY && b->role != R_GALLERY))) // the second pair must join two galleries
 			continue;
 		const int  gap = a->tier > b->tier ? a->tier - b->tier : b->tier - a->tier;
+		if (!allow_fuse && gap > 0) // a second pair must be level, so its breach sits on one floor
+			continue;
+		// terraces and shafts stagger their doorways by up to 160 u: they merge through a widened tunnel but never overlap outright
 		const bool level0 = a->macro_kind != MK_TERRACE && a->macro_kind != MK_SHAFT && b->macro_kind != MK_TERRACE && b->macro_kind != MK_SHAFT;
-		const bool fuse = gal && gap == 0 && level0 && a->macro_kind && b->macro_kind;
-		// ranking: fused first, then galleries pairs, then hub pairs; smaller gap wins; earlier edge wins ties
-		const int rank = fuse ? 0 : gal ? 100 + gap : 200 + gap;
-		const int cur = best_fused ? 0 : best < 0 ? 1000 : best_gap;
-		if (rank < cur)
-			best = k, best_gap = rank, best_fused = fuse;
+		const bool fuse = allow_fuse && gal && gap == 0 && level0 && a->macro_kind && b->macro_kind;
+		const int  rank = fuse ? 0 : gal && gap <= 1 ? 50 + gap : gal ? 100 + gap : 200 + gap;
+		if (rank < best_rank)
+			best = k, best_rank = rank, best_fused = fuse;
 	}
 	if (best >= 0)
 		m->edges[best].merged = true, m->edges[best].fused = best_fused;
+	return best;
+}
+static void MarkMerged (gmission_t *m)
+{
+	PickMerged (m, -1, -1, true, 0);
 }
 
 // Main route visits the hub twice: entrance -> hub balcony -> G1..Gm -> hub floor -> G(m+1).. -> extraction.
@@ -1205,7 +1215,7 @@ static double RestLen (const gmission_t *m, const gedge_t *e, const gparams_t *P
 {
 	const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
 	if (e->fused)
-		return (a->reff + b->reff) * 0.80; // the two halls overlap
+		return (a->reff + b->reff) * FUSE_K; // the two halls overlap
 	double dz = fabs (a->z0 + EdgeLevel (m, a, e) - b->z0 - EdgeLevel (m, b, e));
 	if (a->macro_kind || b->macro_kind)
 	{
@@ -1333,7 +1343,7 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 				const gnode_t *a = &m->nodes[i], *b = &m->nodes[j];
 				if (P->tall_vertical && (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240))
 					continue;
-				const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, md = (a->reff + b->reff) * (P->macro_mode > 0 && Fused (m, i, j) ? 0.80 : 1.0) + (P->macro_mode > 0 && Fused (m, i, j) ? 0 : 180);
+				const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, md = (a->reff + b->reff) * (P->macro_mode > 0 && Fused (m, i, j) ? FUSE_K : 1.0) + (P->macro_mode > 0 && Fused (m, i, j) ? 0 : 180);
 				if (d < md)
 				{
 					const double f = (md - d) * 0.5;
@@ -1435,7 +1445,7 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 						if (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240)
 							continue;
 						gnode_t		*a = &m->nodes[i], *b = &m->nodes[j];
-						const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, dmin = Fused (m, i, j) ? 0.8 * (a->reff + b->reff) : a->reff + b->reff + 180;
+						const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, dmin = Fused (m, i, j) ? FUSE_K * (a->reff + b->reff) : a->reff + b->reff + 180;
 						if (d < dmin)
 						{
 							const double f = (dmin - d) * 0.5;
@@ -1498,7 +1508,7 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 				continue;
 			gnode_t		*a = &m->nodes[e->a], *b = &m->nodes[e->b];
 			const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, phi = GAtan2 (dy, dx);
-			const double ra = RadiusAt (a, phi), rb = RadiusAt (b, phi + G_PI), want = 0.80 * (ra + rb);
+			const double ra = RadiusAt (a, phi), rb = RadiusAt (b, phi + G_PI), want = FUSE_K * (ra + rb);
 			const double move = (d - want) * 0.5; // positive: pull together, negative: push apart
 			a->x += dx / d * move, a->y += dy / d * move, b->x -= dx / d * move, b->y -= dy / d * move;
 		}
@@ -1553,7 +1563,7 @@ static double LayoutPenalty (const gmission_t *m, const gparams_t *P)
 		{
 			if (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240)
 				continue;
-			const double d = Hyp2 (m->nodes[i].x - m->nodes[j].x, m->nodes[i].y - m->nodes[j].y), md = Fused (m, i, j) ? 0.8 * (m->nodes[i].reff + m->nodes[j].reff) : m->nodes[i].reff + m->nodes[j].reff + 180;
+			const double d = Hyp2 (m->nodes[i].x - m->nodes[j].x, m->nodes[i].y - m->nodes[j].y), md = Fused (m, i, j) ? FUSE_K * (m->nodes[i].reff + m->nodes[j].reff) : m->nodes[i].reff + m->nodes[j].reff + 180;
 			pen += d < md ? 1000 + (md - d) : 0;
 		}
 	for (int k = 0; k < m->nedges; ++k)
@@ -2916,14 +2926,14 @@ static void MacroCompoundLobes (groomctx_t *c)
 		return;
 	grng_t		 L = Rng (Hash32 (c->P->seed, 0x4c4f4200u + (uint32_t)n->id));
 	const double rx = c->rx, ry = c->ry, H = c->H, z0 = c->z0, rough = c->P->rough;
-	const int	 count = Ri (&L, 3, 5);
+	const int	 count = Ri (&L, 4, 6); // round 8: more, bolder lobes
 	const double floors[3] = {z0, z0 + 72, z0 + 136};
 	for (int i = 0; i < count; ++i)
 	{
 		const bool	 chimney = i == count - 1;
-		const double side = i & 1 ? 1.0 : -1.0, off = Rr (&L, 0.38, 0.72);
+		const double side = i & 1 ? 1.0 : -1.0, off = Rr (&L, 0.42, 0.82);
 		double		 lu = i % 3 == 2 ? side * off * rx : Rr (&L, -0.4, 0.4) * rx, lv = i % 3 == 2 ? Rr (&L, -0.3, 0.3) * ry : side * off * ry;
-		double		 lrx = Rr (&L, 0.42, 0.76) * rx, lry = Rr (&L, 0.42, 0.76) * ry, lh = Rr (&L, 0.48, 0.92) * H;
+		double		 lrx = Rr (&L, 0.48, 0.86) * rx, lry = Rr (&L, 0.48, 0.86) * ry, lh = Rr (&L, 0.48, 0.92) * H;
 		const double yaw = Rr (&L, -0.9, 0.9), lean = Rr (&L, 15, 30) * G_PI / 180, dir = Rf (&L) * G_TAU, k = Rr (&L, 64, 96);
 		const int	 fi = i == 0 ? 0 : Ri (&L, 0, 2);
 		const double zf = floors[fi];
@@ -5163,7 +5173,7 @@ static void FusedBreachPrims (const gmission_t *m, const gedge_t *e, const gpara
 	const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, ux = dx / d, uy = dy / d, vx = -uy, vy = ux;
 	const double   phi = GAtan2 (dy, dx), ra = RadiusAt (a, phi), rb = RadiusAt (b, phi + G_PI), overlap = ra + rb - d;
 	const double   xc = (d * d + ra * ra - rb * rb) / (2 * d), hh = Clampd (sqrt (Maxd (0.0, ra * ra - xc * xc)), 1.5 * r, 0.9 * Mind (a->R * a->ay, b->R * b->ay) + 1.5 * r);
-	const double   z = a->z0, rr = 2.1 * r, rough = P->rough;
+	const double   z = a->z0, rr = 2.5 * r, rough = P->rough;
 	const double   t_c = ra - Maxd (overlap, 0.0) * 0.5;
 	const double   c[3] = {a->x + ux * t_c, a->y + uy * t_c, z};
 	for (int k = -1; k <= 1; ++k)
@@ -5186,8 +5196,8 @@ static void BreachLobes (const gmission_t *m, const gedge_t *e, const gparams_t 
 	double		  len = 0;
 	for (int i = 0; i + 1 < path->n; ++i)
 		len += Hyp2 (path->p[i + 1][0] - path->p[i][0], path->p[i + 1][1] - path->p[i][1]);
-	const double rr = 2.1 * r, rough = P->rough;
-	if (len < 6 * rr)
+	const double rr = 2.5 * r, rough = P->rough;
+	if (len < 5 * rr)
 		return;
 	const double fr[3] = {0.32, 0.5, 0.68};
 	for (int i = 0; i < 3; ++i)
@@ -5312,6 +5322,32 @@ static bool WantTemple (const gmission_t *m, int ei, const gparams_t *P, const g
 		if (TempleEdgePrio (m, j) && TempleEdgeD (m, j, P->tall_vertical) >= TEMPLE_MIN_D)
 			return false;
 	return true;
+}
+// Round 8: a cave with four or more galleries merges a second, vertex-disjoint, level gallery pair. It is chosen after the layout, so the
+// temple connector stays possible: the pair is skipped if it would take away the last connector that may carry a temple.
+static void MarkSecondMerged (gmission_t *m, const gparams_t *P)
+{
+	int galleries = 0, fa = -1, fb = -1;
+	for (int i = 0; i < m->nnodes; ++i)
+		galleries += m->nodes[i].role == R_GALLERY;
+	for (int k = 0; k < m->nedges; ++k)
+		if (m->edges[k].merged)
+			fa = m->edges[k].a, fb = m->edges[k].b;
+	if (P->macro_mode <= 0 || galleries < 4 || fa < 0)
+		return;
+	unsigned long long skip = 0;
+	for (int tries = 0; tries < 4; ++tries)
+	{
+		const int k = PickMerged (m, fa, fb, false, skip);
+		if (k < 0)
+			return;
+		int open = 0;
+		for (int ei = 0; ei < m->nedges && !open; ++ei)
+			open = TempleEdgeD (m, ei, P->tall_vertical) >= TEMPLE_MIN_D;
+		if (open)
+			return;
+		m->edges[k].merged = false, skip |= 1ull << k;
+	}
 }
 static bool TempleNear (const gtunnel_t *tn, double x, double y, double rad)
 {
@@ -6366,10 +6402,11 @@ static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, co
 	for (int i = 0; i < prims->n; ++i)
 		if (prims->v[i].noisy)
 			max_amp = Maxd (max_amp, prims->v[i].amp + prims->v[i].famp);
-	const double macro_warp = noise && P->macro_mode > 0 ? 105.0 * P->warp : 0; // round 5: coarse second octave, so rooms stop reading as primitives
+	const double macro_warp = noise && P->macro_mode > 0 ? 155.0 * P->warp : 0;	 // round 8: coarse second octave (760 u), cranked so rooms stop reading as primitives
+	const double macro_bend = noise && P->macro_mode > 0 ? 45.0 * P->warp : 0;	 // round 8: broad 1300 u slow-bend sway on top: caverns twist at cavern scale
 	gblocks_t	 L;
-	BlockLists (G, prims, warp_amp + macro_warp, &L);
-	const double margin = max_amp + warp_amp + macro_warp + 64;
+	BlockLists (G, prims, warp_amp + macro_warp + macro_bend, &L);
+	const double margin = max_amp + warp_amp + macro_warp + macro_bend + 64;
 	const size_t N = (size_t)G->nx * G->ny * G->nz;
 	uint8_t		*floor_bit = (uint8_t *)calloc (N, 1), *facw = (uint8_t *)calloc (N, 1), *scw = (uint8_t *)calloc (N, 1);
 
@@ -6425,7 +6462,7 @@ static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, co
 									double		 wm[3] = {0, 0, 0}; // macro octave: tapers to nothing within 200 u of the region wall
 									if (macro_warp > 0)
 									{
-										const double sm = 1.0 / 760;
+										const double sm = 1.0 / 760, sb = 1.0 / 1300;
 										const double edge = Mind (Mind (P->half[0] - fabs (p[0]), P->half[1] - fabs (p[1])), P->half[2] - fabs (p[2])) / 200.0;
 										double		 dt = 1e9; // distance to the nearest connector tunnel
 										for (int a = 0; a < nl; ++a)
@@ -6436,9 +6473,9 @@ static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, co
 										}
 										const double ft = Clampd ((dt - 30) / 270.0, 0.0, 1.0), e1c = Clampd (edge, 0.0, 1.0);
 										const double tp = e1c * e1c * (3 - 2 * e1c) * ft * ft * (3 - 2 * ft);
-										wm[0] = VNoise (g, p[0] * sm + 11.7, p[1] * sm + 3.1, p[2] * sm) * macro_warp * tp;
-										wm[1] = VNoise (g, p[0] * sm + 1.9, p[1] * sm + 17.3, p[2] * sm + 6.4) * macro_warp * tp;
-										wm[2] = VNoise (g, p[0] * sm + 8.8, p[1] * sm + 4.6, p[2] * sm + 13.9) * macro_warp * 0.5 * tp;
+										wm[0] = (VNoise (g, p[0] * sm + 11.7, p[1] * sm + 3.1, p[2] * sm) * macro_warp + VNoise (g, p[0] * sb + 4.3, p[1] * sb + 21.9, p[2] * sb + 7.7) * macro_bend) * tp;
+										wm[1] = (VNoise (g, p[0] * sm + 1.9, p[1] * sm + 17.3, p[2] * sm + 6.4) * macro_warp + VNoise (g, p[0] * sb + 15.1, p[1] * sb + 2.6, p[2] * sb + 9.3) * macro_bend) * tp;
+										wm[2] = (VNoise (g, p[0] * sm + 8.8, p[1] * sm + 4.6, p[2] * sm + 13.9) * macro_warp * 0.49 + VNoise (g, p[0] * sb + 8.2, p[1] * sb + 12.4, p[2] * sb + 19.5) * macro_bend * 0.49) * tp;
 									}
 									const double pw[3] = {p[0] + w[0] + wm[0], p[1] + w[1] + wm[1], p[2] + w[2] + wm[2]};
 									const double ptw[3] = {p[0] + w[0], p[1] + w[1], p[2] + w[2]}; // fine octave only
@@ -7106,6 +7143,7 @@ static gcave_t *CaveLayoutRank (const terrain_t *t, const int relief[RELIEF_PARA
 	BuildMission (m, &c->P, &R);
 	Layout (m, &LR, &c->P);
 	MakePortals (m);
+	MarkSecondMerged (m, &c->P);
 	const int lmi = Ri (&MR, 0, 4);
 	for (int i = 0; i < m->nnodes; ++i)
 		m->nodes[i].lm_type = (lmi + i * 2) % 5;
@@ -7865,6 +7903,13 @@ static gcave_t *CrewLayout (const terrain_t *t, const int relief[RELIEF_PARAM_CO
 
 void Terrain_KarstGlacierLayout (const terrain_t *t, unsigned features, terrain_karst_layout_t *layout)
 {
+	// a macro cave: the generation that won (possibly after retries or a lower-ranked layout) recorded its own anchors
+	if (t && t->has_karst_anchors && !(features & KARST_GLACIER_ROOMS))
+	{
+		memcpy (layout->point, t->karst_anchors, sizeof (layout->point));
+		layout->graph = 0;
+		return;
+	}
 	gcave_t *c = (features & KARST_GLACIER_ROOMS) ? CrewLayout (t, NULL, features, NULL, NULL) : CaveLayout (t, NULL, features);
 	for (int i = 0; i < KARST_CAMPAIGN_ANCHORS; ++i)
 	{
@@ -7931,6 +7976,17 @@ void Terrain_GenerateKarstGlacier (terrain_t *t, const int relief[RELIEF_PARAM_C
 			break;
 	}
 	free (plan);
+	t->has_karst_anchors = 0;
+	if (c->P.macro_mode > 0 && !crew)
+	{
+		for (int i = 0; i < KARST_CAMPAIGN_ANCHORS; ++i)
+		{
+			t->karst_anchors[i][0] = (int)GRound (c->anchors[i][0]);
+			t->karst_anchors[i][1] = (int)GRound (c->anchors[i][1]);
+			t->karst_anchors[i][2] = (int)GRound (c->anchors[i][2]) + 8;
+		}
+		t->has_karst_anchors = 1;
+	}
 	CaveFree (c);
 }
 

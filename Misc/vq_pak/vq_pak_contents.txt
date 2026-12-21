@@ -62,6 +62,7 @@ sound/workshop/seal_bark1.wav
 sound/workshop/seal_bark2.wav
 sound/workshop/seal_bark3.wav
 sound/workshop/seal_squeal.wav
+maps/drgtall.bsp
 maps/giant_glacier.bsp
 progs/titan/glacier_titan.mdl
 progs/titan/glacier_titan.mdl_0.png

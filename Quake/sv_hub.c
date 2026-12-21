@@ -195,7 +195,8 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 	// Resolve at launch. The larger shell and recipe are already shared with Holdout.
 	const qboolean expedition = entry->mission == MISSION_VAULTS && terrain_expedition.value;
 	const int recipe = expedition ? TERRAIN_KARST_GLACIER_VERSION : entry->recipe;
-	const char *cave = expedition ? "drgbig" : entry->cave ? entry->cave : terrain_hub_cave.string;
+	const qboolean macro = expedition && Cvar_VariableValue ("terrain_macro") > 0;
+	const char *cave = macro ? "drgtall" : expedition ? "drgbig" : entry->cave ? entry->cave : terrain_hub_cave.string;
 	char		path[MAX_QPATH];
 	q_snprintf (path, sizeof (path), "maps/%s.bsp", cave);
 	if (!*cave || !COM_FileExists (path, NULL))
@@ -217,7 +218,7 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 		const int forced = (int)CLAMP (0.0f, terrain_layout_players.value, 4.0f);
 		const int effective = forced ? forced : q_max (1, actual);
 		const qboolean crew_cave = entry->recipe == TERRAIN_KARST_GLACIER_VERSION && (entry->mission == MISSION_HOLDOUT || entry->mission == MISSION_SURVEY);
-		const int room = expedition ? 2 : effective >= 2 && crew_cave ? (entry->mission == MISSION_HOLDOUT ? 1 : 2) : 0;
+		const int room = macro ? 0 : expedition ? 2 : effective >= 2 && crew_cave ? (entry->mission == MISSION_HOLDOUT ? 1 : 2) : 0;
 		Cvar_SetValue ("terrain_karst_room", (float)room);
 		Con_Printf ("hub: layout %s, players actual %d effective %d (terrain_layout_players %d)%s%s\n", room ? "crew" : "classic", actual, effective, forced,
 			room == 1 ? ", Bell Foundry" : room == 2 ? ", Split Viaduct" : "", listed ? ", seed from the shortlist" : "");

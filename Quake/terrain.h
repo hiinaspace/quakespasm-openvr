@@ -120,11 +120,27 @@ typedef struct
 	int	  room;	  // room index (for diagnostics)
 } terrain_socket_t;
 
+typedef enum
+{
+	KARST_START,
+	KARST_LOWER,
+	KARST_UPPER,
+	KARST_EXIT,
+	KARST_SUPPLY,
+	KARST_ANCHORS,
+	KARST_APPROACH = KARST_ANCHORS,
+	KARST_JUNCTION,
+	KARST_RIM,
+	KARST_CAMPAIGN_ANCHORS
+} terrain_karst_anchor_t;
+
 typedef struct
 {
 	terrain_plan_t *plan; // optional generation trace, local lab client only
 	terrain_socket_t *sockets; // kit mount points (macro caves only), or NULL
 	int				 num_sockets;
+	int				 karst_anchors[KARST_CAMPAIGN_ANCHORS][3]; // the winning macro generation's anchors (layout frame, as Terrain_KarstGlacierLayout returns them)
+	int				 has_karst_anchors;
 	int32_t			 origin[3]; // world position of sample (0,0,0), Quake units
 	int32_t			 size[3];	// chunks per axis
 	uint32_t		 seed;
@@ -172,19 +188,6 @@ void	   Terrain_Free (terrain_t *t);
 #define TERRAIN_KARST_FULL_VERSION 5
 #define TERRAIN_KARST_VAULT_VERSION 6
 #define TERRAIN_KARST_GLACIER_VERSION 7
-typedef enum
-{
-	KARST_START,
-	KARST_LOWER,
-	KARST_UPPER,
-	KARST_EXIT,
-	KARST_SUPPLY,
-	KARST_ANCHORS,
-	KARST_APPROACH = KARST_ANCHORS,
-	KARST_JUNCTION,
-	KARST_RIM,
-	KARST_CAMPAIGN_ANCHORS
-} terrain_karst_anchor_t;
 void		Terrain_KarstAnchors (const terrain_t *t, int anchors[KARST_ANCHORS][3]);
 void		Terrain_GenerateKarst (terrain_t *t);
 void		Terrain_KarstCampaignAnchors (const terrain_t *t, int anchors[KARST_CAMPAIGN_ANCHORS][3]);
@@ -241,6 +244,8 @@ void Terrain_GenerateKarstVaults (terrain_t *t, const int relief[RELIEF_PARAM_CO
 // recipe 7 is unchanged (Classic, the solo scale).
 #define TERRAIN_KARST_GLACIER_CREW_VERSION 8
 #define TERRAIN_KARST_ATRIUM_VERSION 9
+// Wire recipe 10: recipe 7 with the macro-cave features (KARST_LAB_MACRO / ARRIVAL / BENDS plus the atrium bit), accepted by every client.
+#define TERRAIN_KARST_MACRO_VERSION 10
 enum
 {
 	// Private single-player lab fields above the recipe bits. Never accepted from remote servers.

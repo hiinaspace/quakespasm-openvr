@@ -48,6 +48,7 @@ static unsigned sv_karst_features;
 // size): 0 Classic, 1 Bell Foundry, 2 Split Viaduct. Other recipes ignore it.
 static cvar_t karst_atrium = {"terrain_atrium", "1", CVAR_NONE};
 static cvar_t karst_room = {"terrain_karst_room", "0", CVAR_NONE};
+static cvar_t karst_macro = {"terrain_macro", "0", CVAR_NONE}; // 1: the expedition cave is a 1:1 macro cave (wire recipe 10, drgtall)
 static terrain_room_t sv_room; // the generated cave's crew room (kind TERRAIN_ROOM_NONE when Classic)
 static cvar_t sv_vault_cvars[VAULT_PARAM_COUNT] = {
 	[VAULT_HEIGHT] = {"terrain_karst_vaults", "100", CVAR_NONE},
@@ -233,6 +234,12 @@ static unsigned LabSetting (const char *name, int maximum)
 	return isfinite (v) ? (unsigned)CLAMP (0, v, maximum) : 0;
 }
 
+// Wire recipe 10: a macro cave from a server that is not a local -cavelab session (those keep sending recipe 9 with their lab fields).
+static qboolean SV_Terrain_MacroWire (void)
+{
+	return ((sv_karst_features >> KARST_LAB_MACRO) & 7) != 0 && !(svs.maxclients == 1 && COM_CheckParm ("-cavelab"));
+}
+
 static unsigned LabFeatures (void)
 {
 	return (LabSetting ("lab_tunnels", 12) << KARST_LAB_TUBE) |
@@ -272,8 +279,17 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 			{
 				const int room = (int)karst_room.value;
 				sv_karst_features |= room == 1 ? KARST_GLACIER_FOUNDRY : room == 2 ? KARST_GLACIER_VIADUCT : 0;
-				if (karst_atrium.value && SV_Mission_Type () == MISSION_VAULTS && !strcmp (sv.name, "drgbig"))
+				if (karst_atrium.value && SV_Mission_Type () == MISSION_VAULTS && (!strcmp (sv.name, "drgbig") || !strcmp (sv.name, "drgtall")))
 					sv_karst_features |= KARST_GLACIER_ATRIUM;
+				// Macro expedition: a 1:1 macro cave (mixed families, cistern arrival, doglegs) in place of the Crew Viaduct, sent as wire recipe 10.
+				if (karst_macro.value > 0 && (!strcmp (sv.name, "drgtall") || !strcmp (sv.name, "drgbig")) && !(svs.maxclients == 1 && COM_CheckParm ("-cavelab")))
+				{
+					// The fixture's f2 settings (tests/terrain_karst_macro_fixture.c): all of seeds 1..80 connect with them in the 11 x 11 x 11 shell,
+					// the default scales leave about one seed in six cut off.
+					sv_karst_features |= KARST_GLACIER_ATRIUM | (7u << KARST_LAB_TUBE) | (8u << KARST_LAB_HALL) | (6u << KARST_LAB_ENTRY) | (2u << KARST_LAB_EXTRA) |
+										 (1u << KARST_LAB_ARRIVAL) | (1u << KARST_LAB_BENDS) | (1u << KARST_LAB_MACRO);
+					sv_karst_features &= ~(unsigned)KARST_GLACIER_ROOMS;
+				}
 				if ((sv_karst_features & KARST_GLACIER_ATRIUM) && svs.maxclients == 1 && COM_CheckParm ("-cavelab"))
 				{
 					sv_karst_features |= LabFeatures ();
@@ -2018,7 +2034,13 @@ static qboolean KarstFloor (const int point[3], qboolean actor, vec3_t out)
 		return false;
 	VectorCopy (from, out);
 	out[2] -= 96 * hit.fraction - 2;
-	return !Terrain_BoxOverlaps (t, out, mins, maxs);
+	if (!Terrain_BoxOverlaps (t, out, mins, maxs))
+	{
+		// never inside a prebuilt .bsp kit piece (temple walls, headframes, plinths): the player and actor hulls stand clear of them
+		vec3_t up = {out[0], out[1], out[2] + 24};
+		return !SV_Kit_PointSolid (out) && !SV_Kit_PointSolid (up);
+	}
+	return false;
 }
 
 static qboolean KarstNearbyFloor (const int preferred[3], qboolean actor, const vec3_t *occupied, size_t count, vec3_t out)
@@ -2162,7 +2184,8 @@ static int KarstVaultSpawnSites (const int center[3], const vec3_t start, const 
 					continue;
 				last_z = spot[2];
 				const float dx = spot[0] - start[0], dy = spot[1] - start[1];
-				if (dx * dx + dy * dy < 640.0f * 640.0f)
+				// a macro cave stacks its rooms: a room straight below or above the entrance is far from it, whatever the plan distance
+				if (dx * dx + dy * dy < 640.0f * 640.0f && !(((sv_karst_features >> KARST_LAB_MACRO) & 7) && fabsf (spot[2] - start[2]) > 480.0f))
 					continue;
 				const vec3_t feet = {spot[0], spot[1], spot[2] - 16.0f};
 				const int cell = Terrain_NavFindStand (nav, cls, feet, 1, 2);
@@ -2224,7 +2247,7 @@ static vec3_t expedition_pump, expedition_cache;
 
 static qboolean KarstExpedition (void)
 {
-	return SV_Mission_Type () == MISSION_VAULTS && sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && !strcmp (sv.name, "drgbig");
+	return SV_Mission_Type () == MISSION_VAULTS && sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && (!strcmp (sv.name, "drgbig") || !strcmp (sv.name, "drgtall"));
 }
 
 // Viaduct cuts across old pickup pads. Search the surrounding gallery at the
@@ -3337,6 +3360,7 @@ void SV_Terrain_SendToClient (client_t *client)
 			else if (sv_karst_version >= TERRAIN_KARST_FULL_VERSION)
 				// a crew cave goes out as its own recipe, so a client without it refuses the cave instead of building recipe 7
 				q_snprintf (recipe, sizeof (recipe), " %d %016llx %d %d %d %d %d %u",
+					SV_Terrain_MacroWire () ? TERRAIN_KARST_MACRO_VERSION :
 					(sv_karst_features & KARST_GLACIER_ATRIUM) ? TERRAIN_KARST_ATRIUM_VERSION :
 					(sv_karst_features & KARST_GLACIER_ROOMS) ? TERRAIN_KARST_GLACIER_CREW_VERSION : sv_karst_version, (unsigned long long)sv_terrain_base_hash,
 					sv_relief[RELIEF_WARP], sv_relief[RELIEF_ROUGHNESS], sv_relief[RELIEF_FIT], sv_relief[RELIEF_FRACTURES], sv_relief[RELIEF_ICE], sv_karst_features);
@@ -3789,6 +3813,7 @@ void SV_Terrain_Init (void)
 	Cvar_RegisterVariable (&karst_features);
 	Cvar_RegisterVariable (&karst_atrium);
 	Cvar_RegisterVariable (&karst_room);
+	Cvar_RegisterVariable (&karst_macro);
 	Cvar_RegisterVariable (&karst_fiends);
 	Cvar_RegisterVariable (&karst_roster_cap);
 	Cvar_RegisterVariable (&karst_fiend_health);

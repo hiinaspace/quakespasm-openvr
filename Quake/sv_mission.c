@@ -226,7 +226,7 @@ const char *SV_Mission_Name (void)
 
 qboolean SV_Mission_KarstMap (const char *map)
 {
-	return !strcmp (map, "drgbig");
+	return !strcmp (map, "drgbig") || !strcmp (map, "drgtall");
 }
 
 /* ---------------------------------------------------------------------------------------------

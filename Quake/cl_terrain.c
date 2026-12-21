@@ -67,7 +67,8 @@ static void CL_Terrain_Init_f (void)
 	// recipe 8 on the wire is recipe 7 with a crew room; its feature mask must name exactly one room
 	const qboolean crew = wire_recipe == TERRAIN_KARST_GLACIER_CREW_VERSION;
 	const qboolean wide = wire_recipe == TERRAIN_KARST_ATRIUM_VERSION;
-	const int recipe = (crew || wide) ? TERRAIN_KARST_GLACIER_VERSION : wire_recipe;
+	const qboolean macro = wire_recipe == TERRAIN_KARST_MACRO_VERSION; // recipe 7 with macro-cave features: any client builds it, not only the local lab
+	const int recipe = (crew || wide || macro) ? TERRAIN_KARST_GLACIER_VERSION : wire_recipe;
 	const qboolean vault = recipe == TERRAIN_KARST_VAULT_VERSION;
 	const qboolean full = recipe >= TERRAIN_KARST_FULL_VERSION;
 	const qboolean use_relief = recipe >= TERRAIN_KARST_RELIEF_VERSION;
@@ -99,8 +100,10 @@ static void CL_Terrain_Init_f (void)
 		const unsigned long value = strtoul (arg, &end, 10);
 		const unsigned long rooms = value & KARST_GLACIER_ROOMS;
 		const qboolean lab = wide && sv.active && svs.maxclients == 1 && COM_CheckParm ("-cavelab");
-		const unsigned long allowed = (lab ? KARST_LAB_MASK : 0) | KARST_FULL_ALL | ((crew || wide) ? KARST_GLACIER_ROOMS : 0) | (wide ? KARST_GLACIER_ATRIUM : 0);
-		if (arg == end || *end || (value & ~allowed) || (wide && (!(value & KARST_GLACIER_ATRIUM) || rooms == KARST_GLACIER_ROOMS)) ||
+		// recipe 10 carries the lab fields of a macro cave (scales, arrival, bends, family) and the atrium bit, never the crew rooms
+		const unsigned long macro_bits = (unsigned long)KARST_LAB_MASK | KARST_GLACIER_ATRIUM;
+		const unsigned long allowed = (lab ? KARST_LAB_MASK : 0) | KARST_FULL_ALL | ((crew || wide) ? KARST_GLACIER_ROOMS : 0) | (wide ? KARST_GLACIER_ATRIUM : 0) | (macro ? macro_bits : 0);
+		if (arg == end || *end || (value & ~allowed) || (macro && (!((value >> KARST_LAB_MACRO) & 7) || !(value & KARST_GLACIER_ATRIUM))) || (wide && (!(value & KARST_GLACIER_ATRIUM) || rooms == KARST_GLACIER_ROOMS)) ||
 			(crew && rooms != KARST_GLACIER_FOUNDRY && rooms != KARST_GLACIER_VIADUCT))
 		{
 			Con_Warning ("terrain_init: bad Karst feature mask\n");
@@ -125,8 +128,8 @@ static void CL_Terrain_Init_f (void)
 	const qboolean local_lab = wide && sv.active && svs.maxclients == 1 && COM_CheckParm ("-cavelab");
 	terrain_t *base = local_lab ? SV_Terrain_TakeLabBase (origin, size, seed, strtoull (Cmd_Argv (11), NULL, 16)) : NULL;
 	terrain_t *t = base ? base : Terrain_Create (origin, size, seed);
-	if (local_lab && !base)
-		t->plan = calloc (1, sizeof (*t->plan));
+	if ((local_lab && !base) || macro)
+		t->plan = calloc (1, sizeof (*t->plan)); // the room list: props and sub-biome materials read it (every macro client, not only the lab)
 	const int arena_floor = argc == 11 ? atoi (Cmd_Argv (10)) : -1;
 	if (base)
 		Con_Printf ("Lab: reusing local pre-edit field\n");

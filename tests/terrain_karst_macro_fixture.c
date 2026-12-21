@@ -4,7 +4,7 @@
  * Includes the generator so it can read the room graph. Build (the shim stands in for the engine types terrain.h
  * names but this program never touches):
  *   cc -O2 -std=gnu11 -include tests/rooms/offline_shim.h -IQuake tests/terrain_karst_macro_fixture.c Quake/terrain.c Quake/terrain_ice.c -lm
- * Run: terrain_karst_macro_fixture [--preset f1|f2|f3|f4] [--tall] <macro 0..6> <seed...>
+ * Run: terrain_karst_macro_fixture [--preset f1|f2|f3|f4|sv] [--tall] <macro 0..6> <seed...>
  * Every room's core and every doorway landing must be standable and reachable from the entrance anchor. Each run also
  * reports the vertical floor span (highest minus lowest reached standing cell), the sub-biome mix and the basalt
  * count, and digs next to solid basalt: the basalt must survive, its diggable neighbour must open, and the dig must
@@ -31,13 +31,15 @@ static unsigned PresetFeatures (const char *preset, int macro, bool tall, int32_
 		tube = 3, hall = 3, entry = 3, extra = 0, arrival = 0, bends = 0;
 	else if (!strcmp (preset, "f3"))
 		arrival = 2;
+	else if (!strcmp (preset, "sv")) // what the dedicated server asks for (sv_terrain.c, terrain_macro 1): default scales, cistern arrival, bends
+		tube = hall = entry = extra = 0;
 	else if (!strcmp (preset, "f4"))
 		tube = 12, hall = 15, entry = 12, extra = 4, arrival = 0, bends = 0;
 	const int growth = (hall > 3 ? hall - 3 : 0) + extra * 2 + (entry > 3 ? entry - 3 : 0) / 3;
 	size[0] = size[1] = 10 + (growth + 1) / 2 > KARST_LAB_CHUNKS ? KARST_LAB_CHUNKS : 10 + (growth + 1) / 2;
 	size[2] = (hall > 7 || entry > 6 || arrival || macro) ? 6 : 5;
 	if (tall && macro) // lab_vertical 1: the 1:1 cube (sv_terrain.c)
-		size[0] = size[1] = size[0] > 11 ? 11 : size[0], size[2] = 11;
+		size[0] = size[1] = !strcmp (preset, "sv") ? 11 : size[0] > 11 ? 11 : size[0], size[2] = 11; // the drgtall shell is 11 x 11 x 11
 	return KARST_FULL_ALL | KARST_GLACIER_ATRIUM | ((unsigned)tube << KARST_LAB_TUBE) | ((unsigned)hall << KARST_LAB_HALL) | ((unsigned)entry << KARST_LAB_ENTRY) |
 		   ((unsigned)extra << KARST_LAB_EXTRA) | ((unsigned)arrival << KARST_LAB_ARRIVAL) | ((unsigned)bends << KARST_LAB_BENDS) | ((unsigned)macro << KARST_LAB_MACRO);
 }
@@ -548,7 +550,7 @@ int main (int argc, char **argv)
 		tall = true, ++i;
 	if (i >= argc)
 	{
-		fprintf (stderr, "usage: %s [--preset f1|f2|f3|f4] [--tall] <macro 0..6> <seed...>\n", argv[0]);
+		fprintf (stderr, "usage: %s [--preset f1|f2|f3|f4|sv] [--tall] <macro 0..6> <seed...>\n", argv[0]);
 		return 2;
 	}
 	const int macro = atoi (argv[i++]);

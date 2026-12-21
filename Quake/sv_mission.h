@@ -22,7 +22,7 @@ void		SV_Mission_Prepare (int type); // a hub portal: the next level is this var
 void		SV_Mission_NewMap (void);	   // SV_Terrain_NewMap, before the cave is made: the pending variant goes live
 int			SV_Mission_Type (void);		   // the live variant, MISSION_NONE outside one
 const char *SV_Mission_Name (void);		   // its name for telemetry ("none" outside one)
-qboolean	SV_Mission_KarstMap (const char *map); // a shell map other than drgbox that gets a Karst recipe (drgbig)
+qboolean	SV_Mission_KarstMap (const char *map); // a shell map other than drgbox that gets a Karst recipe (drgbig, drgtall)
 // The Karst mission's targets and beacon exist (while the map loads). A variant may set its own targets:
 // the director's objective field and its goto/kill commands follow whatever is written back.
 #define UTW_LIFT_MODEL "progs/utw/lift.mdl"

@@ -97,7 +97,7 @@ echo "ok b: clients A and B are on the hub"
 
 done_missions=0
 for v in "${variants[@]}"; do
-	case "$v" in vaults) map=drgbox; if [[ ${EXPEDITION:-0} == 1 ]]; then map=drgbig; fi ;; holdout|worm) map=drgbig ;; *) fail "unknown variant $v" ;; esac
+	case "$v" in vaults) map=drgbox; if [[ ${EXPEDITION:-0} == 1 ]]; then map=drgbig; [[ " ${VARIANT_ARGS:-} " == *" +terrain_macro 1 "* ]] && map=drgtall; fi ;; holdout|worm) map=drgbig ;; *) fail "unknown variant $v" ;; esac
 	before="$(count "$srv" "hub: new ${v}_new mission")"; starts="$(count "$srv" "mission: $v start")"
 	t0=$(date +%s.%N)
 	say "hub_portal ${v}_new"
@@ -109,6 +109,21 @@ for v in "${variants[@]}"; do
 	t1=$(date +%s.%N)
 	echo "ok $v p: seed $SEED on $map, hash $H1 on the server and both clients (generate $GEN ms; portal to both clients matching $(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.1f", b-a}') s)"
 	expect "$v o" "mission: $v start" 40 $((starts + 1))
+	# Optional macro-cave check (DIG_PROBE=1, EXPEDITION=1 +terrain_macro 1): the .bsp kit stands on the server and on both clients, and a live
+	# terrain_dig_at op reaches both clients with matching hashes.
+	if [[ ${DIG_PROBE:-0} == 1 && $v == vaults ]]; then
+		kit="$(last "$srv" '^Terrain kit: spawned [0-9]+' | sed -E 's/.*spawned ([0-9]+).*/\1/')"
+		[ "${kit:-0}" -ge 10 ] || fail "$v kit: the server stood ${kit:-0} kit modules"
+		for c in A B; do echo "entities" >> "$T/cmd$c"; done
+		for c in A B; do wait_for "$T/client$c.log" 'maps/kit/kit_[a-z_]*\.bsp' 10 || fail "$v kit: client $c has no kit entity"; done
+		echo "ok $v kit: $kit kit modules on the server, both clients list kit models"
+		ops0="$(cl A ops)"
+		say "terrain_dig_at"
+		n=0; while [ $n -lt 50 ]; do [ "$(cl A ops)" -gt "$ops0" ] && [ "$(cl B ops)" -gt "$ops0" ] && break; sleep 0.2; n=$((n + 1)); done
+		[ $n -lt 50 ] || fail "$v dig: the op did not reach both clients (ops A $(cl A ops) B $(cl B ops), before $ops0)"
+		settle "$v dig" "$map"
+		echo "ok $v dig: a live terrain_dig_at reached both clients (ops $ops0 -> $(cl A ops)), hash $SH matches the server"
+	fi
 	# Optional escape check: the server and both clients must see one held grapple.
 	if [[ ${ESCAPE_PROBE:-0} == 1 && $v == vaults ]]; then
 		say "developer 1"
