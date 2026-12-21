@@ -545,6 +545,7 @@ static void Duel_Hint (cb_context_t *cbx)
 		return;
 	AngleVectors (cl.viewangles, forward, right, up);
 	const float side = DotProduct (dir, right), high = DotProduct (dir, up);
+	const qboolean beacon = cl_obj.total == 3;
 	const char *hint = fabsf (side) > fabsf (high) ? (side > 0 ? "RIGHT" : "LEFT") : (high > 0 ? "UP" : "DOWN");
 	if (DotProduct (dir, forward) < -.75f)
 		hint = "BEHIND";
@@ -555,7 +556,7 @@ static void Duel_Hint (cb_context_t *cbx)
 		hint = "GET CLOSER";
 	}
 	char label[32];
-	q_snprintf (label, sizeof (label), "%s %s", repair ? "REPAIR" : "SOCKET", hint);
+	q_snprintf (label, sizeof (label), "%s %s", repair ? "REPAIR" : beacon ? "BEACON" : "SOCKET", hint);
 	int half = 4 * (int)strlen (label);
 	Draw_Fill (cbx, 156-half, 167, 8+2*half, 12, 0, .8f);
 	Draw_String (cbx, 160-half, 169, label);

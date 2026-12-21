@@ -754,6 +754,15 @@ void Sky_SetSkyfog (float value)
 	skyfog = value;
 }
 
+// "skyfog <0-1>": how much of the fog colour the sky takes, until the next map
+static void Sky_Skyfog_f (void)
+{
+	if (Cmd_Argc () == 2)
+		skyfog = CLAMP (0.0f, (float)atof (Cmd_Argv (1)), 1.0f);
+	else
+		Con_Printf ("skyfog is %g\n", skyfog);
+}
+
 /*
 =============
 Sky_Init
@@ -770,6 +779,7 @@ void Sky_Init (void)
 	Cvar_RegisterVariable (&r_skyroom);
 
 	Cmd_AddCommand ("sky", Sky_SkyCommand_f);
+	Cmd_AddCommand ("skyfog", Sky_Skyfog_f);
 	Cmd_AddCommand ("skywind", Skywind_f);
 	Cmd_AddCommand ("skywind_save", Skywind_Save_f);
 	Cmd_AddCommand ("skywind_load", Skywind_Load_f);

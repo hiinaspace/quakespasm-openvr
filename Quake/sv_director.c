@@ -1137,7 +1137,7 @@ static edict_t *SpawnOne (int type, const float spot[3], float yaw)
 		dir.avail[type] = false;
 		return NULL;
 	}
-	if (ty->habitat == HAB_CRAWL)
+	if (ty->habitat == HAB_CRAWL && terrain_active)
 		SV_Terrain_KarstFiend (ed);
 	SV_Terrain_StuckClear (ed);
 	return ed;
@@ -3067,17 +3067,8 @@ void SV_Director_RigRaid (int players)
 	if (type == NUM_TYPES)
 		return;
 	static const vec3_t rig_doors[] = {{1632,-2304,544},{1648,512,544},{1920,-2256,544},{1940,768,544}};
-	static const vec3_t duel_doors[] = {
-		{-1120,-3020,1352}, {1120,-3020,1352}, {-1120,3020,1352}, {1120,3020,1352},
-		{-3000,-990,1352}, {-3000,990,1352}, {3000,-990,1352}, {3000,990,1352},
-		{-2480,-720,608}, {2480,720,608}, {-2480,720,608}, {2480,-720,608},
-		{-930,-2490,608}, {930,-2490,608}, {-930,2490,608}, {930,2490,608},
-		{-3020,1020,2088}, {-3020,-1020,2088}, {2520,2250,2088}, {2520,-2250,2088},
-		{-800,1080,32}, {800,-1080,32}, {-800,-1080,32}, {800,1080,32}
-	};
-	const qboolean duel = !strcmp (sv.name, "giant_duel");
-	const vec3_t *doors = duel ? duel_doors : rig_doors;
-	const int door_count = duel ? countof (duel_doors) : countof (rig_doors);
+	const vec3_t *doors = rig_doors;
+	const int door_count = countof (rig_doors);
 	if (!players)
 	{
 		const float total = pr_global_struct->total_monsters;
@@ -3111,19 +3102,15 @@ void SV_Director_RigRaid (int players)
 				continue;
 			vec3_t d;
 			VectorSubtract (p->v.origin, spot, d);
-			if (duel && fabsf (d[2]) > 200)
-				continue;
 			if (VectorLength (d) < closest)
 				closest = VectorLength (d), best = p;
 		}
-		if (!best || closest < 320 || (duel && closest > 1650))
+		if (!best || closest < 320)
 			continue;
 		trace_t tr = SV_Move (spot, mins, maxs, spot, MOVE_NORMAL, NULL);
 		if (tr.startsolid || tr.allsolid)
 			continue;
-		vec3_t dir;
-		VectorSubtract (best->v.origin, spot, dir);
-		edict_t *ed = SpawnOne (type, spot, duel ? atan2f (dir[1],dir[0]) * 180 / M_PI : spot[1] < -1000 ? 90 : 270);
+		edict_t *ed = SpawnOne (type, spot, spot[1] < -1000 ? 90 : 270);
 		if (!ed)
 			continue;
 		// Let walkmonster_start finish before acquisition. Calling
@@ -3131,4 +3118,275 @@ void SV_Director_RigRaid (int players)
 		++made;
 	}
 	Con_Printf ("rig: raid players %d spawned %d alive %d\n", players, made, alive);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The duel arena (giant_duel). Ledges at many heights and players on grapples: monsters come in close to
+ * a player, on the level that player is on, and one that can no longer get to anybody is taken away, so
+ * the pit does not fill up with knights looking at the ceiling.
+ * ------------------------------------------------------------------------------------------ */
+static cvar_t duel_cull = {"duel_cull", "5", CVAR_NONE}; // seconds a monster may stay out of the fight
+static cvar_t duel_trace = {"duel_trace", "0", CVAR_NONE};
+
+#define DUEL_MONSTERS 40
+#define DUEL_LEVEL	  170.0f // a walker reaches players this far above or below it
+static struct
+{
+	edict_t *ent;
+	int		 type;
+	float	 born, hope; // hope: when it last had somebody to fight
+	vec3_t	 was;
+} duel_mon[DUEL_MONSTERS];
+static qboolean duel_avail[NUM_TYPES];
+
+// Weights of dtypes for each bank of sockets.
+static const int duel_mix[4][NUM_TYPES] = {
+	// dog knight fiend hellknight saucer robot2 robot0 robot1 yeti
+	{4, 6, 0, 0, 2, 1, 0, 0, 0},
+	{3, 4, 0, 1, 4, 3, 1, 0, 0},
+	{2, 3, 2, 2, 4, 3, 2, 0, 0},
+	{1, 2, 2, 3, 5, 3, 2, 1, 1},
+};
+
+void SV_Director_DuelPrecache (void)
+{
+	if (!Cvar_FindVar ("duel_cull"))
+	{
+		Cvar_RegisterVariable (&duel_cull);
+		Cvar_RegisterVariable (&duel_trace);
+	}
+	memset (duel_mon, 0, sizeof (duel_mon));
+	dir.rng = (uint32_t)COM_Rand () | 1; // no mission seeds it here, and zero stays zero
+	SV_Enemies_Precache ();
+	SV_Precache_Sound ("misc/r_tele2.wav");
+	const float total = pr_global_struct->total_monsters;
+	const vec3_t spot = {0, -2810, 1352};
+	for (int i = 0; i < NUM_TYPES; ++i)
+	{
+		edict_t *ed = COM_FileExists (dtypes[i].model, NULL) ? SpawnOne (i, spot, 90) : NULL;
+		duel_avail[i] = ed != NULL;
+		if (ed)
+			ED_Free (ed);
+	}
+	pr_global_struct->total_monsters = total;
+}
+
+static void Duel_Puff (const vec3_t at)
+{
+	if (sv.datagram.maxsize - sv.datagram.cursize < 24)
+		return;
+	MSG_WriteByte (&sv.datagram, svc_temp_entity);
+	MSG_WriteByte (&sv.datagram, TE_TELEPORT);
+	for (int k = 0; k < 3; ++k)
+		MSG_WriteCoord (&sv.datagram, at[k], sv.protocolflags);
+}
+
+static void Duel_Remove (int slot)
+{
+	edict_t *ed = duel_mon[slot].ent;
+	Duel_Puff (ed->v.origin);
+	pr_global_struct->total_monsters -= 1.0f; // never killed: it leaves the count it joined
+	SV_Terrain_StuckClear (ed);
+	ED_Free (ed);
+	memset (&duel_mon[slot], 0, sizeof (duel_mon[slot]));
+}
+
+int SV_Director_DuelClear (void)
+{
+	int n = 0;
+	for (int i = 0; i < DUEL_MONSTERS; ++i)
+		if (duel_mon[i].ent && !duel_mon[i].ent->free && duel_mon[i].ent->v.health > 0)
+			Duel_Remove (i), ++n;
+	return n;
+}
+
+static edict_t *DuelPlayer (int c)
+{
+	edict_t *p = svs.clients[c].edict;
+	return svs.clients[c].active && svs.clients[c].spawned && p && !p->free && p->v.health > 0 ? p : NULL;
+}
+
+static qboolean DuelSees (edict_t *from, edict_t *to)
+{
+	vec3_t a, b;
+	VectorAdd (from->v.origin, from->v.view_ofs, a);
+	VectorAdd (to->v.origin, to->v.view_ofs, b);
+	return SV_Move (a, vec3_origin, vec3_origin, b, MOVE_NOMONSTERS, from).fraction == 1.0f;
+}
+
+// The player this monster can fight from where it is, or NULL.
+static edict_t *DuelPrey (int slot)
+{
+	edict_t		  *ed = duel_mon[slot].ent, *best = NULL;
+	const dtype_t *ty = &dtypes[duel_mon[slot].type];
+	const qboolean shoots = ty->adopt >= 0;
+	vec3_t		   moved;
+	VectorSubtract (ed->v.origin, duel_mon[slot].was, moved);
+	const qboolean walked = VectorLength (moved) > 20;
+	float closest = 1e9f;
+	for (int c = 0; c < svs.maxclients; ++c)
+	{
+		edict_t *p = DuelPlayer (c);
+		if (!p)
+			continue;
+		vec3_t d;
+		VectorSubtract (p->v.origin, ed->v.origin, d);
+		const float dist = VectorLength (d);
+		if (dist >= closest)
+			continue;
+		if (ty->habitat == HAB_FLY ? dist > 2600 : fabsf (d[2]) > DUEL_LEVEL || dist > 1700)
+			if (!shoots || dist > 1800 || !DuelSees (ed, p))
+				continue;
+		// On the right ledge but going nowhere, behind a crate or at a gap: only counts if it can attack.
+		if (!walked && ty->habitat != HAB_FLY && dist > 260 && !(shoots && DuelSees (ed, p)))
+			continue;
+		closest = dist;
+		best = p;
+	}
+	return best;
+}
+
+static void DuelHunt (edict_t *ed, edict_t *prey)
+{
+	dfunction_t *found = ED_FindFunction ("FoundTarget");
+	if (!found || ed->v.enemy == EDICT_TO_PROG (prey))
+		return;
+	int self, other;
+	SaveSelf (&self, &other);
+	ed->v.enemy = EDICT_TO_PROG (prey);
+	pr_global_struct->self = EDICT_TO_PROG (ed);
+	pr_global_struct->time = qcvm->time;
+	PR_ExecuteProgram (found - qcvm->functions);
+	RestoreSelf (self, other);
+}
+
+// A place near a player where the body fits: on that player's level, or in the air for a saucer.
+static qboolean DuelSpot (edict_t *p, const dtype_t *ty, vec3_t spot)
+{
+	vec3_t mins, maxs;
+	VectorCopy (ty->mins, mins);
+	VectorCopy (ty->maxs, maxs);
+	for (int tries = 0; tries < 20; ++tries)
+	{
+		const float a = (Rnd () % 6283) * .001f, r = 420 + Rnd () % 800;
+		vec3_t from = {p->v.origin[0] + r * cosf (a), p->v.origin[1] + r * sinf (a), p->v.origin[2] + 90}, to;
+		if (ty->habitat == HAB_FLY)
+		{
+			from[2] += (float)(Rnd () % 400) - 60;
+			trace_t clear = SV_Move (from, mins, maxs, from, MOVE_NORMAL, NULL);
+			if (clear.startsolid || clear.allsolid || hypotf (from[0], from[1]) > 3700 || from[2] > 3700)
+				continue;
+			VectorCopy (from, spot);
+			return true;
+		}
+		VectorCopy (from, to);
+		to[2] -= 90 + DUEL_LEVEL;
+		trace_t tr = SV_Move (from, mins, maxs, to, MOVE_NORMAL, NULL);
+		if (tr.startsolid || tr.allsolid || tr.fraction == 1.0f || tr.plane.normal[2] < 0.7f || !tr.ent || tr.ent->v.solid != SOLID_BSP ||
+			hypotf (from[0], from[1]) > 3750)
+			continue;
+		VectorCopy (tr.endpos, spot);
+		spot[2] += 1;
+		return true;
+	}
+	return false;
+}
+
+// Once a second. tier is the bank of sockets in play, intensity how much of the full pressure to keep up.
+void SV_Director_DuelTick (int players, int tier, float intensity)
+{
+	if (!terrain_director.value)
+		return;
+	const float now = qcvm->time;
+	int live[NUM_TYPES] = {0}, alive = 0, made = 0, culled = 0, room = 0;
+	for (int n = svs.maxclients + 1; n < qcvm->num_edicts; ++n) // after a load the table is empty: take them back
+	{
+		edict_t *ed = EDICT_NUM (n);
+		if (ed->free || ed->v.health <= 0 || !((int)ed->v.flags & FL_MONSTER))
+			continue;
+		int slot = -1, empty = -1;
+		for (int i = 0; i < DUEL_MONSTERS; ++i)
+			if (duel_mon[i].ent == ed)
+				slot = i;
+			else if (!duel_mon[i].ent && empty < 0)
+				empty = i;
+		if (slot >= 0 || empty < 0)
+			continue;
+		for (int t = 0; t < NUM_TYPES; ++t)
+			if (!strcmp (PR_GetString (ed->v.classname), dtypes[t].classname))
+			{
+				duel_mon[empty].ent = ed;
+				duel_mon[empty].type = t;
+				duel_mon[empty].born = duel_mon[empty].hope = now;
+				VectorCopy (ed->v.origin, duel_mon[empty].was);
+				break;
+			}
+	}
+	for (int i = 0; i < DUEL_MONSTERS; ++i)
+	{
+		edict_t *ed = duel_mon[i].ent;
+		if (!ed)
+			continue;
+		if (ed->free || ed->v.health <= 0 || !((int)ed->v.flags & FL_MONSTER))
+		{
+			memset (&duel_mon[i], 0, sizeof (duel_mon[i]));
+			continue;
+		}
+		edict_t *prey = DuelPrey (i);
+		VectorCopy (ed->v.origin, duel_mon[i].was);
+		if (prey)
+		{
+			duel_mon[i].hope = now;
+			if (now - duel_mon[i].born > 1)
+				DuelHunt (ed, prey);
+		}
+		else if (now - duel_mon[i].hope > q_max (1.0f, duel_cull.value) || ed->v.origin[2] < -200)
+		{
+			if (duel_trace.value)
+				Con_Printf ("duel: cull %s at %.0f %.0f %.0f\n", dtypes[duel_mon[i].type].name, ed->v.origin[0], ed->v.origin[1], ed->v.origin[2]);
+			Duel_Remove (i);
+			++culled;
+			continue;
+		}
+		++alive;
+		++live[duel_mon[i].type];
+	}
+	tier = CLAMP (0, tier, 3);
+	const int target = q_min (28, (int)ceilf ((7 + 2 * tier + (4 + tier) * (players - 1)) * intensity));
+	const int burst = q_min (target - alive, 2 + players);
+	for (int tries = 0; made < burst && tries < burst * 3; ++tries)
+	{
+		int total = 0, type = -1;
+		for (int t = 0; t < NUM_TYPES; ++t)
+			total += duel_avail[t] && live[t] < dtypes[t].live ? duel_mix[tier][t] : 0;
+		if (!total)
+			break;
+		int pick = Rnd () % total;
+		for (int t = 0; t < NUM_TYPES && type < 0; ++t)
+			if (duel_avail[t] && live[t] < dtypes[t].live && (pick -= duel_mix[tier][t]) < 0)
+				type = t;
+		edict_t *p = NULL;
+		for (int c = Rnd () % svs.maxclients, k = 0; k < svs.maxclients && !p; ++k)
+			p = DuelPlayer ((c + k) % svs.maxclients);
+		for (room = 0; room < DUEL_MONSTERS && duel_mon[room].ent;)
+			++room;
+		vec3_t spot;
+		if (!p || type < 0 || room == DUEL_MONSTERS || !DuelSpot (p, &dtypes[type], spot))
+			continue;
+		vec3_t d;
+		VectorSubtract (p->v.origin, spot, d);
+		edict_t *ed = SpawnOne (type, spot, atan2f (d[1], d[0]) * 180 / M_PI);
+		if (!ed)
+			continue;
+		duel_mon[room].ent = ed;
+		duel_mon[room].type = type;
+		duel_mon[room].born = duel_mon[room].hope = now;
+		VectorCopy (spot, duel_mon[room].was);
+		Duel_Puff (spot);
+		SV_StartSound (ed, NULL, 0, "misc/r_tele2.wav", 200, 1);
+		++live[type];
+		++made;
+	}
+	if (made || culled)
+		Con_Printf ("duel: raid players %d tier %d spawned %d culled %d alive %d of %d\n", players, tier, made, culled, alive + made, target);
 }

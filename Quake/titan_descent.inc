@@ -1,18 +1,74 @@
 // Cinematic staging for giant_duel. Everything is carried by ordinary
 // brush, sprite and alias edicts. No moving collision during the collapse.
-static cvar_t duel_wait_beacons = {"duel_wait_beacons", "0", CVAR_NONE};
+static cvar_t duel_wait_beacons = {"duel_wait_beacons", "1", CVAR_NONE}; // 0: Santa comes by himself after a few seconds
 static const char *const cards[] = {
 	"progs/titan/roll0.spr", "progs/titan/roll1.spr", "progs/titan/roll2.spr",
 	"progs/titan/roll3.spr", "progs/titan/roll4.spr", "progs/titan/roll5.spr"
 };
 #define DUEL_MIST "progs/titan/mist.spr"
+#define DUEL_DUSK "progs/titan/dusk.spr" // the same cloud in cave light
 #define DUEL_WIND "progs/titan/wind.spr"
+#define DUEL_SHAFT 3960		// how far up the shaft Santa starts, his feet just above the hatch
+#define DUEL_BREAK 25.5f	// seconds into the fall: the cloud deck
+#define DUEL_REVEAL (DUEL_BREAK + 1.5f)
+
+/*
+The credits fall past rock towards a cloud sea; under it is the inner continent. Each client gets both skies
+once while it can afford the load, then the second one inside the white of the cloud.
+*/
+static void Duel_Sky (float air)
+{
+	const int want = air >= DUEL_REVEAL ? 2 : 1;
+	float haze = 0;
+	if (air >= DUEL_BREAK && air < DUEL_REVEAL + 2.6f)
+		haze = air < DUEL_REVEAL ? (air - DUEL_BREAK) / 1.1f : 1 - (air - DUEL_REVEAL - .4f) / 2.2f;
+	haze = CLAMP (0.f, haze, 1.f);
+	const qboolean shift = haze != giant.sky_haze && (haze <= 0 || haze >= 1 || fabsf (haze - giant.sky_haze) > .07f);
+	for (int i = 0; i < svs.maxclients; i++)
+	{
+		client_t *cl = &svs.clients[i];
+		if (!cl->active || !cl->spawned)
+		{
+			giant.sky_sent[i] = 0;
+			continue;
+		}
+		if (giant.sky_sent[i] != want)
+		{
+			if (!giant.sky_sent[i])
+			{
+				if (!Titan_Message (i, svc_skybox, "inners"))
+					continue;
+				if (want == 1 && !Titan_Message (i, svc_skybox, "cavern"))
+					continue;
+			}
+			else if (!Titan_Message (i, svc_skybox, want == 2 ? "inners" : "cavern"))
+				continue;
+			giant.sky_sent[i] = want;
+		}
+		if (!shift || cl->message.maxsize - cl->message.cursize < 40)
+			continue;
+		Titan_Message (i, svc_stufftext, va ("skyfog %.2f\n", haze));
+		MSG_WriteByte (&cl->message, svc_fog);
+		MSG_WriteByte (&cl->message, (int)(255 * haze * haze));
+		MSG_WriteByte (&cl->message, 176);
+		MSG_WriteByte (&cl->message, 194);
+		MSG_WriteByte (&cl->message, 224);
+		MSG_WriteShort (&cl->message, 10);
+	}
+	if (shift)
+	{
+		if (!giant.sky_haze)
+			Con_Printf ("duel: cloud break\n");
+		giant.sky_haze = haze;
+	}
+}
 
 static void Duel_Scenery (void)
 {
 	for (int i = 0; i < countof (cards); i++)
 		SV_Precache_Model (cards[i]);
 	SV_Precache_Model (DUEL_MIST);
+	SV_Precache_Model (DUEL_DUSK);
 	SV_Precache_Model (DUEL_WIND);
 	SV_Precache_Sound ("weapons/r_exp3.wav");
 	int pieces = 0;
@@ -25,7 +81,7 @@ static void Duel_Scenery (void)
 		if (!strncmp (tag,"lid",3) || !strncmp (tag,"plate",5) || !strncmp (tag,"ring",4))
 			pieces++;
 	}
-	if (pieces != 27)
+	if (pieces < 40)
 		Host_Error ("Duel needs the breakaway arena. Run tests/play-duel.sh");
 	giant.ent->v.frags = DUEL_CALL;
 	giant.santa->v.modelindex = 0;
@@ -68,6 +124,8 @@ static void Duel_Panels (float t, qboolean roof)
 			continue;
 		int n = atoi (tag+(roof ? 3 : plate ? 5 : 4));
 		float u = q_max (0.f,t-.054f*((n*7)%5));
+		if (!roof && !plate && n >= 40)
+			u = q_max (0.f, t-.3f); // the last pieces built hang from chains: they go after the walls
 		e->v.solid = SOLID_NOT;
 		e->v.movetype = MOVETYPE_NONE;
 		if (roof)
@@ -95,7 +153,7 @@ static void Duel_Entrance (float now)
 	// Allow one full ranged tell in the auto-summon preview.
 	if (boss->v.frags == DUEL_CALL)
 	{
-		if (t >= 6.2f && !duel_wait_beacons.value)
+		if (t >= (duel_wait_beacons.value ? 120 : 6.2f) || Duel_Beacons () == DUEL_BEACONS)
 			Duel_Summon ();
 		return;
 	}
@@ -103,7 +161,7 @@ static void Duel_Entrance (float now)
 	{
 		if (now >= giant.warning_ping)
 		{
-			vec3_t p = {1440,0,3770};
+			vec3_t p = {1440,0,3700};
 			Titan_PulseRing (p, 239, 24);
 			giant.warning_ping = now+.1f;
 		}
@@ -114,13 +172,13 @@ static void Duel_Entrance (float now)
 	{
 		s->v.modelindex = SV_ModelIndex (DUEL_SANTA);
 		for (int i = 0; i < 5; i++)
-			Duel_Impact (1440+970*cosf (1.257f*i), 940*sinf (1.257f*i), 3750);
+			Duel_Impact (1440+970*cosf (1.257f*i), 940*sinf (1.257f*i), 3820);
 		SV_StartSound (s, NULL, 0, "weapons/r_exp3.wav", 255, 0);
 		Con_Printf ("duel: hatch breached\n");
 	}
 	Duel_Panels (t, true);
 	float u = q_min (1.f,t/1.22f);
-	s->v.origin[2] = 1056 + 2920*(1-u*u);
+	s->v.origin[2] = 1056 + DUEL_SHAFT*(1-u*u);
 	SV_LinkEdict (s, false);
 	int k = CLAMP (0, 3+(int)floorf ((t-1.22f)/.15f), 11);
 	if (k >= 3 && s->v.frame < 71)
@@ -136,7 +194,7 @@ static void Duel_Entrance (float now)
 		boss->v.frags = DUEL_READY;
 		boss->v.ltime = now + 2.6f;
 		boss->v.teleport_time = now + 10;
-		Rig_Cue ("Santa: I'll crack the armour!\nShoot the rings after I swing.");
+		Rig_Cue ("Santa: I'll crack the armour!\nHit the sockets after I swing.");
 	}
 }
 
@@ -147,7 +205,7 @@ static void Duel_Wind (float t)
 	{
 		edict_t *e = giant.sky[i];
 		qboolean title = i < countof (cards), mist = i < 23;
-		const char *model = title ? cards[i] : mist ? DUEL_MIST : DUEL_WIND;
+		const char *model = title ? cards[i] : mist ? (t < DUEL_REVEAL ? DUEL_DUSK : DUEL_MIST) : DUEL_WIND;
 		if (!e)
 		{
 			e = giant.sky[i] = ED_Alloc ();
@@ -156,7 +214,9 @@ static void Duel_Wind (float t)
 		}
 		// Cards rise in front of the players. Clouds keep to the sides and the
 		// far distance so they never cover a card. Streaks pass close by.
-		const float z = title ? 1180 + (t-5-3.6f*i)*330 :
+		// "To be continued" waits for the view under the clouds.
+		const float start = i == countof (cards)-1 ? DUEL_REVEAL + 2.4f : 5+3.6f*i;
+		const float z = title ? q_min (1180 + (t-start)*330, i == countof (cards)-1 ? 1560.f : 1e9f) :
 			-3250 + fmodf (i*2171+t*(mist ? 900+i*31 : 3400+i*23),7200);
 		if (z < -3250 || z > 3950)
 		{
@@ -234,9 +294,13 @@ static void Duel_Freefall (float now)
 		for (int i = svs.maxclients+1; i < qcvm->num_edicts; i++)
 		{
 			edict_t *e = EDICT_NUM (i);
-			if (!e->free && !strcmp (PR_GetString (e->v.classname),"item_health"))
+			if (!e->free && !strncmp (PR_GetString (e->v.classname),"item_",5))
 				ED_Free (e);
 		}
+		for (int i = 0; i < DUEL_BEACONS; i++)
+			Duel_Show (giant.beacon[i], NULL);
+		for (int i = 0; i < DUEL_ITEMS; i++)
+			Duel_Show (giant.item[i], NULL);
 		Con_Printf ("duel: floor rupture\n");
 	}
 	t -= 3;
@@ -251,6 +315,10 @@ static void Duel_Freefall (float now)
 		{
 			p->v.movetype = MOVETYPE_FLY;
 			p->v.takedamage = 0;
+			p->v.weaponmodel = 0;
+			p->v.items = (int)p->v.items & ~(IT_QUAD | IT_INVULNERABILITY); // no tint over the credits
+			Duel_SetField (p, "super_damage_finished", 0);
+			Duel_SetField (p, "invincible_finished", 0);
 			p->v.flags = ((int)p->v.flags & ~FL_ONGROUND) | FL_FLY;
 			VectorCopy (vec3_origin, p->v.velocity);
 			p->v.origin[0] = (i%2 ? -1 : 1)*((i+1)/2)*95;

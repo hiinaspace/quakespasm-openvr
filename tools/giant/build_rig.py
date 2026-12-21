@@ -30,7 +30,7 @@ for name, rgb in dict(steel=(57, 74, 94), ice=(89, 137, 166), brass=(221, 135, 4
         return ramp[0 if x < 2 or y < 2 else 3 if y == 2 else 1 + (x//8+y//8)%2]
     lumps.append((name, miptex(name, 64, 64, bytes(pixel(x, y) for y in range(64) for x in range(64)))))
 
-parts = ['{\n"classname" "worldspawn"\n"message" "Workshop / Rig the Titan"\n"wad" "rig.wad"\n"_minlight" "85"']
+parts = ['{\n"classname" "worldspawn"\n"message" "Workshop / Rig the Titan"\n"wad" "rig.wad"\n"_minlight" "' + ("60" if "--duel" in sys.argv else "85") + '"']
 def box(*coords, tex="steel", scale=2):
     parts.append(brush(*coords, tex, scale))
 
@@ -41,15 +41,18 @@ name = "giant_duel" if "--duel" in sys.argv else "giant_rig"
 if name == "giant_duel":
     parts[0] = parts[0].replace("Rig the Titan", "Clash at the North Pole")
     from duel_sky import sky, fall_art
+    from duel_textures import install
     sky(game/"gfx/env")
+    lumps.extend(install(game/"textures/giant_duel", palette, miptex))
     fall_art(target.parent)
     lumps.append(("sky_inner", miptex("sky_inner",256,128,bytes([84])*32768)))
     arena(parts, box, entity)
     duel_sprites(target.parent)
-    from duel_models import titan, santa, shutters
-    titan(target.parent)
-    santa(target.parent)
-    shutters(target.parent)
+    if "--map" not in sys.argv:  # --map rebuilds the arena and art only
+        from duel_models import titan, santa, shutters
+        titan(target.parent)
+        santa(target.parent)
+        shutters(target.parent)
 else:
     # Fixed arena with a recovery floor, two stairways and room for the fall.
     box(-2560,-2560,-64,3072,2560,0,tex="ice",scale=4)
@@ -96,6 +99,14 @@ with tempfile.TemporaryDirectory() as tmp:
     (path/"rig.wad").write_bytes(wad(lumps))
     (path/f"{name}.map").write_text("\n".join(parts))
     subprocess.run(["qbsp", f"{name}.map"], cwd=path, check=True)
+    if name == "giant_duel":
+        # the lab shell's light has no ray tracing backend; the pinned 2.0 build does
+        tools = subprocess.run(["nix-build", "--no-out-link", str(Path(__file__).with_name("ericw-tools.nix"))],
+                               check=True, capture_output=True, text=True).stdout.split()[-1]
+        subprocess.run([f"{tools}/bin/light", "-extra", "-lit", "-threads", "4", f"{name}.bsp"], cwd=path, check=True)
+        for suffix in ("bsp", "lit"):
+            (maps/f"{name}.{suffix}").write_bytes((path/f"{name}.{suffix}").read_bytes())
+        sys.exit()
     # Fixed face lighting for the blockout. BSP29 limits each texture extent
     # to 512, so all faces can share one 33x33 lightmap per shade.
     import struct

@@ -1,4 +1,8 @@
-"""Inside the Earth. All six faces use the same continuous direction field."""
+"""Two skies inside the Earth. All six faces of each use one continuous direction field.
+
+cavern: rock overhead and a dark cloud sea below, for the fight and the credits.
+inners: the inner continent under the cloud deck, shown once the players fall through it.
+"""
 
 import numpy as np
 from PIL import Image, ImageFont, ImageDraw
@@ -64,7 +68,11 @@ def sky(folder):
                 ..., None
             ]
         )
-        air += (rng.random(x.shape) > 0.996)[..., None] * smooth(z * 3)[..., None] * 180
+        # The underside of the cloud sea just fallen through, with the aurora showing in its rifts.
+        reach = 1.6 / (0.16 + np.maximum(0.0, z))
+        deck = field(x * reach + 40, y * reach + 9)
+        under = mix(np.array([92, 112, 150]), np.array([255, 226, 190]), smooth(deck * 0.45 + 0.35))
+        air = mix(air, under, smooth((z - 0.16) * 5) * smooth(deck * 0.8 + 0.95))
         # Shallow projection preserves coastlines all the way to the horizon.
         q = 3 / (0.26 + np.maximum(0.0, -z))
         a, b = x * q + 21, y * q - 6
@@ -88,6 +96,30 @@ def sky(folder):
         )
         Image.fromarray(np.clip(color, 0, 255).astype("u1")).save(
             folder / f"inners{suffix}.png"
+        )
+
+        # The cavern. Ridged rock hangs from above and thins into haze at the horizon.
+        q = 2.2 / (0.2 + np.maximum(0.0, z))
+        a, b = x * q + 5, y * q + 77
+        ridge = 1 - np.abs(field(a, b)) * 0.75
+        relief = (np.roll(ridge, 1, 0) - ridge) * 150 + (np.roll(ridge, 1, 1) - ridge) * 90
+        strata = np.sin((b * 1.7 + 0.8 * field(a * 0.5, b * 0.5)) * 5) * 0.12
+        stone = mix(np.array([15, 17, 27]), np.array([92, 92, 112]), smooth(ridge * 0.95 + strata - 0.12))
+        stone = stone + np.clip(relief * 1.6, -34, 46)[..., None]
+        vein = np.exp(-abs(field(a * 0.6 + 31, b * 0.6)) * 34) * smooth(field(a * 0.4, b * 0.4 + 9))
+        stone += np.array([126, 52, 190]) * vein[..., None]
+        teeth = 0.13 + 0.07 * noise(np.arctan2(y, x) * 9 + 40, z * 0) + 0.05 * noise(np.arctan2(y, x) * 31 + 200, z * 0)
+        haze = mix(np.array([30, 40, 70]), np.array([88, 80, 104]), np.exp(-abs(z) * 11))
+        roof = mix(haze, stone, smooth((z - teeth) * 60) * (0.35 + 0.65 * smooth((z - 0.1) * 2.6)))
+        # Unbroken cloud, kept dark and even so the credits stand out against it.
+        q = 1.5 / (0.13 + np.maximum(0.0, -z))
+        puff = field(x * q + 3, y * q + 51)
+        lit = np.clip((np.roll(puff, 2, 0) - puff) * 34, -16, 26)
+        sea = mix(np.array([30, 40, 68]), np.array([82, 98, 134]), smooth(puff * 0.32 + 0.5)) + lit[..., None] * 0.6
+        sea = mix(haze, sea, smooth(-z * 7))
+        color = np.where((z > 0)[..., None], roof, sea)
+        Image.fromarray(np.clip(color, 0, 255).astype("u1")).save(
+            folder / f"cavern{suffix}.png"
         )
 
 
@@ -124,7 +156,7 @@ def fall_art(folder):
             ("MOTION REFERENCES", "EXPLOSIVE LLC"),
             ("WORKSHOP CREW", "THANKS FOR PLAYING"),
             ("BELOW THE ICE", "THE INNER CONTINENT"),
-            ("TO BE CONTINUED", "MERRY CHRISTMAS"),
+            ("MERRY CHRISTMAS", "TO BE CONTINUED"),
         ]
     ):
         image = Image.new("L", (2048, 448), 255)
@@ -166,6 +198,9 @@ def fall_art(folder):
         folder / "mist.spr",
         np.where(cloud > 0.22 * grain, shade, 255).astype("u1"),
     )
+    # Quiet slate for the cave, so the credits are the brightest thing there.
+    dusk = np.where(tone > 0.45, 40, np.where(tone > 0.05, 39, 38))
+    sprite(folder / "dusk.spr", np.where(cloud > 0.22 * grain, dusk, 255).astype("u1"))
     sprite(
         folder / "wind.spr",
         np.where(

@@ -1,15 +1,21 @@
 // Standalone BSP duel. The Titan's frags/ltime hold the exchange and deadline,
 // armorvalue the bank exposed by this swing, teleport_time the director deadline.
 // ideal_yaw counts counterattacks, each followed by a 20 degree step.
-// Service beacons store remaining repair time in health. All survive saves.
+// Repair points store the work left in health. All survive saves.
 enum { DUEL_READY, DUEL_SWING, DUEL_OPEN, DUEL_COUNTER, DUEL_STALL, DUEL_DOWN, DUEL_CALL, DUEL_DROP, DUEL_AIR };
 #define DUEL_TARGET "progs/titan/shutter.mdl"
 #define DUEL_SHARD "progs/titan/shard.mdl"
-#define DUEL_CROSS "progs/titan/repair.spr"
 
-static const char *const duel_banks[] = {"knees", "arms", "back"};
-static const vec3_t duel_mounts[] = {
-	{100,-720,710}, {100,720,710}, {0,-1540,1840}, {0,1540,1840}, {-760,0,2220}
+#define DUEL_BANKS 4
+static const char *const duel_banks[DUEL_BANKS] = {"knees", "arms", "shoulders", "core"};
+// Pairs, broken in this order. yaw is the way the socket faces on the standing Titan.
+static const struct
+{
+	vec3_t at;
+	float  yaw, health;
+} duel_mounts[DUEL_WEAK] = {
+	{{100,-720,710}, 270, 450}, {{100,720,710}, 90, 450}, {{0,-1540,1840}, 270, 550}, {{0,1540,1840}, 90, 550},
+	{{0,-1000,2450}, 270, 650}, {{0,1000,2450}, 90, 650}, {{420,0,2060}, 0, 900}, {{-760,0,2220}, 180, 900},
 };
 
 static void Duel_Burst (vec3_t p, qboolean debris)
@@ -51,6 +57,8 @@ static void Duel_Burst (vec3_t p, qboolean debris)
 #include "titan_barrage.inc"
 
 static void Duel_Impact (float x, float y, float z);
+static int Duel_Bank (void);
+#include "titan_fight.inc"
 #include "titan_descent.inc"
 
 static void Duel_Init (void)
@@ -59,7 +67,6 @@ static void Duel_Init (void)
 	if (giant.numframes != 179 || sv.models[SV_ModelIndex (DUEL_SANTA)]->numframes != 88)
 		Host_Error ("Rebuild both duel models with tests/play-duel.sh");
 	Duel_InitBarrage ();
-	SV_Precache_Model (DUEL_CROSS);
 	SV_Precache_Model (DUEL_TARGET);
 	SV_Precache_Model (DUEL_SHARD);
 	SV_Precache_Sound ("ogre/ogsawatk.wav");
@@ -79,26 +86,17 @@ static void Duel_Init (void)
 		s->v.maxs[k] = 2600;
 	}
 	SV_LinkEdict (s, false);
-	for (int i = 0; i < 2; i++)
-	{
-		edict_t *e = giant.repair[i] = ED_Alloc ();
-		e->v.classname = PR_SetEngineString ("duel_repair");
-		e->v.model = PR_SetEngineString (DUEL_CROSS);
-		e->v.origin[0] = 1952;
-		e->v.origin[1] = i ? 1820 : -1820;
-		e->v.origin[2] = 724;
-		SV_LinkEdict (e, false);
-	}
+	Duel_InitFight ();
 	for (int i = 0; i < NUM_WEAK; ++i)
 	{
-		giant.weak[i].vert = Giant_ClosestVertex (giant.titan_frames[0], duel_mounts[i]);
+		giant.weak[i].vert = Giant_ClosestVertex (giant.titan_frames[0], duel_mounts[i].at);
 		edict_t *e = giant.weak[i].ent;
 		e->v.model = PR_SetEngineString (DUEL_TARGET);
 		e->v.modelindex = SV_ModelIndex (DUEL_TARGET);
-		e->v.angles[1] = i == 4 ? 180 : (i%2 ? 90 : 270);
-		e->v.health = e->v.max_health = WEAK_HEALTH + (i == 4 ? 48 : 24);
+		e->v.angles[1] = duel_mounts[i].yaw;
+		e->v.health = e->v.max_health = WEAK_HEALTH + duel_mounts[i].health;
 	}
-	SV_Director_RigRaid (0);
+	SV_Director_DuelPrecache ();
 	Duel_Scenery ();
 }
 
@@ -107,12 +105,7 @@ static int Duel_Bank (void)
 	for (int i = 0; i < NUM_WEAK; i++)
 		if (giant.weak[i].ent->v.health > WEAK_HEALTH)
 			return i/2;
-	return 3;
-}
-
-static int Duel_Faults (void)
-{
-	return (giant.repair[0]->v.health > 0) + (giant.repair[1]->v.health > 0);
+	return DUEL_BANKS;
 }
 
 static qboolean Duel_Objective (obj_snapshot_t *o)
@@ -125,13 +118,30 @@ static qboolean Duel_Objective (obj_snapshot_t *o)
 	o->total = 2;
 	if (stage == DUEL_CALL || stage == DUEL_DROP)
 	{
-		q_strlcpy (o->action, stage == DUEL_DROP ? "Incoming! Look up!" : "Titan shielded | Santa inbound", sizeof (o->action));
+		if (stage == DUEL_DROP)
+		{
+			q_strlcpy (o->action, "Incoming! Look up!", sizeof (o->action));
+			return true;
+		}
+		o->count = 0;
+		o->total = DUEL_BEACONS;
+		for (int i = 0; i < DUEL_BEACONS; ++i)
+			if (giant.beacon[i]->v.health <= 0)
+			{
+				obj_target_t *t = &o->targets[o->num_targets++];
+				t->type = OBJ_TARGET_RELAY;
+				VectorCopy (giant.beacon[i]->v.origin, t->pos);
+			}
+		q_snprintf (o->action, sizeof (o->action), "Light beacons: %d/%d | 9 grapple", Duel_Beacons (), DUEL_BEACONS);
 		return true;
 	}
-	if (bank == 3)
+	if (bank == DUEL_BANKS)
 	{
 		o->phase = OBJ_PHASE_TITAN_FALLEN;
-		q_strlcpy (o->action, "Santa wins! F2 to fight again", sizeof (o->action));
+		// Nothing over the credits; the invitation comes after the last card.
+		const float air = qcvm->time - boss->v.ltime - 3;
+		if (stage != DUEL_AIR || air > DUEL_REVEAL + 7)
+			q_strlcpy (o->action, stage == DUEL_AIR ? "F2 to fight again" : "Santa wins!", sizeof (o->action));
 		return true;
 	}
 	const qboolean shoot = stage == DUEL_OPEN && bank == (int)boss->v.armorvalue;
@@ -145,7 +155,7 @@ static qboolean Duel_Objective (obj_snapshot_t *o)
 			VectorCopy (e->v.origin, t->pos);
 		}
 	}
-	for (int i = 0; i < 2; ++i)
+	for (int i = 0; i < countof (giant.repair) && o->num_targets < OBJ_MAX_TARGETS; ++i)
 		if (giant.repair[i]->v.health > 0)
 		{
 			obj_target_t *t = &o->targets[o->num_targets++];
@@ -153,12 +163,20 @@ static qboolean Duel_Objective (obj_snapshot_t *o)
 			VectorCopy (giant.repair[i]->v.origin, t->pos);
 		}
 	if (faults == 2)
-		q_strlcpy (o->action, "Stalled! Stand under a + for 2s", sizeof (o->action));
+		q_strlcpy (o->action, "Stalled! Grapple to a + and hold on", sizeof (o->action));
 	else if (shoot)
-		q_snprintf (o->action, sizeof (o->action), "Shoot %s! %ds | Santa %d/2", duel_banks[bank],
-					(int)ceil (boss->v.ltime-qcvm->time), 2-faults);
+	{
+		float left = 0, all = 0;
+		for (int i = bank*2; i < bank*2+2; ++i)
+		{
+			left += q_max (0.f, giant.weak[i].ent->v.health - WEAK_HEALTH);
+			all += giant.weak[i].ent->v.max_health - WEAK_HEALTH;
+		}
+		q_snprintf (o->action, sizeof (o->action), "Shoot the %s! %d%% left | %ds", duel_banks[bank],
+					(int)ceil (100*left/q_max (1.f, all)), (int)ceil (boss->v.ltime-qcvm->time));
+	}
 	else
-		q_snprintf (o->action, sizeof (o->action), "Next: %s | %s", duel_banks[bank], faults ? "Stand at + to repair" : "9 grapple  3 shotgun");
+		q_snprintf (o->action, sizeof (o->action), "Next: %s | %s", duel_banks[bank], faults ? "Grapple to the + on Santa" : "9 grapple");
 	return true;
 }
 
@@ -180,7 +198,7 @@ static void Duel_Animate (float now)
 	// together during recovery, never while the sockets are exposed.
 	const int turns = (int)boss->v.ideal_yaw;
 	const qboolean recovery = turns && stage == DUEL_READY;
-	const qboolean stalled = stage == DUEL_STALL || (recovery && Duel_Faults () == 2);
+	const qboolean stalled = stage == DUEL_STALL || (recovery && Duel_Faults () >= 2);
 	float progress = stalled ? 0 : recovery ? CLAMP (0.f, (2.f-left)/1.8f, 1.f) : 1;
 	const float yaw = 20.f * (turns-1+progress);
 	const float angle = yaw * M_PI / 180;
@@ -265,7 +283,7 @@ static void Duel_Animate (float now)
 		e->v.takedamage = open;
 		e->v.effects = open ? EF_BRIGHTLIGHT : 0;
 		VectorCopy (giant.world[giant.weak[i].vert], e->v.origin);
-		e->v.angles[1] = yaw + (i == 4 ? 180 : i%2 ? 90 : 270);
+		e->v.angles[1] = yaw + duel_mounts[i].yaw;
 		float normal = e->v.angles[1] * M_PI / 180;
 		e->v.origin[0] += 65*cosf (normal);
 		e->v.origin[1] += 65*sinf (normal);
@@ -280,31 +298,19 @@ static void Duel_Frame (void)
 	edict_t *boss = giant.ent;
 	const float now = qcvm->time;
 	int players = 0;
+	qboolean anyone = false; // the mechs fight on while everybody is down
 	for (int i = 0; i < svs.maxclients; ++i)
 	{
+		anyone |= svs.clients[i].active && svs.clients[i].spawned;
 		edict_t *p = Titan_Player (i);
 		if (!p)
 			continue;
 		++players;
-		p->v.items = (int)p->v.items | IT_SUPER_SHOTGUN;
-		p->v.ammo_shells = q_max (24, p->v.ammo_shells);
-		for (int j = 0; j < 2; j++)
-		{
-			edict_t *e = giant.repair[j];
-			vec3_t d;
-			VectorSubtract (p->v.origin, e->v.origin, d);
-			if (e->v.health <= 0 || !((int)p->v.flags & FL_ONGROUND) ||
-				fabsf (d[0]) > 160 || fabsf (d[1]) > 160 || fabsf (d[2]+116) > 16)
-				continue;
-			e->v.health -= host_frametime;
-			if (e->v.health <= 0)
-			{
-				Con_Printf ("duel: repaired %d\n", j);
-				SV_StartSound (e, NULL, 0, "misc/r_tele1.wav", 255, 0);
-			}
-		}
+		if (boss->v.frags != DUEL_AIR)
+			Duel_Arm (p);
 	}
-	if (!players)
+	Duel_Sky (boss->v.frags == DUEL_AIR ? now - boss->v.ltime - 3 : 0);
+	if (!anyone)
 		return;
 	if (boss->v.frags == DUEL_AIR)
 	{
@@ -313,26 +319,20 @@ static void Duel_Frame (void)
 	}
 	if (!boss->v.ltime)
 		boss->v.ltime = now;
+	Duel_Scale ();
+	if (boss->v.frags == DUEL_CALL)
+		Duel_LightBeacons ();
 	if (boss->v.frags == DUEL_CALL || boss->v.frags == DUEL_DROP)
 		Duel_Entrance (now);
-	if (Duel_Bank () == 3 && boss->v.frags != DUEL_DOWN)
+	if (Duel_Bank () == DUEL_BANKS && boss->v.frags != DUEL_DOWN)
 	{
 		boss->v.health = -1;
 		boss->v.frags = DUEL_DOWN;
 		boss->v.ltime = now;
 		Rig_Cue ("Santa wins!");
-		for (int i = svs.maxclients+1; i < qcvm->num_edicts; ++i)
-		{
-			edict_t *m = EDICT_NUM (i);
-			if (!m->free && m->v.health > 0 && !strcmp (PR_GetString (m->v.classname), "monster_knight"))
-				ED_Free (m);
-		}
+		Con_Printf ("duel: cleared %d monsters\n", SV_Director_DuelClear ());
 	}
-	if (boss->v.frags < DUEL_DOWN && now >= boss->v.teleport_time)
-	{
-		SV_Director_RigRaid (players);
-		boss->v.teleport_time = now + (players > 1 ? 10 : 14);
-	}
+	Duel_Director (now, q_max (1, players));
 	if (now >= boss->v.ltime)
 	{
 		switch ((int)boss->v.frags)
@@ -359,17 +359,18 @@ static void Duel_Frame (void)
 		case DUEL_COUNTER:
 			boss->v.ideal_yaw += 1;
 			boss->v.weapon = 0;
-			giant.repair[giant.repair[0]->v.health > 0 ? 1 : 0]->v.health = 2;
+			Duel_BreakSanta ();
 			boss->v.frags = DUEL_READY;
 			boss->v.ltime = now + 4;
 			break;
 		}
 	}
-	if (boss->v.frags == DUEL_READY && Duel_Faults () == 2 && boss->v.ltime-now < 2.65f)
+	if (boss->v.frags == DUEL_READY && Duel_Faults () >= 2 && boss->v.ltime-now < 2.65f)
 	{
 		boss->v.frags = DUEL_STALL;
 		boss->v.ltime = now;
-		Rig_Cue ("Santa stalled!\nStand on a lit + to repair.");
+		Con_Printf ("duel: Santa stalled\n");
+		Rig_Cue ("Santa stalled!\nGrapple to a + on him and hold on.");
 	}
 	if (boss->v.frags == DUEL_STALL && Duel_Faults () < 2)
 	{
@@ -377,17 +378,12 @@ static void Duel_Frame (void)
 		boss->v.idealpitch = giant.frame < 41 ? 0 : (giant.frame-41)/10-6;
 		boss->v.ltime = now + 2 + .15f*fabsf (boss->v.idealpitch);
 	}
-	for (int j = 0; j < 2; ++j)
-	{
-		edict_t *e = giant.repair[j];
-		e->v.modelindex = e->v.health > 0 && boss->v.frags != DUEL_DOWN ? SV_ModelIndex (DUEL_CROSS) : 0;
-		e->v.effects = e->v.modelindex ? EF_BRIGHTLIGHT : 0;
-		if (e->v.modelindex && now >= giant.warning_ping)
-			Titan_PulseRing (e->v.origin, 111, 5);
-	}
+	Duel_Animate (now);
+	giant.santa_mesh.world_time = -1;
+	Duel_Repairs (now);
+	Duel_Items (now);
 	if (now >= giant.warning_ping)
 		giant.warning_ping = now + .25;
-	Duel_Animate (now);
 	if (boss->v.frags == DUEL_DOWN)
 		Duel_Freefall (now);
 	if (now >= giant.next_pad_fx)

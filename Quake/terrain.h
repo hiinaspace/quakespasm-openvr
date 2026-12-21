@@ -436,6 +436,13 @@ typedef struct
 #define RIG_RECEIVER {1000, -696, 736}
 void SV_Giant_RigHook (struct edict_s *player, const float *anchor, qboolean on_giant);
 void SV_Director_RigRaid (int players);
+void SV_Director_DuelPrecache (void);
+void SV_Director_DuelTick (int players, int tier, float intensity);
+int	 SV_Director_DuelClear (void);
+void SV_Workshop_Damage (struct edict_s *targ, struct edict_s *inflictor, struct edict_s *attacker, float damage);
+int	 SV_Giant_Duel (void);
+float SV_Giant_GrapplePull (void);	// the duel arena's multipliers on the grapple; 1 elsewhere
+float SV_Giant_GrappleReach (void);
 void SV_Giant_Init (void);
 void SV_Giant_NewMap (void);
 void SV_Giant_PlaceEntities (void);

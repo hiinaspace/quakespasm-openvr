@@ -123,21 +123,52 @@ service and socket markers. Each machine needs its own pak0.pak. Use the same bu
 and generated files on all peers. For the dedicated server use
 `+coop 1 +deathmatch 0 +terrain_escape 1 +map giant_duel`.
 
-* 9 selects the grapple. Hold fire on a pier, pillar or the Titan. Santa
-  is visual only. The brass ring has firing piers and repair pads, the
-  middle galleries face the arms and the high white balcony faces the back.
-* 3 selects the double shotgun. After the chainsaw lands, shoot the white
-  rings within nine seconds. Both knees, then both arms, then the back.
-  Damage carries over. A new group opens only on the next swing.
-* Counterattacks light a cross on Santa's side. Stand beneath it for two
-  player-seconds to repair. Two faults stop swings until one is repaired.
-  Knights target players on the galleries or floor. F2 restarts the trial.
+* 9 selects the grapple. Hold fire on any ledge, mast, chained platform or
+  either mech. Near a ledge the hook lifts the player over its lip. The hook
+  also catches the body behind a repair cross or a powerup that is aimed at.
+* Three beacons, one on each main level, call Santa. Stand by one to light it.
+  `duel_wait_beacons 0` or `giant_summon` skips them, and he comes by himself
+  after two minutes.
+* All weapons are carried. After the chainsaw lands, the next pair of sockets
+  opens for nine seconds: knees, arms, shoulders, then chest and back. Damage
+  carries over between swings.
+* Each counterattack breaks a part of Santa: chainsaw, shoulders or boiler.
+  Hang beside its cross for 1.6 player-seconds. Two faults stop his swings
+  until one is repaired. F2 restarts the trial.
+* Quad Damage rides the Titan's shoulder after the first counterattack, and the
+  pentagram sits on Santa's head while he is stalled. Ledges hold ammunition,
+  health and armour. The platform hanging in the middle holds a megahealth.
+
+Settings, all on the server:
+
+| cvar | default | effect |
+| --- | --- | --- |
+| `duel_health` | 1 | socket health multiplier |
+| `duel_player_scale` | 0.65 | socket health added for each player past the first |
+| `duel_enemies` | 1 | how many monsters the director keeps alive |
+| `duel_cull` | 5 | seconds a monster may be out of reach before it is removed |
+| `duel_grapple_pull` | 1.35 | grapple pull, times `workshop_grapple_pull` |
+| `duel_grapple_reach` | 1.5 | grapple range, times `workshop_grapple_range` |
+
+Socket health follows players who join or leave. The director spawns near a
+player and on that player's level, adds tougher types with each broken pair, and
+eases off while sockets are open. `duel_trace 1` logs every removal.
 
 The local Vulkan tests use scripted positioning and aiming. Run
-`nix develop -c bash tests/duel-solo.sh` for all five hits, repair,
-stall, raid, grapple and victory. It uses god mode and accelerates waits.
+`nix develop -c bash tests/duel-solo.sh` for beacons, pickups,
+sockets, stall, repair, raid, cleanup and victory. It uses god mode and
+accelerates waits. `tests/duel-climb.sh` climbs between every pair of levels and
+repairs Santa on a real hook. `tests/duel-film.sh` records the set pieces.
 `nix develop -c bash tests/duel-loopback.sh` checks two independent
-shooters, a two-knight raid, repair and a forced finish on both clients.
+shooters, a shared raid, repair and a forced finish on both clients.
+
+### Duel arena sources
+
+`tools/giant/duel_arena.py` builds the cave, its ledges and cover,
+`duel_textures.py` the rock, temple and workshop textures, and `duel_sky.py` two
+skyboxes: `cavern` for the fight and the credits, `inners` for the reveal under
+the clouds. `build_rig.py --duel --map` rebuilds these in seconds without baking
+the mechs. Lighting comes from the pinned ericw-tools in `ericw-tools.nix`.
 
 ### Duel art sources
 
@@ -179,7 +210,7 @@ The baked poses keep the target's bind twist and use authored torso movement.
 
 ### Ranged attack art preview
 
-For all three previews, leave a knee intact and let both repair pads light.
+For all three previews, leave a knee intact and leave two parts of Santa broken.
 The Titan aims during knee exposure and cycles attacks while Santa is
 stalled. Arm and back exposures keep the original stationary targets.
 The lock picks a living player in rotation and remembers their position
