@@ -81,6 +81,7 @@ typedef struct
 	int macro_mode;
 	int macro_rooms[6];	  // galleries per macro family: classic, terrace, cathedral, well, chasm, shaft
 	int macro_tunnels[3]; // connectors: helix, stepped drop, throat
+	int macro_merged;	  // merged double-chamber breaches (one per macro cave)
 	int num_rooms;
 	terrain_plan_room_t rooms[TERRAIN_PLAN_ROOMS];
 	float chords[64][2][3];

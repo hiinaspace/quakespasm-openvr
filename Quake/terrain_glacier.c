@@ -351,6 +351,8 @@ typedef struct
 {
 	uint8_t type, stage, mat;
 	bool	noisy, shaft, structural, decor, mound, has_floor, has_ceil, has_fab, chunk;
+	bool	conn;  // round 5: part of a connector tunnel; the macro warp fades out near it, so a doorway's floor is never eaten
+	bool	mwarp; // round 5: macro domain warp applies (macro halls only: classic rooms' doorways reach just 40 u inside)
 	double	k, amp, famp, scal, facet;
 	double	floor, ceil, fa, fb;
 	double	bb[6];
@@ -886,7 +888,9 @@ typedef struct
 
 typedef struct
 {
-	int a, b, kind, hub_level; // hub_level: 0 unset, 1 balcony, 2 floor
+	int	 a, b, kind, hub_level; // hub_level: 0 unset, 1 balcony, 2 floor
+	bool merged;				// macro caves: this main connector is a wide double-chamber breach, not a tunnel
+	bool fused;					// ... and the two rooms overlap in plan (same floor height): no tunnel at all, just a lens of shared vault
 } gedge_t;
 
 typedef struct
@@ -925,7 +929,7 @@ static int AddNode (gmission_t *m, int role, int arche, int tier)
 static void AddEdge (gmission_t *m, int a, int b, int kind, int hub_level)
 {
 	gedge_t *e = &m->edges[m->nedges++];
-	e->a = a, e->b = b, e->kind = kind, e->hub_level = hub_level;
+	e->a = a, e->b = b, e->kind = kind, e->hub_level = hub_level, e->merged = e->fused = false;
 }
 static bool HasEdge (const gmission_t *m, int a, int b)
 {
@@ -949,6 +953,44 @@ static void RampTiers (gmission_t *m, grng_t *R, const int *list, int n, int t0,
 			t++;
 		m->nodes[list[i]].tier = t < t1 ? t : t1;
 	}
+}
+
+// True when rooms i and j are the fused pair of a macro cave (they overlap in plan on purpose).
+static bool Fused (const gmission_t *m, int i, int j)
+{
+	for (int k = 0; k < m->nedges; ++k)
+		if (m->edges[k].fused && ((m->edges[k].a == i && m->edges[k].b == j) || (m->edges[k].a == j && m->edges[k].b == i)))
+			return true;
+	return false;
+}
+
+// Round 5: one main connector per macro cave becomes a merged double chamber. Prefer two galleries on the same floor whose
+// portals all sit at level 0 (wells, cathedrals, chasms): those fuse outright and overlap. Otherwise the pair with the smallest
+// tier gap keeps its tunnel, widened into a vaulted breach. No random draws.
+static void MarkMerged (gmission_t *m)
+{
+	int best = -1, best_gap = 99;
+	bool best_fused = false;
+	for (int k = 0; k < m->nedges; ++k)
+	{
+		const gedge_t *e = &m->edges[k];
+		if (e->kind != E_MAIN)
+			continue;
+		const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
+		const bool	   gal = a->role == R_GALLERY && b->role == R_GALLERY;
+		if (!gal && a->role != R_GALLERY && b->role != R_GALLERY)
+			continue;
+		const int  gap = a->tier > b->tier ? a->tier - b->tier : b->tier - a->tier;
+		const bool level0 = a->macro_kind != MK_TERRACE && a->macro_kind != MK_SHAFT && b->macro_kind != MK_TERRACE && b->macro_kind != MK_SHAFT;
+		const bool fuse = gal && gap == 0 && level0 && a->macro_kind && b->macro_kind;
+		// ranking: fused first, then galleries pairs, then hub pairs; smaller gap wins; earlier edge wins ties
+		const int rank = fuse ? 0 : gal ? 100 + gap : 200 + gap;
+		const int cur = best_fused ? 0 : best < 0 ? 1000 : best_gap;
+		if (rank < cur)
+			best = k, best_gap = rank, best_fused = fuse;
+	}
+	if (best >= 0)
+		m->edges[best].merged = true, m->edges[best].fused = best_fused;
 }
 
 // Main route visits the hub twice: entrance -> hub balcony -> G1..Gm -> hub floor -> G(m+1).. -> extraction.
@@ -1117,6 +1159,8 @@ static void BuildMission (gmission_t *m, const gparams_t *P, grng_t *R)
 		const int p = AddNode (m, R_POCKET, A_POCKET, m->nodes[g].tier);
 		AddEdge (m, g, p, E_POCKET, 0);
 	}
+	if (P->macro_mode > 0)
+		MarkMerged (m);
 }
 
 // floor height where edge e meets room n (hub edges land on the balcony or the floor)
@@ -1160,7 +1204,9 @@ static double TierDz (const gparams_t *P)
 static double RestLen (const gmission_t *m, const gedge_t *e, const gparams_t *P)
 {
 	const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
-	double		   dz = fabs (a->z0 + EdgeLevel (m, a, e) - b->z0 - EdgeLevel (m, b, e));
+	if (e->fused)
+		return (a->reff + b->reff) * 0.80; // the two halls overlap
+	double dz = fabs (a->z0 + EdgeLevel (m, a, e) - b->z0 - EdgeLevel (m, b, e));
 	if (a->macro_kind || b->macro_kind)
 	{
 		// Terraces and shafts stagger their portals up and down by as much as this; the other halls keep level 0.
@@ -1287,7 +1333,7 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 				const gnode_t *a = &m->nodes[i], *b = &m->nodes[j];
 				if (P->tall_vertical && (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240))
 					continue;
-				const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, md = a->reff + b->reff + 180;
+				const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, md = (a->reff + b->reff) * (P->macro_mode > 0 && Fused (m, i, j) ? 0.80 : 1.0) + (P->macro_mode > 0 && Fused (m, i, j) ? 0 : 180);
 				if (d < md)
 				{
 					const double f = (md - d) * 0.5;
@@ -1301,7 +1347,7 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 			const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
 			for (int i = 0; i < N; ++i)
 			{
-				if (i == e->a || i == e->b)
+				if (i == e->a || i == e->b || e->fused)
 					continue;
 				if (P->tall_vertical)
 				{
@@ -1374,7 +1420,7 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 					const gedge_t *e = &m->edges[k];
 					gnode_t		  *a = &m->nodes[e->a], *b = &m->nodes[e->b];
 					const double   dz = fabs (a->z0 + EdgeLevel (m, a, e) - b->z0 - EdgeLevel (m, b, e));
-					if (e->kind == E_DROP || dz <= 130)
+					if (e->kind == E_DROP || dz <= 130 || e->fused)
 						continue;
 					const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, dmin = a->reff + b->reff + 450 + 0.4 * dz;
 					if (d < dmin)
@@ -1389,7 +1435,7 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 						if (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240)
 							continue;
 						gnode_t		*a = &m->nodes[i], *b = &m->nodes[j];
-						const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, dmin = a->reff + b->reff + 180;
+						const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, dmin = Fused (m, i, j) ? 0.8 * (a->reff + b->reff) : a->reff + b->reff + 180;
 						if (d < dmin)
 						{
 							const double f = (dmin - d) * 0.5;
@@ -1409,7 +1455,7 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 			for (int i = 0; i < N && !crossing; ++i)
 			{
 				const gnode_t *n = &m->nodes[i];
-				if (i == e->a || i == e->b || vlo[i] > Maxd (za, zb) + 380 || vhi[i] < Mind (za, zb) - 200)
+				if (i == e->a || i == e->b || e->fused || vlo[i] > Maxd (za, zb) + 380 || vhi[i] < Mind (za, zb) - 200)
 					continue;
 				crossing = SegDist2D (n->x, n->y, a->x, a->y, b->x, b->y) < n->reff * (n->macro_kind ? 1.1 : 1.0) + 100;
 			}
@@ -1443,6 +1489,19 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 		else
 			n->theta = 0;
 	}
+	// the fused pair: with the final orientations known, slide the two halls together until their real walls interpenetrate by ~20 %
+	if (P->macro_mode > 0)
+		for (int k = 0; k < m->nedges; ++k)
+		{
+			const gedge_t *e = &m->edges[k];
+			if (!e->fused)
+				continue;
+			gnode_t		*a = &m->nodes[e->a], *b = &m->nodes[e->b];
+			const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, phi = GAtan2 (dy, dx);
+			const double ra = RadiusAt (a, phi), rb = RadiusAt (b, phi + G_PI), want = 0.80 * (ra + rb);
+			const double move = (d - want) * 0.5; // positive: pull together, negative: push apart
+			a->x += dx / d * move, a->y += dy / d * move, b->x -= dx / d * move, b->y -= dy / d * move;
+		}
 	// vertical: centre the rooms' span in the region
 	double zlo = 1e18, zhi = -1e18;
 	for (int i = 0; i < N; ++i)
@@ -1494,7 +1553,7 @@ static double LayoutPenalty (const gmission_t *m, const gparams_t *P)
 		{
 			if (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240)
 				continue;
-			const double d = Hyp2 (m->nodes[i].x - m->nodes[j].x, m->nodes[i].y - m->nodes[j].y), md = m->nodes[i].reff + m->nodes[j].reff + 180;
+			const double d = Hyp2 (m->nodes[i].x - m->nodes[j].x, m->nodes[i].y - m->nodes[j].y), md = Fused (m, i, j) ? 0.8 * (m->nodes[i].reff + m->nodes[j].reff) : m->nodes[i].reff + m->nodes[j].reff + 180;
 			pen += d < md ? 1000 + (md - d) : 0;
 		}
 	for (int k = 0; k < m->nedges; ++k)
@@ -1507,7 +1566,7 @@ static double LayoutPenalty (const gmission_t *m, const gparams_t *P)
 		for (int i = 0; i < N; ++i)
 		{
 			const gnode_t *n = &m->nodes[i];
-			if (i == e->a || i == e->b || vlo[i] > Maxd (za, zb) + 380 || vhi[i] < Mind (za, zb) - 200)
+			if (i == e->a || i == e->b || e->fused || vlo[i] > Maxd (za, zb) + 380 || vhi[i] < Mind (za, zb) - 200)
 				continue;
 			const double d = SegDist2D (n->x, n->y, a->x, a->y, b->x, b->y), md = n->reff * (n->macro_kind ? 1.1 : 1.0) + 200;
 			pen += d < md ? (e->kind == E_MAIN ? 1500 : 300) + (md - d) : 0;
@@ -1749,6 +1808,8 @@ typedef struct
 	int		   gallery_side;								   // rift: the long wall the gallery runs behind
 	gsock_t	   socks[6];									   // kit mount points this room asks for (macro caves only), layout frame
 	int		   nsocks;
+	double	   plates[40][3];								   // x, y, radius: terraces and decks that kit pieces and decor must keep off (macro caves)
+	int		   nplates;
 } groom_t;
 
 typedef struct
@@ -2025,6 +2086,7 @@ static void SetNoisy (gprim_t *q, double floor, double amp, double famp, double 
 }
 
 static void BuildAtrium (groomctx_t *c);
+static bool MSurface (const groomctx_t *c, double u, double v, double *zf, double *zr);
 
 // Each archetype builds its room from primitives in world (layout-frame) coordinates.
 // Small families of chipped fins share a base. Use fixed local offsets so
@@ -2701,6 +2763,7 @@ static void BuildRoom (groomctx_t *c)
 // the floor of the right level through a short corridor and a walkway spine, and every level joins the others by
 // ramps no steeper than TAN27.
 
+static double Wrap (double a);
 static void MBase (gprim_t *q, double rough)
 {
 	Noisy (q, 8 * rough, 5 * rough, 30, 1.6, 0.7);
@@ -2709,13 +2772,6 @@ static void MW (const groomctx_t *c, double u, double v, double z, double *out)
 {
 	ToWorld (c->n, u, v, out);
 	out[2] = z;
-}
-static void MSeg (groomctx_t *c, double u0, double v0, double z0, double u1, double v1, double z1)
-{
-	double a[3], b[3];
-	MW (c, u0, v0, z0, a);
-	MW (c, u1, v1, z1, b);
-	SegPush (&c->b->spines, a, b);
 }
 static void MGrow (gprim_t *q, double m)
 {
@@ -2759,7 +2815,54 @@ static void MSegW (groomctx_t *c, const double *a, const double *b)
 }
 static bool MFree (const groomctx_t *c, double x, double y, double z, double r)
 {
+	for (int i = 0; i < c->b->nplates; ++i)
+		if (Hyp2 (x - c->b->plates[i][0], y - c->b->plates[i][1]) < c->b->plates[i][2] + r)
+			return false;
 	return SpineClear (&c->b->spines, x, y, z, r) && PortalClear (c->n, x, y, r);
+}
+static void MKeep (groomctx_t *c, double x, double y, double r)
+{
+	groom_t *b = c->b;
+	if (b->nplates < 40)
+		b->plates[b->nplates][0] = x, b->plates[b->nplates][1] = y, b->plates[b->nplates][2] = r, b->nplates++;
+}
+// keep-out discs along an arc about (cx, cy)
+static void MKeepArc (groomctx_t *c, double cx, double cy, double rm, double a0, double span, double halfw)
+{
+	const int n = (int)ceil (span * rm / Maxd (1.0, halfw * 1.2)) + 1;
+	for (int i = 0; i <= n; ++i)
+	{
+		const double a = a0 + span * i / n;
+		MKeep (c, cx + GCos (a) * rm, cy + GSin (a) * rm, halfw + 24);
+	}
+}
+// A climbing strip in local coordinates: a ramp of rise h from the floor at (u, v), then a flat deck `over` long, with a walkway
+// along it. Fails (and builds nothing) when it would sit on a walkway or a doorway.
+static bool MStrip (groomctx_t *c, double u, double v, double zb, double a, double h, double w, double over, bool walk, double *foot, double *top, double *end)
+{
+	const double L = h / TAN27, len = L + over;
+	for (double d = 0; d <= len + 1; d += 60)
+	{
+		double wp[3];
+		MW (c, u + d * GCos (a), v + d * GSin (a), 0, wp);
+		if (!MFree (c, wp[0], wp[1], zb, w + 30))
+			return false;
+	}
+	MRamp (c, u, v, zb, a, h, w, over, foot, top);
+	MW (c, u + len * GCos (a), v + len * GSin (a), zb + h, end);
+	for (double d = 0; d <= len + 1; d += 60)
+	{
+		double wp[3];
+		MW (c, u + d * GCos (a), v + d * GSin (a), 0, wp);
+		MKeep (c, wp[0], wp[1], w + 30);
+	}
+	if (walk)
+	{
+		MSegW (c, foot, top);
+		if (over > 0)
+			MSegW (c, top, end);
+	}
+	return true;
 }
 // First free floor spot (radius r at height z) among local candidates (u, v as fractions of rx, ry); the socket is added there.
 static bool SockAtFree (groomctx_t *c, int kind, const double (*uv)[2], int n, double z, double r, double yaw_local, double zoff)
@@ -2776,6 +2879,94 @@ static bool SockAtFree (groomctx_t *c, int kind, const double (*uv)[2], int n, d
 	}
 	return false;
 }
+
+// Round 5: every macro hall is composed from several heavily intersecting lobes, so no hall reads as one primitive. Three to five
+// off-axis cavities (rotated ellipsoids, tilted chimneys) on staggered floors, smooth-unioned into the archetype. A private stream
+// keyed by room id; every lobe keeps inside the region and clear of the other halls.
+static bool LobeFits (const gmission_t *m, const gnode_t *n, const gparams_t *P, double x, double y, double ext, double zlo, double zhi)
+{
+	if (fabs (x) + ext > P->half[0] - 112 || fabs (y) + ext > P->half[1] - 112)
+		return false;
+	// a lobe's air has its own floor: it must never swallow the floor of a connector, so it keeps off every doorway's outward run
+	for (int k = 0; k < n->nportals; ++k)
+	{
+		const gportal_t *p = &n->portals[k];
+		const double	 far_end[2] = {p->pos[0] - p->dir[0] * 1100, p->pos[1] - p->dir[1] * 1100};
+		if (SegDist2D (x, y, p->pos[0], p->pos[1], far_end[0], far_end[1]) < ext + 260)
+			return false;
+	}
+	for (int j = 0; j < m->nnodes; ++j)
+	{
+		const gnode_t *o = &m->nodes[j];
+		if (j == n->id || Fused (m, n->id, j))
+			continue;
+		double lo, hi;
+		NodeZ (o, &lo, &hi);
+		if (zlo > hi + 60 || zhi < lo - 60)
+			continue;
+		if (Hyp2 (x - o->x, y - o->y) < ext + o->reff * 0.9 + 40)
+			return false;
+	}
+	return true;
+}
+static void MacroCompoundLobes (groomctx_t *c)
+{
+	const gnode_t *n = c->n;
+	if (c->P->macro_mode <= 0)
+		return;
+	grng_t		 L = Rng (Hash32 (c->P->seed, 0x4c4f4200u + (uint32_t)n->id));
+	const double rx = c->rx, ry = c->ry, H = c->H, z0 = c->z0, rough = c->P->rough;
+	const int	 count = Ri (&L, 3, 5);
+	const double floors[3] = {z0, z0 + 72, z0 + 136};
+	for (int i = 0; i < count; ++i)
+	{
+		const bool	 chimney = i == count - 1;
+		const double side = i & 1 ? 1.0 : -1.0, off = Rr (&L, 0.38, 0.72);
+		double		 lu = i % 3 == 2 ? side * off * rx : Rr (&L, -0.4, 0.4) * rx, lv = i % 3 == 2 ? Rr (&L, -0.3, 0.3) * ry : side * off * ry;
+		double		 lrx = Rr (&L, 0.42, 0.76) * rx, lry = Rr (&L, 0.42, 0.76) * ry, lh = Rr (&L, 0.48, 0.92) * H;
+		const double yaw = Rr (&L, -0.9, 0.9), lean = Rr (&L, 15, 30) * G_PI / 180, dir = Rf (&L) * G_TAU, k = Rr (&L, 64, 96);
+		const int	 fi = i == 0 ? 0 : Ri (&L, 0, 2);
+		const double zf = floors[fi];
+		double		 w[3];
+		bool		 ok = false;
+		for (int tries = 0; tries < 4 && !ok; ++tries)
+		{
+			MW (c, lu, lv, 0, w);
+			ok = LobeFits (c->m, n, c->P, w[0], w[1], Maxd (lrx, lry), zf, zf + lh);
+			if (!ok)
+				lu *= 0.82, lv *= 0.82, lrx *= 0.85, lry *= 0.85;
+		}
+		if (!ok)
+			continue;
+		if (!chimney)
+			SetNoisy (Ell (c->prims, 0, w[0], w[1], zf + 0.2 * lh, lrx, lry, 0.8 * lh, n->theta + yaw), zf, 14 * rough, 16 * rough, k);
+		else
+		{
+			// a tilted vault: from inside the hall up into an overhang, leaning off vertical
+			const double len = Rr (&L, 0.5, 0.75) * H, r1 = Rr (&L, 0.16, 0.26) * Mind (rx, ry);
+			const double a[3] = {w[0], w[1], z0 + 0.3 * H};
+			double		 b[3] = {a[0] + GCos (dir) * GSin (lean) * len, a[1] + GSin (dir) * GSin (lean) * len, a[2] + GCos (lean) * len};
+			if (b[2] > c->P->half[2] - 96 || !LobeFits (c->m, n, c->P, b[0], b[1], r1, a[2], b[2]))
+				continue;
+			gprim_t *q = Cone (c->prims, 0, a, b, r1, 0.6 * r1);
+			Noisy (q, 14 * rough, 0, k, 1, 1);
+		}
+		// a raised floor gets a ramp up from the hall, when the ground there is open
+		if (!chimney && fi > 0)
+		{
+			const double h = zf - z0, e = Mind (lrx, lry), len = Hyp2 (lu, lv) + 1e-6;
+			const double tu = -lu / len, tv = -lv / len, a_out = GAtan2 (lv, lu), Lr = h / TAN27;
+			const double bu = lu + tu * (0.45 * e + Lr), bv = lv + tv * (0.45 * e + Lr);
+			double		 sf, sr, sf2, sr2;
+			if (MSurface (c, bu, bv, &sf, &sr) && fabs (sf - z0) < 1 && MSurface (c, lu + tu * 0.45 * e, lv + tv * 0.45 * e, &sf2, &sr2))
+			{
+				double foot[3], top[3], end[3];
+				MStrip (c, bu, bv, z0, a_out, h, 70, 40, true, foot, top, end);
+			}
+		}
+	}
+}
+
 static void MacroSockets (groomctx_t *c)
 {
 	const gnode_t *n = c->n;
@@ -2961,6 +3152,24 @@ static void MacroTerrace (groomctx_t *c, double (*to)[3])
 	MSegW (c, b2, t2);
 	MSegW (c, t2, e2);
 	MSegW (c, e2, C0);
+	// round 5: a fourth, high balcony off the high chamber's flank, climbed by a ramp from its floor, and rock benches that jut
+	// into the step drops at half height
+	{
+		double foot[3], top[3], end[3];
+		const double w = Mind (74, 0.2 * ry);
+		for (int i = 0; i < 2; ++i)
+		{
+			const int sd = i ? -1 : 1;
+			if (MStrip (c, 0.70 * rx, -sd * 0.15 * ry, zC, sd * G_PI / 2, 84, w, Maxd (60.0, 0.78 * ry - 165), true, foot, top, end))
+			{
+				MSegW (c, C0, foot);
+				break;
+			}
+		}
+		const double bw2 = Mind (70, 0.14 * ry);
+		MStrip (c, cut1 - 150, 0.68 * ry, zA, 0, 60, bw2, 40, false, foot, top, end);
+		MStrip (c, cut2 - 150, -0.68 * ry, z0, 0, 60, bw2, 40, false, foot, top, end);
+	}
 	MCore (c, 0, 0, z0);
 	Spot (c->b, B0[0], B0[1], z0);
 	for (int k = 0; k < n->nportals; ++k)
@@ -3021,51 +3230,41 @@ static void MacroCathedral (groomctx_t *c, double (*to)[3])
 		MW (c, 0.36 * i * rx, -hvw * 0.98, 0, w);
 		SetNoisy (Ell (c->prims, 0, w[0], w[1], z0 - 0.1 * h, Mind (0.11 * rx, 260), 0.2 * ry, 1.1 * h, n->theta), z0, 14 * rough, 16 * rough, 50);
 	}
-	// Elevated catwalk along the wall with the freer run: a solid shelf, a ramp up at one end and a ramp down at the other.
-	// It takes the largest stretch of that wall clear of every doorway, ramps included.
-	const double L = 128 / TAN27, rw = Mind (100, 0.15 * ry), gate = 160;
-	double		 core[3];
+	// Broad nave terraces (round 5): a mid bench and an upper gallery on staggered sides, and an apse dais at one end. Each is a ramp
+	// then a long flat deck, placed where no doorway or walkway runs. Core first, so the walkways know where they join.
+	double core[3];
 	MW (c, 0, 0, z0, core);
-	double best = 0, g0 = 0, g1 = 0, sbest = 1;
-	for (int sd = -1; sd <= 1; sd += 2)
 	{
-		double us[GMAX_PORTALS + 2];
-		int	   nu = 0;
-		us[nu++] = -0.9 * rx - gate;
-		for (int k = 0; k < n->nportals; ++k)
-		{
-			double u, v;
-			ToLocal (n, n->portals[k].inner[0], n->portals[k].inner[1], &u, &v);
-			if (v * sd > 0.2 * ry)
+		const double w = Mind (110, 0.2 * ry), wd = Mind (150, 0.28 * ry);
+		double		 foot[3], top[3], end[3];
+		const int	 sd[4] = {1, -1, 1, -1}, dr[4] = {1, -1, -1, 1};
+		int			 mid_side = 0;
+		for (int i = 0; i < 4; ++i) // mid bench z0 + 68
+			if (MStrip (c, -dr[i] * 0.72 * rx, sd[i] * 0.58 * ry, z0, dr[i] > 0 ? 0 : G_PI, 68, w, 0.42 * rx, true, foot, top, end))
 			{
-				int j = nu++;
-				for (; j > 1 && us[j - 1] > u; --j)
-					us[j] = us[j - 1];
-				us[j] = u;
+				MSegW (c, core, foot);
+				mid_side = sd[i];
+				break;
+			}
+		for (int i = 0; i < 4; ++i) // upper gallery z0 + 136, opposite side first
+		{
+			const int j = (i + 1) % 4, side = mid_side ? -mid_side : sd[j]; // the other flank
+			const int dd = dr[j] * (i & 1 ? 1 : -1);
+			if (MStrip (c, -dd * 0.66 * rx, side * 0.58 * ry, z0, dd > 0 ? 0 : G_PI, 136, w, 0.34 * rx, true, foot, top, end))
+			{
+				MSegW (c, core, foot);
+				break;
 			}
 		}
-		us[nu++] = 0.9 * rx + gate;
-		for (int i = 0; i + 1 < nu; ++i)
-			if (us[i + 1] - us[i] - 2 * gate > best)
-				best = us[i + 1] - us[i] - 2 * gate, g0 = us[i] + gate, g1 = us[i + 1] - gate, sbest = sd;
-	}
-	const bool shelf = best >= 2 * L + 300;
-	const double vc = 0.62 * ry * sbest;
-	if (shelf)
-	{
-		const double u0 = g0 + L, u1 = g1 - L;
-		double		 w[3];
-		MW (c, (u0 + u1) / 2, 0.66 * ry * sbest, 0, w);
-		gprim_t *sh = Box (c->prims, 2, w[0], w[1], z0 + 64, (u1 - u0) / 2, 0.24 * ry, 64, n->theta, 0, 0);
-		sh->mat = M_FILL, sh->structural = true;
-		double b1[3], t1[3], b2[3], t2[3];
-		MRamp (c, u0 - L, vc, z0, 0, 128, rw, 0, b1, t1);
-		MRamp (c, u1 + L, vc, z0, G_PI, 128, rw, 0, b2, t2);
-		MSegW (c, core, b1);
-		MSegW (c, b1, t1);
-		MSeg (c, u0, vc, z0 + 128, u1, vc, z0 + 128);
-		MSegW (c, t2, b2);
-		MSegW (c, b2, core);
+		for (int i = 0; i < 2; ++i) // apse dais z0 + 56
+		{
+			const int e = i ? -1 : 1;
+			if (MStrip (c, e * 0.5 * rx, 0, z0, e > 0 ? 0 : G_PI, 56, wd, Maxd (120.0, 0.36 * rx - 110), true, foot, top, end))
+			{
+				MSegW (c, core, foot);
+				break;
+			}
+		}
 	}
 	MCore (c, 0, 0, z0);
 	Spot (c->b, core[0], core[1], z0);
@@ -3140,15 +3339,101 @@ static void MacroWell (groomctx_t *c, double (*to)[3])
 	}
 	// rim walkway: a ring of spines
 	enum { RING = 16 };
-	double ring[RING][3];
-	for (int i = 0; i < RING; ++i)
+	// round 5: a raised overlook deck (z0 + 104) in the widest stretch of the rim free of doorways and sump ramps, climbed by an
+	// arc ramp at each end. The ring walks over it instead of under it.
+	const double ztop = z0 + 104, rin_o = rs + 36, rout_o = Rw + 30, rm_o = (rin_o + rout_o) / 2;
+	const double ramp_a = (ztop - z0) / (TAN27 * rin_o);
+	bool		 win = false;
+	double		 aw = 0, span_o = 0;
 	{
-		const double a = i * G_TAU / RING;
-		ring[i][0] = n->x + GCos (a) * rring, ring[i][1] = n->y + GSin (a) * rring, ring[i][2] = z0;
+		double ob[GMAX_PORTALS + 2][2];
+		int	   no = 0;
+		for (int k = 0; k < n->nportals; ++k)
+			ob[no][0] = Wrap (n->portals[k].phi), ob[no++][1] = 0.45;
+		for (int i = 0; i < 2; ++i)
+			ob[no][0] = Wrap (n->theta + a_r + i * G_PI), ob[no++][1] = 0.5;
+		for (int i = 1; i < no; ++i)
+			for (int j = i; j > 0 && ob[j - 1][0] > ob[j][0]; --j)
+			{
+				const double t0 = ob[j][0], t1 = ob[j][1];
+				ob[j][0] = ob[j - 1][0], ob[j][1] = ob[j - 1][1], ob[j - 1][0] = t0, ob[j - 1][1] = t1;
+			}
+		double best = 0, mid_a = 0;
+		for (int i = 0; i < no; ++i)
+		{
+			const int	 j = (i + 1) % no;
+			const double lo = ob[i][0] + ob[i][1], hi = ob[j][0] - ob[j][1] + (j == 0 ? G_TAU : 0.0);
+			if (hi - lo > best)
+				best = hi - lo, mid_a = (lo + hi) / 2;
+		}
+		const double need = 2 * ramp_a + 0.6;
+		if (best >= need)
+		{
+			span_o = Mind (1.75, best - 2 * ramp_a);
+			aw = mid_a - (2 * ramp_a + span_o) / 2;
+			win = true;
+		}
 	}
-	for (int i = 0; i < RING; ++i)
-		SegPush (&c->b->spines, ring[i], ring[(i + 1) % RING]);
+	double ringp[RING + 8][3];
+	int	   nring = 0;
+	if (!win)
+	{
+		for (int i = 0; i <= RING; ++i)
+		{
+			const double a = i * G_TAU / RING;
+			ringp[nring][0] = n->x + GCos (a) * rring, ringp[nring][1] = n->y + GSin (a) * rring, ringp[nring++][2] = z0;
+		}
+	}
+	else
+	{
+		const double tot = 2 * ramp_a + span_o, ae = aw + tot;
+		const int	 steps = (int)ceil ((G_TAU - tot) / (G_TAU / RING));
+		for (int i = 0; i <= steps; ++i)
+		{
+			const double a = ae + (G_TAU - tot) * i / steps;
+			ringp[nring][0] = n->x + GCos (a) * rring, ringp[nring][1] = n->y + GSin (a) * rring, ringp[nring++][2] = z0;
+		}
+		const double wa[3] = {aw + ramp_a, aw + ramp_a + span_o, ae};
+		const double wz[3] = {ztop, ztop, z0};
+		for (int i = 0; i < 3; ++i)
+			ringp[nring][0] = n->x + GCos (wa[i]) * rring, ringp[nring][1] = n->y + GSin (wa[i]) * rring, ringp[nring++][2] = wz[i];
+		gprim_t *q;
+		q = Arc (c->prims, 2, n->x, n->y, rin_o, rout_o, aw, ramp_a, z0, ztop, z0 - 40, z0 - 40);
+		q->structural = true;
+		q = Arc (c->prims, 2, n->x, n->y, rin_o, rout_o, aw + ramp_a, span_o, ztop, ztop, z0 - 40, z0 - 40);
+		q->structural = true;
+		q = Arc (c->prims, 2, n->x, n->y, rin_o, rout_o, aw + ramp_a + span_o, ramp_a, ztop, z0, z0 - 40, z0 - 40);
+		q->structural = true;
+		MKeepArc (c, n->x, n->y, rm_o, aw, tot, (rout_o - rin_o) / 2 + 10);
+	}
+	SegChain (&c->b->spines, (const double (*)[3])ringp, nring);
 	double core[3] = {n->x, n->y, zs};
+	if (c->P->macro_mode > 0)
+	{
+		// a mid-sump crescent terrace (round 5): flat at half the drop, ~170 degrees across one side of the bowl, stepping down to the
+		// sump floor at both ends. Where it overlaps a sump ramp the higher ramp wins.
+		const double zm = z0 - sump_drop * 0.48, rin_c = Maxd (rs - 150, 0.45 * rs), rm_c = (rin_c + rs) / 2, span_c = 2.97, arc_end = 0.7;
+		const double a_s = n->theta + a_r + G_PI / 2 - span_c / 2;
+		gprim_t		*q;
+		q = Arc (c->prims, 2, n->x, n->y, rin_c, rs + 14, a_s, arc_end, zs, zm, zs - 40, zs - 40);
+		q->structural = true;
+		q = Arc (c->prims, 2, n->x, n->y, rin_c, rs + 14, a_s + arc_end, span_c - 2 * arc_end, zm, zm, zs - 40, zs - 40);
+		q->structural = true;
+		q = Arc (c->prims, 2, n->x, n->y, rin_c, rs + 14, a_s + span_c - arc_end, arc_end, zm, zs, zs - 40, zs - 40);
+		q->structural = true;
+		const double pa[5] = {0, arc_end, span_c / 2, span_c - arc_end, span_c};
+		const double pz[5] = {zs, zm, zm, zm, zs};
+		double		 prev[3] = {n->x + GCos (a_s) * rm_c, n->y + GSin (a_s) * rm_c, zs};
+		SegPush (&c->b->spines, core, prev);
+		for (int i = 1; i < 5; ++i)
+		{
+			const double pt[3] = {n->x + GCos (a_s + pa[i]) * rm_c, n->y + GSin (a_s + pa[i]) * rm_c, pz[i]};
+			SegPush (&c->b->spines, prev, pt);
+			memcpy (prev, pt, sizeof (pt));
+		}
+		SegPush (&c->b->spines, prev, core);
+		MKeepArc (c, n->x, n->y, rm_c, a_s, span_c, (rs - rin_c) / 2 + 10);
+	}
 	for (int i = 0; i < 2; ++i)
 	{
 		const double ang = n->theta + a_r + i * G_PI;
@@ -3247,6 +3532,49 @@ static void MacroChasm (groomctx_t *c, double (*to)[3])
 	MSegW (c, mid, tb2);
 	MSegW (c, tb2, tt2);
 	MSegW (c, tt2, be);
+	// round 5: the trench walls step down. A stair of two ramps and a half-height bench climbs each wall, in opposite directions, and
+	// one bank carries a raised overlook ledge
+	{
+		const double zb = z0 - 0.48 * drop, h1 = zb - zt, h2 = z0 - zb, wwid = 50;
+		for (int sg = -1; sg <= 1; sg += 2)
+		{
+			const double uc = sg * (ut - 40), v0 = -sg * (0.62 * ry - 34), a = sg * G_PI / 2, L1 = h1 / TAN27 + 70;
+			double		 f1[3], t1[3], f2[3], t2[3];
+			MRamp (c, uc, v0, zt, a, h1, wwid, 70, f1, t1);
+			MRamp (c, uc, v0 + sg * L1, zb, a, h2, wwid, 0, f2, t2);
+			double bench[3], join[3];
+			MW (c, uc, v0 + sg * L1, zb, bench);
+			MW (c, ub * sg, v0 + sg * (L1 + h2 / TAN27), z0, join);
+			MSegW (c, mid, f1);
+			MSegW (c, f1, t1);
+			MSegW (c, t1, bench);
+			MSegW (c, bench, t2);
+			MSegW (c, t2, join);
+			double ju[3];
+			MW (c, ub * sg, 0, z0, ju);
+			MSegW (c, join, ju);
+			double wp[3];
+			for (int i = 0; i <= 6; ++i)
+			{
+				MW (c, uc, v0 + sg * (L1 + h2 / TAN27) * i / 6.0, 0, wp);
+				MKeep (c, wp[0], wp[1], wwid + 30);
+			}
+		}
+		double foot[3], top[3], end[3];
+		const double lw = 62;
+		for (int i = 0; i < 4; ++i)
+		{
+			const int sg = i & 1 ? -1 : 1, tv = i < 2 ? 1 : -1;
+			if (MStrip (c, sg * 0.70 * rx, -tv * 0.5 * ry, z0, tv * G_PI / 2, 84, lw, Maxd (80.0, 1.2 * ry - 165 - 40), true, foot, top, end))
+			{
+				double jp[3];
+				MW (c, ub * sg, -tv * 0.5 * ry, z0, jp);
+				MSegW (c, jp, foot);
+				MSegW (c, jp, sg > 0 ? be : bw);
+				break;
+			}
+		}
+	}
 	MCore (c, -ub, 0, z0);
 	Spot (c->b, bw[0], bw[1], z0);
 	// portals meet the nearest point of the rim loop
@@ -3371,6 +3699,32 @@ static void MacroShaft (groomctx_t *c, double (*to)[3])
 		const double a = land, pt[3] = {n->x + GCos (a) * rm, n->y + GSin (a) * rm, zt};
 		SegPush (&c->b->spines, prev, pt);
 		memcpy (tip, pt, sizeof (pt));
+	}
+	// round 5: two cantilevered terrace landings stick inward from the spiral's inner edge, level with the spiral where they leave it
+	{
+		const double bl = Maxd (0.24 * Rs, 165) + 27, hits = 29 + 40;
+		for (int li = 0; li < 2; ++li)
+		{
+			const double zl = zf + (li ? 168 : 84), t = (zl - zf) / (zt - zf), at = a0 + span * t, half_a = 0.34;
+			const double rin_l = Maxd (Rs * (1 - (li ? 0.40 : 0.52)), 0.38 * Rs), r_in_sp = rin + 25;
+			bool		 ok = rin_l < rin - 50;
+			for (int sx = -1; sx <= 1 && ok; sx += 2) // clear of the split spire's blades (on the room's long axis)
+				for (int ai = 0; ai <= 4 && ok; ++ai)
+					for (int ri = 0; ri <= 2 && ok; ++ri)
+					{
+						const double aa = at - half_a + 2 * half_a * ai / 4, rr2 = rin_l + (r_in_sp - rin_l) * ri / 2;
+						double		 uu, vv;
+						ToLocal (n, n->x + GCos (aa) * rr2, n->y + GSin (aa) * rr2, &uu, &vv);
+						ok = Hyp2 (uu - sx * bl, vv) > hits;
+					}
+			if (!ok)
+				continue;
+			gprim_t *q = Arc (c->prims, 2, n->x, n->y, rin_l, r_in_sp, at - half_a, 2 * half_a, zl, zl, zl - 28, zl - 28);
+			q->structural = true;
+			const double sp[3] = {n->x + GCos (at) * rm, n->y + GSin (at) * rm, zl}, lp[3] = {n->x + GCos (at) * (rin_l + r_in_sp) / 2, n->y + GSin (at) * (rin_l + r_in_sp) / 2, zl};
+			SegPush (&c->b->spines, sp, lp);
+			MKeepArc (c, n->x, n->y, (rin_l + r_in_sp) / 2, at - half_a, 2 * half_a, (r_in_sp - rin_l) / 2 + 10);
+		}
 	}
 	Spot (c->b, tip[0], tip[1], zt);
 	Spot (c->b, c->b->core[0], c->b->core[1], zf);
@@ -3555,6 +3909,7 @@ static void BuildMacroRoom (groomctx_t *c)
 	default:
 		MacroShaft (c, to);
 	}
+	MacroCompoundLobes (c);
 	if (c->P->macro_mode > 0)
 		MacroSockets (c);
 	MacroSubBiomeDress (c);
@@ -3922,6 +4277,30 @@ static void BuildAtrium (groomctx_t *c)
 		gprim_t		*l = Ell (prims, 0, q[0], q[1], z0 + 40, lr, ly, lz, a);
 		SetNoisy (l, z0, 10 * rough, 16 * rough, 70);
 		l->scal = 1.4, l->has_ceil = true, l->ceil = z0 + 150;
+	}
+	if (P->macro_mode > 0)
+	{
+		// round 5: three bold off-axis vault lobes at mid height break the hub out of its cylinder. A private stream.
+		grng_t		 AL = Rng (Hash32 (P->seed, 0x41544c42u + (uint32_t)n->id));
+		const double a_base = Rf (&AL) * G_TAU;
+		for (int i = 0; i < 3; ++i)
+		{
+			const double a = a_base + i * G_TAU / 3 + Rr (&AL, -0.4, 0.4);
+			double		 lr = Rr (&AL, 0.52, 0.82) * RR * 0.7, off = Rr (&AL, 0.45, 0.62) * RR;
+			const double lz = Rr (&AL, 0.28, 0.42) * H, zc = z0 + Maxd (lz + 120, Rr (&AL, 0.4, 0.6) * H);
+			bool		 ok = false;
+			for (int tries = 0; tries < 4 && !ok; ++tries)
+			{
+				P2 (n, a, off, 0, q);
+				ok = LobeFits (c->m, n, P, q[0], q[1], lr, zc - lz, zc + lz);
+				if (!ok)
+					off *= 0.85, lr *= 0.85;
+			}
+			if (!ok)
+				continue;
+			gprim_t *l = Ell (prims, 0, q[0], q[1], zc, lr, lr * Rr (&AL, 0.7, 0.95), lz, a + 1.2);
+			Noisy (l, 12 * rough, 0, 72, 1, 1);
+		}
 	}
 	// moulin: debris mound, shaft in the ceiling, frozen fall
 	const double ma = Rf (R) * G_TAU, mo = Rr (R, 0, 0.1) * RR;
@@ -4598,6 +4977,75 @@ static void ThroatPrims (const gmission_t *m, const gpts_t *path, bool from_end,
 	}
 }
 
+
+// Round 5 merged chambers. A rock rib over the breach: two leaning cones from the flanks meeting in an off-centre crown,
+// high enough that the walkway underneath keeps full headroom.
+static void BreachRib (gprims_t *prims, const double *c, double ux, double uy, double vx, double vy, double half, double r, double z, int mat)
+{
+	const double crown[3] = {c[0] + ux * 0.3 * r, c[1] + uy * 0.3 * r, z + 2.25 * r + 20};
+	for (int side = -1; side <= 1; side += 2)
+	{
+		const double foot[3] = {c[0] + vx * side * half - ux * 0.2 * r * side, c[1] + vy * side * half - uy * 0.2 * r * side, z - 24};
+		Clear (Cone (prims, 1, foot, crown, 0.5 * r, 0.3 * r), mat, 20, false);
+	}
+}
+
+// Fused pair: the halls overlap, so no tunnel. Three wide vault lobes sit in the lens where their walls meet, so the opening is
+// never thinner than a pair of tunnels, and a rib arches over it.
+static void FusedBreachPrims (const gmission_t *m, const gedge_t *e, const gparams_t *P, double r, gprims_t *prims, gtunnel_t *tn, gtaken_t *taken)
+{
+	const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
+	const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, ux = dx / d, uy = dy / d, vx = -uy, vy = ux;
+	const double   phi = GAtan2 (dy, dx), ra = RadiusAt (a, phi), rb = RadiusAt (b, phi + G_PI), overlap = ra + rb - d;
+	const double   xc = (d * d + ra * ra - rb * rb) / (2 * d), hh = Clampd (sqrt (Maxd (0.0, ra * ra - xc * xc)), 1.5 * r, 0.9 * Mind (a->R * a->ay, b->R * b->ay) + 1.5 * r);
+	const double   z = a->z0, rr = 2.1 * r, rough = P->rough;
+	const double   t_c = ra - Maxd (overlap, 0.0) * 0.5;
+	const double   c[3] = {a->x + ux * t_c, a->y + uy * t_c, z};
+	for (int k = -1; k <= 1; ++k)
+	{
+		gprim_t *q = Ell (prims, 0, c[0] + vx * k * 0.5 * hh, c[1] + vy * k * 0.5 * hh, z, rr * (k ? 1.1 : 1.4), rr * (k ? 1.0 : 1.2), 2.4 * r, phi + 0.2 * k);
+		SetNoisy (q, z, 10 * rough, 10 * rough, 72);
+	}
+	BreachRib (prims, c, ux, uy, vx, vy, Maxd (hh * 0.9, 1.2 * rr), r, z, SubRib (a));
+	const gportal_t *pa = EdgePortal (a, (int)(e - m->edges)), *pb = EdgePortal (b, (int)(e - m->edges));
+	PtsPush (&tn->path, pa->inner[0], pa->inner[1], pa->inner[2]);
+	PtsPush (&tn->path, pb->inner[0], pb->inner[1], pb->inner[2]);
+	TakenPush (taken, &tn->path);
+}
+
+// Merged pair that keeps its tunnel (different floors, or a terrace/shaft): swell the tunnel into three overlapping vault
+// lobes where it is level enough, and arch a rib over the middle one.
+static void BreachLobes (const gmission_t *m, const gedge_t *e, const gparams_t *P, double r, gprims_t *prims, const gtunnel_t *tn)
+{
+	const gpts_t *path = &tn->path;
+	double		  len = 0;
+	for (int i = 0; i + 1 < path->n; ++i)
+		len += Hyp2 (path->p[i + 1][0] - path->p[i][0], path->p[i + 1][1] - path->p[i][1]);
+	const double rr = 2.1 * r, rough = P->rough;
+	if (len < 6 * rr)
+		return;
+	const double fr[3] = {0.32, 0.5, 0.68};
+	for (int i = 0; i < 3; ++i)
+	{
+		const double d = len * fr[i];
+		double		 c[3], c0[3], c1[3];
+		PathAt (path, false, d, c);
+		PathAt (path, false, d - rr, c0);
+		PathAt (path, false, d + rr, c1);
+		const double zlo = Mind (c0[2], Mind (c[2], c1[2])), zhi = Maxd (c0[2], Maxd (c[2], c1[2]));
+		if (zhi - zlo > 70 || fabs (c[0]) + rr + 96 > P->half[0] || fabs (c[1]) + rr + 96 > P->half[1] || InOtherRoom (m, e->a, e->b, c[0], c[1], rr * 1.4 + 60))
+			continue;
+		const double th = GAtan2 (c1[1] - c0[1], c1[0] - c0[0]);
+		gprim_t		*q = Ell (prims, 0, c[0], c[1], zhi, rr * 1.4, rr * (i == 1 ? 1.15 : 1.0), 2.4 * r, th);
+		SetNoisy (q, zhi, 10 * rough, 10 * rough, 72);
+		if (i == 1)
+		{
+			const double ux = GCos (th), uy = GSin (th);
+			BreachRib (prims, c, ux, uy, -uy, ux, 0.95 * rr, r, zhi, M_BASALT);
+		}
+	}
+}
+
 static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, gtaken_t *taken, gprims_t *prims, gtunnel_t *tn)
 {
 	const gedge_t	*e = &m->edges[ei];
@@ -4613,9 +5061,14 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 	const double fx = (t0[0] - s0[0]) / D, fy = (t0[1] - s0[1]) / D, lx = -fy, ly = fx;
 	const double stub = Mind (90, D * 0.15);
 	memset (tn, 0, sizeof (*tn));
+	if (P->macro_mode > 0 && e->fused)
+	{
+		FusedBreachPrims (m, e, P, r, prims, tn, taken);
+		return;
+	}
 
 	// braid: a long main tunnel becomes two intertwined strands, a hall/hallway hybrid
-	if (shape && e->kind == E_MAIN && P->braids && D > 780 && m->braids < 2 && Rf (R) < 0.6)
+	if (shape && e->kind == E_MAIN && P->braids && D > 780 && m->braids < 2 && !(P->macro_mode > 0 && e->merged) && Rf (R) < 0.6)
 	{
 		const gbraidctx_t bc = {pa, pb, {s0[0], s0[1]}, {t0[0], t0[1]}, za, zb, r, rough, stub};
 		if (BraidPrims (m, e, P, R, taken, &bc, prims, tn))
@@ -4959,6 +5412,8 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 				ThroatPrims (m, &tn->path, end != 0, r, rough, prims);
 				tn->throat += prims->n > before;
 			}
+	if (P->macro_mode > 0 && e->merged)
+		BreachLobes (m, e, P, r, prims, tn);
 	SegsToSpines (&tn->spines, prims, 0);
 	TakenPush (taken, &tn->path);
 }
@@ -5383,9 +5838,10 @@ static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, co
 	for (int i = 0; i < prims->n; ++i)
 		if (prims->v[i].noisy)
 			max_amp = Maxd (max_amp, prims->v[i].amp + prims->v[i].famp);
-	gblocks_t L;
-	BlockLists (G, prims, warp_amp, &L);
-	const double margin = max_amp + warp_amp + 64;
+	const double macro_warp = noise && P->macro_mode > 0 ? 105.0 * P->warp : 0; // round 5: coarse second octave, so rooms stop reading as primitives
+	gblocks_t	 L;
+	BlockLists (G, prims, warp_amp + macro_warp, &L);
+	const double margin = max_amp + warp_amp + macro_warp + 64;
 	const size_t N = (size_t)G->nx * G->ny * G->nz;
 	uint8_t		*floor_bit = (uint8_t *)calloc (N, 1), *facw = (uint8_t *)calloc (N, 1), *scw = (uint8_t *)calloc (N, 1);
 
@@ -5438,7 +5894,27 @@ static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, co
 											w[2] = VNoise (g, p[0] * s, p[1] * s, p[2] * s + 2.7) * warp_amp * 0.35;
 										}
 									}
-									const double pw[3] = {p[0] + w[0], p[1] + w[1], p[2] + w[2]};
+									double		 wm[3] = {0, 0, 0}; // macro octave: tapers to nothing within 200 u of the region wall
+									if (macro_warp > 0)
+									{
+										const double sm = 1.0 / 760;
+										const double edge = Mind (Mind (P->half[0] - fabs (p[0]), P->half[1] - fabs (p[1])), P->half[2] - fabs (p[2])) / 200.0;
+										double		 dt = 1e9; // distance to the nearest connector tunnel
+										for (int a = 0; a < nl; ++a)
+										{
+											const gprim_t *q = &prims->v[lst[a]];
+											if (q->conn && q->stage == 0)
+												dt = Mind (dt, PrimSd (g, p, q));
+										}
+										const double ft = Clampd ((dt - 30) / 270.0, 0.0, 1.0), e1c = Clampd (edge, 0.0, 1.0);
+										const double tp = e1c * e1c * (3 - 2 * e1c) * ft * ft * (3 - 2 * ft);
+										wm[0] = VNoise (g, p[0] * sm + 11.7, p[1] * sm + 3.1, p[2] * sm) * macro_warp * tp;
+										wm[1] = VNoise (g, p[0] * sm + 1.9, p[1] * sm + 17.3, p[2] * sm + 6.4) * macro_warp * tp;
+										wm[2] = VNoise (g, p[0] * sm + 8.8, p[1] * sm + 4.6, p[2] * sm + 13.9) * macro_warp * 0.5 * tp;
+									}
+									const double pw[3] = {p[0] + w[0] + wm[0], p[1] + w[1] + wm[1], p[2] + w[2] + wm[2]};
+									const double ptw[3] = {p[0] + w[0], p[1] + w[1], p[2] + w[2]}; // fine octave only
+									const double pt[3] = {p[0] + w[0] + 0.25 * wm[0], p[1] + w[1] + 0.25 * wm[1], p[2] + w[2]}; // tunnels bend sideways only: headroom stays
 									// mostly dips: basins, no humps across walkways
 									const double nf =
 										noise ? Mind (0.2, VNoise (g, p[0] / 150, p[1] / 150, 3.3) * 0.8 + VNoise (g, p[0] / 56, p[1] / 56, 7.1) * 0.35 - 0.15)
@@ -5451,7 +5927,7 @@ static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, co
 										const gprim_t *q = &prims->v[lst[a]];
 										if (q->stage != 0)
 											continue;
-										double dw = PrimSd (g, q->noisy ? pw : p, q) + (q->noisy ? q->amp * n1 : 0);
+										double dw = PrimSd (g, q->noisy ? (macro_warp > 0 && (q->type == GP_TUBE || q->type == GP_OTUBE) ? pt : macro_warp > 0 && !q->mwarp ? ptw : pw) : p, q) + (q->noisy ? q->amp * n1 : 0);
 										if (q->has_ceil)
 											dw = SMax (dw, p[2] - q->ceil - (q->noisy ? q->amp * 0.4 * n1 : 0), 56);
 										double df = -1e9;
@@ -6110,10 +6586,14 @@ static gcave_t *CaveLayoutRank (const terrain_t *t, const int relief[RELIEF_PARA
 		groomctx_t	   ctx = {0};
 		ctx.m = m, ctx.n = n, ctx.P = &c->P, ctx.R = &RR, ctx.prims = &c->room_prims, ctx.b = &c->rooms[i];
 		ctx.rx = n->R * n->ax, ctx.ry = n->R * n->ay, ctx.H = n->H, ctx.z0 = n->z0;
+		const int first_prim = c->room_prims.n;
 		if (n->arche == A_ATRIUM)
 			BuildAtrium (&ctx);
 		else
 			BuildRoom (&ctx);
+		if (n->macro_kind)
+			for (int k = first_prim; k < c->room_prims.n; ++k)
+				c->room_prims.v[k].mwarp = true;
 	}
 
 	// Anchors sit on the room's walkways, nearest its core: walkways are kept clear of landmarks, blocks and
@@ -6488,6 +6968,9 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 	t->plan->macro_mode = c->P.macro_mode;
 	memset (t->plan->macro_rooms, 0, sizeof (t->plan->macro_rooms));
 	memset (t->plan->macro_tunnels, 0, sizeof (t->plan->macro_tunnels));
+	t->plan->macro_merged = 0;
+	for (int i = 0; i < c->m.nedges; ++i)
+		t->plan->macro_merged += c->m.edges[i].merged;
 	for (int i = 0; i < c->m.nedges; ++i)
 		t->plan->macro_tunnels[0] += tunnels[i].helix, t->plan->macro_tunnels[1] += tunnels[i].stepdrop, t->plan->macro_tunnels[2] += tunnels[i].throat;
 	for (int i = 0; i < c->m.nnodes; ++i)
@@ -6569,7 +7052,7 @@ static int CollectSocks (const gcave_t *c, gsock_t *out, int cap)
 		for (int k = 0, gates = 0; k < n->nportals && gates < 2; ++k)
 		{
 			const gportal_t *p = &n->portals[k];
-			if (p->kind != E_MAIN || p->arrival)
+			if (p->kind != E_MAIN || p->arrival || c->m.edges[p->edge].merged) // a merged breach stays an open natural opening
 				continue;
 			// a few units inside the doorway, +X along the passage into the room (the portal's dir points inward)
 			if (count < cap)
@@ -6677,8 +7160,12 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 	gtaken_t  taken = {0};
 	for (int e = 0; e < m->nedges; ++e)
 	{
-		grng_t R = Rng (AttemptSeed (P, 5000 + e));
+		grng_t	  R = Rng (AttemptSeed (P, 5000 + e));
+		const int first_conn = prims.n;
 		TunnelPrims (m, e, P, &R, &taken, &prims, &tunnels[e]);
+		if (P->macro_mode > 0)
+			for (int k = first_conn; k < prims.n; ++k)
+				prims.v[k].conn = true;
 	}
 #ifdef DEBUG_TUNNEL
 	for (int e = 0; e < m->nedges; ++e)
