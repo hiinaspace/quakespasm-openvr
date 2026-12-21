@@ -56,9 +56,10 @@ waitfor A 'Next: arms'
 waitfor B 'Next: arms'
 waitfor server "broke Santa's chainsaw"
 send A noclip
-echo 'giant_goto repair 1 1' > "$t/in"
-sleep 2
-echo 'giant_goto repair 1 1' > "$t/in"
+for _ in {1..12}; do # Santa keeps moving: stay with the cross
+    echo 'giant_goto repair 1 1' > "$t/in"
+    sleep .4
+done
 waitfor server 'repaired 1'
 echo 'giant_defeat' > "$t/in"
 for who in A B; do

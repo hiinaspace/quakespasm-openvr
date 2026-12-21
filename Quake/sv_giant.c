@@ -80,7 +80,8 @@ static const struct
 };
 #define DUEL_WEAK	 8
 #define DUEL_BEACONS 3
-#define DUEL_ITEMS	 16
+#define DUEL_ITEMS	 24
+#define DUEL_PIECES	 10
 #define NUM_WEAK	 (giant.duel ? DUEL_WEAK : (int)countof (giant_weak_spots))
 
 // A model as its file has it, and its vertices in the world at world_time.
@@ -110,7 +111,7 @@ static struct
 	qboolean active;
 	qboolean finale;
 	qboolean rig, duel;
-	edict_t *santa, *repair[4], *shots[9], *beacon[DUEL_BEACONS], *item[DUEL_ITEMS];
+	edict_t *santa, *repair[4], *shots[9], *beacon[DUEL_BEACONS], *item[DUEL_ITEMS], *piece[DUEL_PIECES];
 	int		 repair_vert[4], item_vert[3];
 	int		 sky_sent[MAX_SCOREBOARD]; // the skybox each client has: 0 its map's, 1 both cached, 2 the reveal
 	float	 sky_haze;
@@ -147,6 +148,9 @@ static struct
 	weak_t	 weak[MAX_WEAK];
 	int		 total_hits;
 } giant;
+
+int giant_pmove;
+static void Solid_Free (void);
 
 static void Giant_Free (void)
 {
@@ -781,6 +785,7 @@ static void Titan_ShowLifts (int phase)
 	}
 }
 
+#include "titan_solid.inc"
 #include "titan_rig.inc"
 #include "titan_duel.inc"
 
@@ -943,6 +948,7 @@ void SV_Giant_Frame (void)
 
 void SV_Giant_NewMap (void)
 {
+	Solid_Free ();
 	Giant_Free ();
 }
 
@@ -1075,6 +1081,7 @@ void SV_Giant_RestoreFinale (void)
 	memset (giant.repair, 0, sizeof (giant.repair));
 	memset (giant.beacon, 0, sizeof (giant.beacon));
 	memset (giant.item, 0, sizeof (giant.item));
+	memset (giant.piece, 0, sizeof (giant.piece));
 	memset (giant.sky_sent, 0, sizeof (giant.sky_sent));
 	memset (giant.sky, 0, sizeof (giant.sky));
 	memset (giant.shots, 0, sizeof (giant.shots));
@@ -1090,7 +1097,7 @@ void SV_Giant_RestoreFinale (void)
 			giant.ent = e;
 		else if (giant.duel && !strcmp (classname, "duel_air") && e->v.impulse >= 0 && e->v.impulse < countof (giant.sky))
 			giant.sky[(int)e->v.impulse] = e;
-		else if (giant.duel && !strcmp (classname, "duel_preview") && e->v.impulse >= 0 && e->v.impulse < countof (giant.shots))
+		else if (giant.duel && !strcmp (classname, "duel_shot") && e->v.impulse >= 0 && e->v.impulse < countof (giant.shots))
 			giant.shots[(int)e->v.impulse] = e;
 		else if (giant.duel && !strcmp (classname, "duel_santa"))
 			giant.santa = e;
@@ -1100,6 +1107,8 @@ void SV_Giant_RestoreFinale (void)
 			giant.beacon[(int)e->v.impulse] = e;
 		else if (giant.duel && !strcmp (classname, "duel_item") && e->v.impulse >= 0 && e->v.impulse < countof (giant.item))
 			giant.item[(int)e->v.impulse] = e;
+		else if (giant.duel && !strcmp (classname, "duel_piece") && e->v.impulse >= 0 && e->v.impulse < countof (giant.piece))
+			giant.piece[(int)e->v.impulse] = e;
 		else if (giant.rig && !strcmp (classname, "rig_palm"))
 			giant.palm = e;
 		else if (!strcmp (classname, "giant_weakpoint"))
@@ -1117,6 +1126,8 @@ void SV_Giant_RestoreFinale (void)
 			giant.active = giant.active && giant.beacon[i];
 		for (int i = 0; i < countof (giant.item); ++i)
 			giant.active = giant.active && giant.item[i];
+		for (int i = 0; i < countof (giant.piece); ++i)
+			giant.active = giant.active && giant.piece[i];
 	}
 	for (int i = 0; !giant.rig && !giant.duel && i < TITAN_DECKS; ++i)
 		giant.active = giant.active && giant.decks[i].ent != NULL;
@@ -1306,7 +1317,20 @@ static void SV_Giant_Info_f (void)
 		Con_Printf ("rig: phase %.0f drill %.0f hand %.0f %.0f %.0f\n", giant.ent->v.frags, giant.ent->v.armorvalue,
 					giant.palm->v.origin[0], giant.palm->v.origin[1], giant.palm->v.origin[2]);
 	else if (giant.duel)
+	{
 		Con_Printf ("duel: stage %.0f Santa pose %.0f\n", giant.ent->v.frags, giant.santa->v.frame);
+		solid_rider_t riders[MAX_SCOREBOARD];
+		Solid_Mount (riders);
+		for (int i = 0; i < svs.maxclients; ++i)
+		{
+			const edict_t *p = Titan_Player (i);
+			vec3_t		   way;
+			if (p)
+				Con_Printf ("duel: player %d at %.0f %.0f %.0f, %.1f inside, on %s %d, health %.0f, rockets %.0f\n", i + 1, p->v.origin[0], p->v.origin[1],
+							p->v.origin[2], Solid_Depth (p->v.origin, p->v.mins, p->v.maxs, way), riders[i].body < 0 ? "no mech" : riders[i].body ? "Santa" : "Titan",
+							riders[i].body < 0 ? 0 : riders[i].part, p->v.health, p->v.ammo_rockets);
+		}
+	}
 	else if (giant.finale)
 	{
 		Con_Printf ("titan: phase %d\n", Titan_Phase ());
@@ -1337,8 +1361,18 @@ static void SV_Giant_Aim_f (void)
 		const vec3_t receiver = RIG_RECEIVER;
 		VectorCopy (receiver, target);
 	}
-	else if (giant.duel && w >= 10 && w < 14) // 10-13 the repair points, 20-35 the pickups
+	else if (giant.duel && w >= 10 && w < 14) // 10-13 the repair points, 20 and up the pickups
 		VectorCopy (giant.repair[w - 10]->v.origin, target);
+	else if (giant.duel && w == 50) // a pod in flight
+	{
+		const edict_t *pod = NULL;
+		for (int i = 0; !pod && i < DUEL_SHOTS; ++i)
+			if (giant.shots[i]->v.modelindex && giant.shots[i]->v.weapon == DUEL_SWARM)
+				pod = giant.shots[i];
+		if (!pod)
+			goto done;
+		VectorCopy (pod->v.origin, target);
+	}
 	else if (giant.duel && w >= 20 && w < 20 + DUEL_ITEMS)
 		VectorCopy (giant.item[w - 20]->v.origin, target);
 	else if (w >= 0 && w < NUM_WEAK && giant.weak[w].ent)
@@ -1434,6 +1468,8 @@ void SV_Giant_Init (void)
 	Cvar_RegisterVariable (&duel_health);
 	Cvar_RegisterVariable (&duel_player_scale);
 	Cvar_RegisterVariable (&duel_enemies);
+	Cvar_RegisterVariable (&duel_damage);
+	Cvar_RegisterVariable (&duel_open);
 	Cvar_RegisterVariable (&duel_grapple_pull);
 	Cvar_RegisterVariable (&duel_grapple_reach);
 	Cmd_AddCommand ("giant_summon", Duel_Summon);

@@ -1,6 +1,5 @@
 // Cinematic staging for giant_duel. Everything is carried by ordinary
 // brush, sprite and alias edicts. No moving collision during the collapse.
-static cvar_t duel_wait_beacons = {"duel_wait_beacons", "1", CVAR_NONE}; // 0: Santa comes by himself after a few seconds
 static const char *const cards[] = {
 	"progs/titan/roll0.spr", "progs/titan/roll1.spr", "progs/titan/roll2.spr",
 	"progs/titan/roll3.spr", "progs/titan/roll4.spr", "progs/titan/roll5.spr"
@@ -8,6 +7,7 @@ static const char *const cards[] = {
 #define DUEL_MIST "progs/titan/mist.spr"
 #define DUEL_DUSK "progs/titan/dusk.spr" // the same cloud in cave light
 #define DUEL_WIND "progs/titan/wind.spr"
+#define DUEL_LEAD 6.5f	// from the last beacon to the hatch breaking
 #define DUEL_SHAFT 3960		// how far up the shaft Santa starts, his feet just above the hatch
 #define DUEL_BREAK 25.5f	// seconds into the fall: the cloud deck
 #define DUEL_REVEAL (DUEL_BREAK + 1.5f)
@@ -94,7 +94,8 @@ static void Duel_Summon (void)
 	giant.ent->v.frags = DUEL_DROP;
 	giant.ent->v.ltime = qcvm->time;
 	giant.ent->v.weapon = 0;
-	Rig_Cue ("Incoming! Look up!");
+	Duel_ClearShots ();
+	Rig_Cue ("Santa is on his way.\nGet clear of the hatch!");
 	SV_StartSound (giant.ent, NULL, 0, "titan/charge.wav", 255, 0);
 }
 
@@ -157,17 +158,33 @@ static void Duel_Entrance (float now)
 			Duel_Summon ();
 		return;
 	}
-	if (t < 1)
+	if (t < DUEL_LEAD)
 	{
-		if (now >= giant.warning_ping)
+		// He digs down to the hatch: each jolt shakes more off the roof than the last.
+		if (now >= giant.next_pad_fx)
 		{
+			const int beat = (int)(t/.1f+.5f), every = t < 2.4f ? 12 : t < 4.8f ? 8 : 4;
 			vec3_t p = {1440,0,3700};
-			Titan_PulseRing (p, 239, 24);
-			giant.warning_ping = now+.1f;
+			if (t > DUEL_LEAD-2)
+				Titan_PulseRing (p, 239, 24);
+			if (beat % every == 0)
+			{
+				for (int i = 0; i < 8; i++)
+				{
+					const float a = beat*1.7f+i*.785f, r = 250+(beat*37+i*211)%900;
+					vec3_t q = {1440+r*cosf (a), r*sinf (a), 3790};
+					if (i < 3+t)
+						Duel_Effect (q, FX_DUST);
+				}
+				SV_StartSound (s, NULL, 0, beat % (2*every) ? "titan/strike.wav" : "weapons/r_exp3.wav", q_min (255, 90+(int)(28*t)), 0);
+			}
+			if (beat == 40)
+				Rig_Cue ("Incoming! Look up!");
+			giant.next_pad_fx = now+.1f;
 		}
 		return;
 	}
-	t -= 1;
+	t -= DUEL_LEAD;
 	if (!s->v.modelindex)
 	{
 		s->v.modelindex = SV_ModelIndex (DUEL_SANTA);
@@ -184,7 +201,11 @@ static void Duel_Entrance (float now)
 	if (k >= 3 && s->v.frame < 71)
 	{
 		for (int i = 0; i < 7; i++)
+		{
+			const vec3_t foot = {1440+900*cosf (.898f*i), 1000*sinf (.898f*i), 60};
 			Duel_Impact (1440+735*cosf (.898f*i), 850*sinf (.898f*i), 110);
+			Duel_Effect (foot, FX_SMOKE);
+		}
 		SV_StartSound (s, NULL, 0, "titan/strike.wav", 255, 0);
 		Con_Printf ("duel: touchdown\n");
 	}

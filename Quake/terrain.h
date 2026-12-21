@@ -441,6 +441,10 @@ void SV_Director_DuelTick (int players, int tier, float intensity);
 int	 SV_Director_DuelClear (void);
 void SV_Workshop_Damage (struct edict_s *targ, struct edict_s *inflictor, struct edict_s *attacker, float damage);
 int	 SV_Giant_Duel (void);
+int	 SV_Giant_TraceBox (const float start[3], const float mins[3], const float maxs[3], const float end[3], terrain_hit_t *hit); // a player's box against the duel's mechs
+int	 SV_Giant_Overlaps (const float at[3], const float mins[3], const float maxs[3]);
+int	 SV_Giant_Near (const float at[3]);
+extern int giant_pmove; // set while the server moves a player: PM traces see the mechs
 float SV_Giant_GrapplePull (void);	// the duel arena's multipliers on the grapple; 1 elsewhere
 float SV_Giant_GrappleReach (void);
 void SV_Giant_Init (void);

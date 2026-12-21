@@ -656,12 +656,15 @@ static qboolean Grapple_FindLip (edict_t *player, ws_player_t *p)
 		if (VectorNormalize (out) < 1)
 			return false;
 	}
+	// A mech is rounder and deeper than a slab: look higher, and further in.
+	const float highest = p->on_giant ? 456 : 200, deepest = p->on_giant ? 220 : 60;
+	for (float in_by = 60; in_by <= deepest; in_by += 80)
 	for (float reach = 20; reach <= 236.0f; reach += 24) // the lip may overhang the face that was hit
 	{
 		vec3_t column, over, floor;
 		VectorMA (p->anchor, reach, out, column);
-		VectorMA (p->anchor, reach - 60, out, over);
-		for (float lift = 72; lift <= 200; lift += 64)
+		VectorMA (p->anchor, reach - in_by, out, over);
+		for (float lift = 72; lift <= highest; lift += 64)
 		{
 			over[2] = p->anchor[2] + lift;
 			VectorCopy (over, floor);
@@ -677,6 +680,8 @@ static qboolean Grapple_FindLip (edict_t *player, ws_player_t *p)
 			vec3_t in = {top.endpos[0], top.endpos[1], column[2]};
 			trace_t across = SV_Move (column, player->v.mins, player->v.maxs, in, MOVE_NOMONSTERS, player);
 			if (across.startsolid || across.fraction < 1.0f)
+				continue;
+			if (p->on_giant && (SV_Giant_Overlaps (below, player->v.mins, player->v.maxs) || SV_Giant_Overlaps (in, player->v.mins, player->v.maxs)))
 				continue;
 			VectorCopy (column, p->mantle_up);
 			VectorCopy (in, p->mantle_in);
@@ -724,6 +729,37 @@ static void Grapple_Mantle (edict_t *player, ws_player_t *p)
 		}
 	}
 	player->v.velocity[2] += sv_gravity.value * (float)host_frametime;
+}
+
+// Letting go beside a mech: over the edge if there is one to climb, else a hop clear with some speed left to
+// steer or throw again with.
+static void Grapple_LetGo (edict_t *player, ws_player_t *p)
+{
+	vec3_t to, forward, right, up;
+	VectorSubtract (p->anchor, player->v.origin, to);
+	if (!SV_Giant_Duel () || !p->on_giant || p->hook_state != 2 || VectorLength (to) > 200 || player->v.movetype != MOVETYPE_WALK)
+	{
+		Grapple_Release (p);
+		return;
+	}
+	VectorSubtract (player->v.origin, p->anchor, p->anchor_normal);
+	VectorNormalize (p->anchor_normal);
+	const qboolean lip = workshop_grapple_mantle.value && Grapple_FindLip (player, p);
+	AngleVectors (player->v.v_angle, forward, right, up);
+	VectorCopy (p->anchor_vel, to);
+	Grapple_Release (p);
+	if (lip)
+	{
+		p->mantle = 1;
+		p->mantle_until = qcvm->time + 1.6;
+		Con_DPrintf ("grapple: climbing the mech\n");
+		Grapple_Mantle (player, p);
+		return;
+	}
+	player->v.velocity[0] = CLAMP (-300.0f, to[0], 300.0f) + forward[0] * 260;
+	player->v.velocity[1] = CLAMP (-300.0f, to[1], 300.0f) + forward[1] * 260;
+	player->v.velocity[2] = CLAMP (0.0f, to[2], 300.0f) + 330;
+	player->v.flags = (int)player->v.flags & ~FL_ONGROUND;
 }
 
 // While the hook holds, the line pulls the player toward it; near it, the player hangs there.
@@ -992,7 +1028,7 @@ void SV_Workshop_PreThink (edict_t *ent)
 		if (attack && !p->hook_spent && !p->mantle && !p->hook_state && qcvm->time >= p->hook_rethrow_at)
 			Grapple_Throw (ent, num, p);
 		else if (!attack && p->hook_state)
-			Grapple_Release (p);
+			Grapple_LetGo (ent, p);
 		if (p->hook_state == 2)
 		{
 			if (terrain_escape.value && !p->escape_pulled)

@@ -8,9 +8,10 @@ from build_glacier_titan import unpack_model, skin_poses, mdltool, REPO
 from foundry import build
 from duel_glb import export
 from duel_sky import flight
+from duel_solids import solids, spans, transforms
 
 
-def mdl(path, poses, faces, uv, skin, flags=0):
+def mdl(path, poses, faces, uv, skin, flags=0, skins=1):
     # One normal per vertex, batched to keep the high-poly Titan bake quick.
     a = np.array([p for _, p in poses])
     lo, hi = a.min(axis=(0, 1)), a.max(axis=(0, 1))
@@ -28,7 +29,7 @@ def mdl(path, poses, faces, uv, skin, flags=0):
             0,
             0,
             0,
-            1,
+            skins,
             w,
             h,
             a.shape[1],
@@ -39,7 +40,7 @@ def mdl(path, poses, faces, uv, skin, flags=0):
             1,
         )
     )
-    data += bytes(4) + skin.tobytes()
+    data += (bytes(4) + skin.tobytes()) * skins
     data += np.column_stack((np.zeros(len(uv)), uv)).astype("<i4").tobytes()
     data += (
         np.column_stack((np.ones(len(faces)), faces[:, [0, 2, 1]]))
@@ -60,6 +61,77 @@ def mdl(path, poses, faces, uv, skin, flags=0):
             np.column_stack((q, (acc @ normals).argmax(axis=1))).astype("u1").tobytes()
         )
     path.write_bytes(data)
+
+
+def subset(poses, faces, uv, parts, names):
+    """The named castings alone, with their own vertex numbers."""
+    where = spans(parts, len(poses[0][1]))
+    keep = np.concatenate([np.arange(*where[n]) for n in names])
+    index = np.full(len(poses[0][1]), -1)
+    index[keep] = np.arange(len(keep))
+    return (
+        [(n, p[keep]) for n, p in poses],
+        index[faces[index[faces[:, 0]] >= 0]],
+        np.asarray(uv)[keep],
+    )
+
+
+def hot(png):
+    """The violet and pink light in a skin turned to furnace orange."""
+    from io import BytesIO
+    from PIL import Image
+
+    image = Image.open(BytesIO(png))
+    alpha = image.getchannel("A") if "A" in image.getbands() else None
+    rgb = np.asarray(image.convert("RGB")).astype(float)
+    peak = rgb.max(2)
+    violet = np.clip((np.minimum(rgb[:, :, 0], rgb[:, :, 2]) - rgb[:, :, 1]) / 45, 0, 1)
+    orange = np.clip(peak * 1.35, 0, 255)[:, :, None] * [1, 0.42, 0.04]
+    rgb += (orange - rgb) * violet[:, :, None]
+    image = Image.fromarray(rgb.astype("u1"))
+    if alpha:
+        image.putalpha(alpha)
+    out = BytesIO()
+    image.save(out, "PNG")
+    return out.getvalue()
+
+
+def wreck(poses, faces, uv, parts, name, seed):
+    """A casting after a direct hit: buckled plates, nearly half of them gone, over an ember core."""
+    rng = np.random.default_rng(seed)
+    a, b = spans(parts, len(poses[0][1]))[name]
+    rest, tiles = poses[0][1][a:b], np.asarray(uv)[a:b]
+    middle = (rest.min(0) + rest.max(0)) / 2
+    mine = faces[(faces[:, 0] >= a) & (faces[:, 0] < b)] - a
+    points, tris, st = [middle + (rest - middle) * 0.86], [mine], [tiles % 64 + [0, 192]]
+    count = len(rest)
+    firsts = np.unique(mine[:, 0])
+    for first, last in zip(firsts, [*firsts[1:], len(rest)]):
+        if rng.random() < 0.45:
+            continue
+        plate = rest[first:last].copy()
+        out = plate.mean(0) - middle
+        out /= np.linalg.norm(out) + 1e-6
+        if rng.random() < 0.55:
+            # Bent out along one edge.
+            plate[: len(plate) // 2] += out * rng.uniform(20, 95)
+            plate += out * rng.uniform(2, 24)
+        look = tiles[first:last]
+        if rng.random() < 0.6:
+            look = look % 64 + [64, 192]
+        face = mine[mine[:, 0] == first] - first + count
+        # Both sides show once a neighbour is missing.
+        tris += [face, face[:, ::-1]]
+        points.append(plate)
+        st.append(look)
+        count += len(plate)
+    points = np.vstack(points)
+    j = list(parts).index(name)
+    return (
+        [(n, points @ m[:, :3].T + m[:, 3]) for (n, _), m in zip(poses, transforms(poses, parts)[:, j])],
+        np.vstack(tris),
+        np.vstack(st),
+    )
 
 
 def sidestep(poses, parts):
@@ -117,11 +189,25 @@ def titan(folder):
     skin = np.frombuffer(
         base.read_bytes(), offset=88, count=512 * 512, dtype="u1"
     ).reshape(512, 512)
-    mdl(folder / "duel.mdl", poses, faces, np.clip(np.rint(uv * 512), 0, 511), skin)
-    for suffix in ("_0.png", "_0_glow.png"):
-        (folder / ("duel.mdl" + suffix)).write_bytes(
-            Path(str(base) + suffix).read_bytes()
-        )
+    st = np.clip(np.rint(uv * 512), 0, 511)
+    # The server reads the whole body for the hook. Players see it in groups,
+    # so that the ones to shoot next can glow orange.
+    mdl(folder / "duel.mdl", poses, faces, st, skin)
+    solids(folder / "duel.hul", poses, faces, parts)
+    looks = {s: Path(str(base) + s).read_bytes() for s in ("_0.png", "_0_glow.png")}
+    for name, group in {
+        "boots": ("Left_boot", "Right_boot"),
+        "knees": ("Left_greave", "Right_greave"),
+        "fists": ("Left_fist", "Right_fist"),
+        "arms": ("Left_arm", "Right_arm"),
+        "core": ("Crown_and_core",),
+    }.items():
+        path = folder / f"duel_{name}.mdl"
+        mdl(path, *subset(poses, faces, st, parts, group), skin, skins=1 if name == "boots" else 2)
+        for s, png in looks.items():
+            Path(str(path) + s).write_bytes(png)
+            if name != "boots":
+                Path(str(path) + s.replace("_0", "_1")).write_bytes(hot(png))
     export(
         folder / "duel.glb",
         poses,
@@ -211,12 +297,30 @@ def santa(folder):
             c[edge > 5] = color
             light[target] = np.clip(c * 0.78, 0, 255)
         rgb[target] = np.clip(c, 0, 255)
-    Image.fromarray(rgb).save(folder / "santa.mdl_0.png")
-    Image.fromarray(light).save(folder / "santa.mdl_0_glow.png")
+    # Two more tiles for his broken parts: ember and soot.
+    heat = sum(np.sin(x * a + y * b + c) for a, b, c in [(0.1, 0.06, 0), (-0.05, 0.13, 2), (0.15, -0.1, 4)])
+    heat = np.clip(0.5 + 0.2 * heat, 0, 1)[:, :, None]
+    ember, soot = np.s_[192:, :64], np.s_[192:, 64:128]
+    rgb[ember] = np.clip([120, 14, 3] + heat * [150, 75, 4] + heat**4 * [0, 90, 25], 0, 255)
+    light[ember] = rgb[ember] * 0.85
+    rgb[soot] = 26 + 26 * heat * [1, 0.8, 0.7]
+    skin[ember], skin[soot] = 235, 2
     poses, faces, uv, groups = build()
     stride = sidestep(poses, groups)
     clips = flight(poses, groups, True)
+    faces = np.asarray(faces)
     mdl(folder / "santa.mdl", poses, faces, uv, skin)
+    solids(folder / "santa.hul", poses, faces, groups)
+    # Same order as duel_sites in titan_fight.inc
+    sites = ("pauldron1", "saw", "pauldron-1", "boiler")
+    models = {"santa_body": subset(poses, faces, uv, groups, [g for g in groups if g not in sites])}
+    for i, site in enumerate(sites):
+        models[f"santa_part{i}"] = subset(poses, faces, uv, groups, [site])
+        models[f"santa_wreck{i}"] = wreck(poses, faces, uv, groups, site, 40 + i)
+    for name, mesh in models.items():
+        mdl(folder / f"{name}.mdl", *mesh, skin)
+        Image.fromarray(rgb).save(folder / f"{name}.mdl_0.png")
+        Image.fromarray(light).save(folder / f"{name}.mdl_0_glow.png")
     export(
         folder / "santa.glb",
         poses,

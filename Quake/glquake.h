@@ -114,6 +114,10 @@ typedef enum
 	pt_fire,
 	pt_explode,
 	pt_explode2,
+	pt_blast, // the duel's big explosions
+	pt_blast2,
+	pt_smoke, // rises and swells, from fire to soot
+	pt_dust,
 	pt_blob,
 	pt_blob2
 } ptype_t;

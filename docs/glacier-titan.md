@@ -128,13 +128,23 @@ and generated files on all peers. For the dedicated server use
   also catches the body behind a repair cross or a powerup that is aimed at.
 * Three beacons, one on each main level, call Santa. Stand by one to light it.
   `duel_wait_beacons 0` or `giant_summon` skips them, and he comes by himself
-  after two minutes.
-* All weapons are carried. After the chainsaw lands, the next pair of sockets
-  opens for nine seconds: knees, arms, shoulders, then chest and back. Damage
-  carries over between swings.
+  after two minutes. He digs for six seconds before the hatch breaks.
+* Both mechs are solid to players, who can stand on heads and shoulders and are
+  carried along. Letting go of a hook beside a mech climbs its nearest edge, or
+  hops clear. Shots and monsters pass through the bodies.
+* Every spawn carries all weapons. Ammunition runs out and comes from the crates.
+  After the chainsaw lands, the next pair of sockets opens: knees, arms,
+  shoulders, then chest and back. That part of the Titan glows orange. The
+  window is 18 seconds alone, 14 for two players and 11 for more. Damage carries
+  over between swings.
 * Each counterattack breaks a part of Santa: chainsaw, shoulders or boiler.
-  Hang beside its cross for 1.6 player-seconds. Two faults stop his swings
-  until one is repaired. F2 restarts the trial.
+  Hang or stand beside its cross for 1.6 player-seconds. He strikes as soon as
+  he is repaired, or damaged after a wait (14, 9 or 5 seconds by player count).
+  A repair while the sockets are open extends the window. Two faults stop his
+  swings until one is repaired. F2 restarts the trial.
+* The Titan's beam and rockets go for a spot marked 1.6 seconds ahead. Its thorn
+  pods follow one player each, turn slowly and can be shot down. Walls, pillars
+  and the mechs' bodies stop all three.
 * Quad Damage rides the Titan's shoulder after the first counterattack, and the
   pentagram sits on Santa's head while he is stalled. Ledges hold ammunition,
   health and armour. The platform hanging in the middle holds a megahealth.
@@ -143,8 +153,10 @@ Settings, all on the server:
 
 | cvar | default | effect |
 | --- | --- | --- |
-| `duel_health` | 1 | socket health multiplier |
+| `duel_health` | 0.8 | socket health multiplier |
 | `duel_player_scale` | 0.65 | socket health added for each player past the first |
+| `duel_open` | 0 | seconds the sockets stay open, 0 for the times above |
+| `duel_damage` | 1 | damage of the beam, rockets and pods |
 | `duel_enemies` | 1 | how many monsters the director keeps alive |
 | `duel_cull` | 5 | seconds a monster may be out of reach before it is removed |
 | `duel_grapple_pull` | 1.35 | grapple pull, times `workshop_grapple_pull` |
@@ -158,7 +170,8 @@ The local Vulkan tests use scripted positioning and aiming. Run
 `nix develop -c bash tests/duel-solo.sh` for beacons, pickups,
 sockets, stall, repair, raid, cleanup and victory. It uses god mode and
 accelerates waits. `tests/duel-climb.sh` climbs between every pair of levels and
-repairs Santa on a real hook. `tests/duel-film.sh` records the set pieces.
+repairs Santa on a real hook. `tests/duel-solid.sh` stands on, rides and hooks
+the mechs. `tests/duel-shots.sh` takes hits, shoots a pod and runs rockets down. `tests/duel-film.sh` records the set pieces.
 `nix develop -c bash tests/duel-loopback.sh` checks two independent
 shooters, a shared raid, repair and a forced finish on both clients.
 
@@ -172,7 +185,7 @@ the mechs. Lighting comes from the pinned ericw-tools in `ericw-tools.nix`.
 
 ### Duel art sources
 
-The duel launcher needs NumPy and Pillow through uv. Both models are posed
+The duel launcher needs NumPy, Pillow and SciPy through uv. Both models are posed
 offline. The engine plays standard MDL frame sequences. It interpolates
 vertices linearly between keys, so a fast rotation can still compress a
 part between two rigid poses. The original Glacier and rig models are separate.
@@ -187,7 +200,12 @@ part between two rigid poses. The original Glacier and rig models are separate.
   and hand sections follow the source rig's punch and hit tracks.
 * `tools/giant/duel_models.py` writes the MDLs and textures. The damageable
   sockets have separate closed and open shutter poses and throw off the
-  same individual plates on breakage. Whole limbs stay attached.
+  same individual plates on breakage. Whole limbs stay attached. The Titan is
+  drawn in five groups, four with a second orange skin, and Santa as a body and
+  four parts that each have a wrecked twin. Duel_Pieces keeps them in step.
+* `tools/giant/duel_solids.py` cuts each casting into convex hulls and stores its
+  transform per pose. `Quake/titan_solid.inc` moves the hulls on the server.
+  Client prediction is off beside a mech.
 * `tools/giant/duel_glb.py` exports the same keys as named rigid objects
   and clips in `run/id1/progs/titan/{santa,duel}.glb`. Blender imports
   these for inspection and editing. Rebuilding overwrites the exports.
@@ -227,11 +245,9 @@ effects cannot hurt players, collide with cover or chase a moving player.
   Duel_AimFrame selects the heading and pose. Duel_FireFX samples the
   moving eye and palm vertices after Giant_UpdateWorld. The contracting
   dial runs from 1.0 to 2.6 seconds, then the beam lasts 1.2 seconds or
-  missiles launch 140 ms apart. Duel_PreviewVolley owns the eight
-  non-solid stand-ins. Replace these paths with real missile spawns
-  when adding combat. Keep the flying shots independent of the shooter's
-  state after release. The current preview clears on interruption.
-* Quake/cl_tent.c scales the two boss beam channels. Quake/r_part.c
-  exaggerates standard explosion particles throughout giant_duel, including
-  player explosions. Tune shard count in Duel_Burst and shard size in
-  tools/giant/duel_models.py. The other maps retain normal effects.
+  missiles launch in turn. Duel_FlyShots steers them. Only the first bank's
+  attacks turn the body, so that the later sockets hold still.
+* Quake/cl_tent.c scales the two boss beam channels. TE_EXPLOSION2 with an empty
+  colour range asks for a mech-sized blast, smoke or dust (Quake/r_part.c).
+  Ordinary rockets keep the standard explosion. Tune shard count in Duel_Burst and shard size in
+  tools/giant/duel_models.py.

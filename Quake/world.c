@@ -4303,6 +4303,21 @@ trace_t SV_MoveWithEdictIgnoreMask (vec3_t start, vec3_t mins, vec3_t maxs, vec3
 	// clip to world
 	clip.trace = SV_ClipMoveToEntity (qcvm->edicts, start, mins, maxs, end, clip.hitcontents);
 	SV_ClipMoveToTerrain (start, mins, maxs, end, &clip.trace);
+	if (qcvm == &sv.qcvm && passedict && maxs[0] > mins[0] && NUM_FOR_EDICT (passedict) >= 1 && NUM_FOR_EDICT (passedict) <= svs.maxclients)
+	{
+		// the duel's mechs, solid to players only
+		terrain_hit_t hit;
+		if (!clip.trace.allsolid && SV_Giant_TraceBox (start, mins, maxs, end, &hit) && hit.fraction < clip.trace.fraction)
+		{
+			clip.trace.fraction = hit.fraction;
+			for (i = 0; i < 3; i++)
+				clip.trace.endpos[i] = start[i] + hit.fraction * (end[i] - start[i]);
+			VectorCopy (hit.normal, clip.trace.plane.normal);
+			clip.trace.plane.dist = DotProduct (clip.trace.endpos, hit.normal);
+			clip.trace.ent = qcvm->edicts;
+			clip.trace.contents = CONTENTS_SOLID;
+		}
+	}
 
 	clip.start = start;
 	clip.end = end;

@@ -1,8 +1,9 @@
 // What the players do in giant_duel besides shooting sockets: light the beacons, repair Santa where he is
 // damaged, and take pickups off the mechs. Everything lives in edict fields, so a save carries it.
-static cvar_t duel_health = {"duel_health", "1", CVAR_NONE};			 // the Titan's sockets, times this
+static cvar_t duel_health = {"duel_health", "0.8", CVAR_NONE};			 // the Titan's sockets, times this
 static cvar_t duel_player_scale = {"duel_player_scale", "0.65", CVAR_NONE}; // and this much more for each player past the first
 static cvar_t duel_enemies = {"duel_enemies", "1", CVAR_NONE};			 // how many monsters the director keeps up, times this
+static cvar_t duel_open = {"duel_open", "0", CVAR_NONE};					 // seconds the sockets stay open; 0: 18 alone, 14 for two, 11 for more
 static cvar_t duel_grapple_pull = {"duel_grapple_pull", "1.35", CVAR_NONE};
 static cvar_t duel_grapple_reach = {"duel_grapple_reach", "1.5", CVAR_NONE};
 
@@ -31,18 +32,19 @@ static const struct
 	float		again; // seconds until it is back
 	float		corner; // brush models have their origin in a corner
 } duel_kinds[] = {
-	{"maps/b_bh25.bsp", "items/health1.wav", 20, 16}, {"maps/b_rock1.bsp", "weapons/lock4.wav", 20, 16},
-	{"maps/b_batt1.bsp", "weapons/lock4.wav", 20, 16}, {"maps/b_nail1.bsp", "weapons/lock4.wav", 20, 16},
+	{"maps/b_bh25.bsp", "items/health1.wav", 20, 16}, {"maps/b_rock1.bsp", "weapons/lock4.wav", 12, 16},
+	{"maps/b_batt1.bsp", "weapons/lock4.wav", 12, 16}, {"maps/b_nail1.bsp", "weapons/lock4.wav", 12, 16},
 	{"progs/armor.mdl", "items/armor1.wav", 45, 0},	   {"maps/b_bh100.bsp", "items/r_item2.wav", 50, 16},
 	{"progs/quaddama.mdl", "items/damage.wav", 40, 0}, {"progs/invulner.mdl", "items/protect.wav", 1e9f, 0},
 };
-// Ten supply points on the ledges, one mega on the hanging platform, then the ones that ride the mechs.
-#define DUEL_SUPPLIES 10
-#define DUEL_MEGA	  10
-#define DUEL_QUAD	  11
-#define DUEL_PENT	  12
+// Twenty supply points on the ledges, one mega on the hanging platform, then the ones that ride the mechs.
+#define DUEL_SUPPLIES 20
+#define DUEL_MEGA	  20
+#define DUEL_QUAD	  21
+#define DUEL_PENT	  22
 static const int duel_stock[DUEL_SUPPLIES] = {
-	ITEM_HEALTH, ITEM_ROCKETS, ITEM_NAILS, ITEM_HEALTH, ITEM_CELLS, ITEM_ARMOR, ITEM_ROCKETS, ITEM_HEALTH, ITEM_CELLS, ITEM_ROCKETS};
+	ITEM_HEALTH, ITEM_ROCKETS, ITEM_NAILS, ITEM_HEALTH, ITEM_CELLS, ITEM_ARMOR, ITEM_ROCKETS, ITEM_HEALTH, ITEM_CELLS, ITEM_ROCKETS,
+	ITEM_ROCKETS, ITEM_CELLS, ITEM_NAILS, ITEM_ROCKETS, ITEM_HEALTH, ITEM_ROCKETS, ITEM_NAILS, ITEM_CELLS, ITEM_ROCKETS, ITEM_CELLS};
 
 static edict_t *Duel_Marker (const char *tag)
 {
@@ -104,6 +106,7 @@ static void Duel_InitFight (void)
 	SV_Precache_Model (DUEL_STAR_ON);
 	SV_Precache_Sound ("misc/r_tele1.wav");
 	SV_Precache_Sound ("misc/talk.wav");
+	SV_Precache_Sound ("weapons/ric1.wav");
 	SV_Precache_Sound ("items/itembk2.wav");
 	for (int i = 0; i < countof (duel_kinds); i++)
 	{
@@ -146,6 +149,81 @@ static void Duel_InitFight (void)
 	giant.item_vert[1] = Giant_ClosestVertex (giant.titan_frames[0], perches[1]);
 	const vec3_t head = {85, -54, 2141};
 	giant.item_vert[2] = Mesh_ClosestVertex (&giant.santa_mesh, 0, head);
+}
+
+/*
+What the players see of the mechs. The Titan's castings are in groups with a second, orange skin for the ones to
+shoot next. Santa's four breakable parts each have a wrecked twin. All of them take their pose from the two edicts
+that run the fight, in the same frame, so the pieces stay together.
+*/
+static const char *const duel_pieces[DUEL_PIECES] = {
+	"progs/titan/duel_boots.mdl", "progs/titan/duel_knees.mdl", "progs/titan/duel_fists.mdl", "progs/titan/duel_arms.mdl", "progs/titan/duel_core.mdl",
+	"progs/titan/santa_body.mdl", "progs/titan/santa_part0.mdl", "progs/titan/santa_part1.mdl", "progs/titan/santa_part2.mdl", "progs/titan/santa_part3.mdl"};
+static const char *const duel_wrecks[] = {
+	"progs/titan/santa_wreck0.mdl", "progs/titan/santa_wreck1.mdl", "progs/titan/santa_wreck2.mdl", "progs/titan/santa_wreck3.mdl"};
+
+static void Duel_InitPieces (void)
+{
+	for (int i = 0; i < countof (duel_wrecks); i++)
+		SV_Precache_Model (duel_wrecks[i]);
+	for (int i = 0; i < DUEL_PIECES; i++)
+	{
+		SV_Precache_Model (duel_pieces[i]);
+		edict_t *e = giant.piece[i] = ED_Alloc ();
+		e->v.classname = PR_SetEngineString ("duel_piece");
+		e->v.impulse = i;
+	}
+	giant.ent->v.modelindex = 0; // its pieces are drawn instead
+	SV_LinkEdict (giant.ent, false);
+}
+
+static void Duel_Pieces (void)
+{
+	const edict_t *boss = giant.ent;
+	const int stage = boss->v.frags, bank = Duel_Bank ();
+	for (int i = 0; i < DUEL_PIECES; i++)
+	{
+		edict_t *e = giant.piece[i];
+		const edict_t *from = i < 5 ? boss : giant.santa;
+		const char *model = i >= 6 && giant.repair[i-6]->v.health > 0 ? duel_wrecks[i-6] : duel_pieces[i];
+		// knees, arms and fists, arms, core
+		const qboolean weak = (bank == 0 && i == 1) || (bank == 1 && (i == 2 || i == 3)) || (bank == 2 && i == 3) || (bank == 3 && i == 4);
+		e->v.skin = weak && stage < DUEL_DOWN;
+		e->v.model = PR_SetEngineString (model);
+		e->v.modelindex = i < 5 || from->v.modelindex ? SV_ModelIndex (model) : 0;
+		VectorCopy (from->v.origin, e->v.origin);
+		VectorCopy (from->v.angles, e->v.angles);
+		VectorCopy (from->v.mins, e->v.mins);
+		VectorCopy (from->v.maxs, e->v.maxs);
+		e->v.movetype = from->v.movetype;
+		e->v.flags = from->v.flags;
+		e->v.think = from->v.think;
+		e->v.frame = from->v.frame;
+		e->v.nextthink = from->v.nextthink;
+		e->oldframe = from->oldframe;
+		e->oldthinktime = from->oldthinktime;
+		SV_LinkEdict (e, false);
+	}
+}
+
+// Smoke, flame and shorting wires from a broken part.
+static void Duel_Wreckage (int i, const vec3_t at, float now)
+{
+	const int beat = (int)(now*4) + i;
+	vec3_t up = {0, 0, 9}, p;
+	p[0] = at[0] + (COM_Rand () % 120) - 60;
+	p[1] = at[1] + (COM_Rand () % 120) - 60;
+	p[2] = at[2] - 20;
+	Duel_Effect (p, FX_SMOKE);
+	SV_StartParticle (p, up, 232, 30);
+	if (beat % 3 == 0)
+	{
+		vec3_t q = {at[0] + (COM_Rand () % 360) - 180, at[1] + (COM_Rand () % 360) - 180, at[2] - 40 - (COM_Rand () % 160)};
+		Duel_Arc (giant.repair[i], p, q, TE_LIGHTNING1);
+		SV_StartParticle (q, up, 248, 24);
+	}
+	if (beat % 7 == 0)
+		SV_StartSound (giant.repair[i], NULL, 0, "weapons/ric1.wav", 200, .4f);
 }
 
 static int Duel_Beacons (void)
@@ -191,16 +269,19 @@ static void Duel_SetField (edict_t *p, const char *field, float value)
 		val->_float = value;
 }
 
-// The whole arsenal from the start, and a trickle that keeps every gun usable.
+// The whole arsenal at every spawn. After that ammunition comes from the crates.
 static void Duel_Arm (edict_t *p)
 {
 	const int all = IT_SHOTGUN | IT_SUPER_SHOTGUN | IT_NAILGUN | IT_SUPER_NAILGUN | IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER | IT_LIGHTNING;
 	const qboolean fresh = ((int)p->v.items & all) != all;
-	p->v.items = (int)p->v.items | all;
-	p->v.ammo_shells = q_max (fresh ? 60 : 24, p->v.ammo_shells);
-	p->v.ammo_nails = q_max (fresh ? 160 : 30, p->v.ammo_nails);
-	p->v.ammo_rockets = q_max (fresh ? 25 : 3, p->v.ammo_rockets);
-	p->v.ammo_cells = q_max (fresh ? 60 : 10, p->v.ammo_cells);
+	if (fresh)
+	{
+		p->v.items = (int)p->v.items | all;
+		p->v.ammo_shells = q_max (60, p->v.ammo_shells);
+		p->v.ammo_nails = q_max (160, p->v.ammo_nails);
+		p->v.ammo_rockets = q_max (25, p->v.ammo_rockets);
+		p->v.ammo_cells = q_max (60, p->v.ammo_cells);
+	}
 	const int w = p->v.weapon;
 	if (w == IT_SHOTGUN || w == IT_SUPER_SHOTGUN)
 		p->v.currentammo = p->v.ammo_shells;
@@ -210,6 +291,12 @@ static void Duel_Arm (edict_t *p)
 		p->v.currentammo = p->v.ammo_rockets;
 	else if (w == IT_LIGHTNING)
 		p->v.currentammo = p->v.ammo_cells;
+}
+
+static float Duel_Window (void)
+{
+	const int n = Duel_Joined ();
+	return duel_open.value > 0 ? duel_open.value : n == 1 ? 18 : n == 2 ? 14 : 11;
 }
 
 static qboolean Duel_Take (edict_t *p, int kind)
@@ -396,6 +483,8 @@ static void Duel_BreakSanta (void)
 		if (giant.repair[i]->v.health > 0)
 			continue;
 		giant.repair[i]->v.health = DUEL_REPAIR_TIME;
+		if (giant.santa_mesh.numverts)
+			Duel_Burst (giant.santa_mesh.world[giant.repair_vert[i]], true);
 		Con_Printf ("duel: broke Santa's %s\n", duel_sites[i].name);
 		Rig_Cue (va ("Santa's %s is hit!\nGrapple to the + and hold on.", duel_sites[i].name));
 		return;
@@ -428,6 +517,8 @@ static void Duel_Repairs (float now)
 				hands += VectorLength (to) < DUEL_REPAIR_REACH;
 			}
 			e->v.health -= hands * host_frametime;
+			if (now >= giant.warning_ping)
+				Duel_Wreckage (i, v, now);
 			if (hands && now >= giant.warning_ping)
 			{
 				vec3_t up = {0, 0, 14};
@@ -437,6 +528,9 @@ static void Duel_Repairs (float now)
 			{
 				e->v.health = 0;
 				Con_Printf ("duel: repaired %d\n", i);
+				// Whoever fixed him gets the time to swing round to the sockets.
+				if (giant.ent->v.frags == DUEL_OPEN)
+					giant.ent->v.ltime = q_max (giant.ent->v.ltime, now + .7f*Duel_Window ());
 				Duel_Burst (e->v.origin, false);
 				SV_StartSound (e, NULL, 0, "misc/r_tele1.wav", 255, .1f);
 			}

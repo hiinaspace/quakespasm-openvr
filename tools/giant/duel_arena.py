@@ -4,11 +4,12 @@ Heights are walking surfaces. All of it is func_walls that lift away when the fl
 sealed sky box. info_notnull targetnames place the beacons and supplies for titan_fight.inc.
 """
 
-from math import cos, pi, sin
+from math import cos, hypot, pi, sin
 from random import Random
 
 TOP = 3904  # ceiling
 ROOF = 7168  # top of the shaft
+PILLARS = (1, 4, 7.2, 10, 13, 16, 19.2, 22)
 
 
 def arena(parts, box, entity):
@@ -161,6 +162,8 @@ def arena(parts, box, entity):
             if (i + r // 100) % 3 == 0 or i in (17, 18):
                 continue
             x, y = polar(r, i + rng.uniform(0.3, 0.7))
+            if any(hypot(x - a, y - b) < 330 for a, b in (polar(2480, j) for j in PILLARS)):
+                continue
             if old:
                 if rng.random() < 0.5:
                     cone(x, y, z, 84, z + 26, 84, "d_gold", 8, 0, scale=1)
@@ -173,6 +176,24 @@ def arena(parts, box, entity):
                 box(x + 52, y - 30, z, x + 116, y + 34, z + 64, tex="d_crate", scale=0.5)
                 if rng.random() < 0.5:
                     box(x - 34, y - 30, z + 96, x + 30, y + 34, z + 160, tex="d_crate", scale=0.5)
+
+    # Pillars as thick as a mech's leg on the gallery's edge, to put between you and a pod.
+    for i in PILLARS:
+        piece()
+        x, y = polar(2480, i)
+        if temple(int(i)):
+            cone(x, y, 0, 215, 90, 205, "d_gold", 8, pi / 8, scale=2)
+            cone(x, y, 90, 172, TOP, 158, "d_stone", 8, pi / 8, scale=3)
+            for z in (700, 1500, 2300, 3100):
+                cone(x, y, z, 178, z + 190, 176, "d_relief", 8, pi / 8, scale=2)
+                cone(x, y, z + 190, 192, z + 230, 192, "d_gold", 8, pi / 8, scale=1)
+            cone(x, y, TOP - 260, 170, TOP, 270, "d_stone", 8, pi / 8, scale=2)
+        else:
+            cone(x, y, 0, 210, 70, 200, "d_iron", 10, 0, scale=2)
+            cone(x, y, 70, 160, TOP, 160, "d_iron", 10, 0, scale=3)
+            for z in (640, 1440, 2240, 3040):
+                cone(x, y, z, 176, z + 130, 176, "d_candy", 10, 0, scale=2)
+            cone(x, y, TOP - 200, 162, TOP, 250, "d_iron", 10, 0, scale=2)
 
     # Stairs from the pit, and rock on its rim under the gallery.
     for sign in (-1, 1):
@@ -250,7 +271,9 @@ def arena(parts, box, entity):
     for n, ((x, y), z) in enumerate(beacons):
         entity("info_notnull", x, y, z + 230, f'"targetname" "beacon{n}"')
     supplies = [(3350, 1.5, 576), (3350, 7.5, 576), (3350, 13.5, 576), (3350, 19.5, 576), (3000, 4.5, 1320),
-                (3000, 12.5, 1320), (3000, 18.5, 1320), (3250, 11.5, 2056), (3300, 1.5, 2760), (3300, 13.5, 2760)]
+                (3000, 12.5, 1320), (3000, 18.5, 1320), (3250, 11.5, 2056), (3300, 1.5, 2760), (3300, 13.5, 2760),
+                (3500, 4.5, 576), (3500, 10.5, 576), (3500, 16.5, 576), (3500, 22.5, 576), (2050, 2.5, 0),
+                (2050, 14.5, 0), (3100, 0.5, 1320), (3100, 7.5, 1320), (3100, 13.5, 2056), (3250, 20.5, 2056)]
     for n, (r, i, z) in enumerate(supplies):
         entity("info_notnull", *polar(r, i), z + 40, f'"targetname" "supply{n}"')
     entity("info_notnull", 0, 0, 2130, '"targetname" "mega"')

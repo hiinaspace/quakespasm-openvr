@@ -21,6 +21,7 @@ send(){ echo "$1" >>cmd; sleep .35; }
 waitfor(){
     for _ in {1..80}; do
         if grep -aq "$1" log; then return; fi
+        if grep -aq "QUAKE ERROR" log; then break; fi
         sleep .2
     done
     send quit
@@ -30,11 +31,11 @@ waitfor 'duel: warning 0'
 send 'setpos 0 -2930 1500 -8 90 0'
 uv run --no-project python - <<'PY'
 import subprocess,time
-p=subprocess.Popen(['ffmpeg','-loglevel','error','-f','image2pipe','-framerate','20','-vcodec','ppm','-i','-','-threads','2','-c:v','libx264','-pix_fmt','yuv420p','-preset','veryfast','-crf','17','-movflags','+faststart','duel.mp4'],stdin=subprocess.PIPE)
+p=subprocess.Popen(['ffmpeg','-loglevel','error','-f','image2pipe','-framerate','20','-vcodec','ppm','-i','-','-threads','2','-c:v','libx264','-pix_fmt','yuv420p','-preset','veryfast','-crf','21','-movflags','+faststart','duel.mp4'],stdin=subprocess.PIPE)
 start=time.monotonic()
-for i in range(1060):
+for i in range(1170):
  time.sleep(max(0,start+i/20-time.monotonic()))
- cues={92:"setpos 0 -2930 1500 -12 90 0",288:"giant_defeat"}
+ cues={92:"setpos 0 -2930 1500 -12 90 0",400:"giant_defeat"}
  if i in cues:
   with open("cmd","a") as f: print(cues[i],file=f)
  subprocess.run(['grim','-t','ppm','-'],stdout=p.stdin,check=True)
@@ -43,7 +44,7 @@ print('elapsed',time.monotonic()-start,p.wait())
 PY
 send quit
 EOF
-printf 'output HEADLESS-1 resolution 1280x720\nexec bash %s/play\nexec timeout 95 bash %s/drive %s >%s/drive.log 2>&1\n' "$t" "$t" "$t" "$t" >"$t/conf"
+printf 'output HEADLESS-1 resolution 1280x720\nexec bash %s/play\nexec timeout 100 bash %s/drive %s >%s/drive.log 2>&1\n' "$t" "$t" "$t" "$t" >"$t/conf"
 env -u WAYLAND_DISPLAY -u DISPLAY WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 timeout 110 sway --unsupported-gpu -c "$t/conf" >"$t/sway.log" 2>&1
 tail -5 "$t/drive.log"
 test -s "$t/duel.mp4"

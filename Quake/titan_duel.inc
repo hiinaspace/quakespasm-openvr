@@ -18,15 +18,24 @@ static const struct
 	{{0,-1000,2450}, 270, 650}, {{0,1000,2450}, 90, 650}, {{420,0,2060}, 0, 900}, {{-760,0,2220}, 180, 900},
 };
 
+enum { FX_BLAST, FX_SMOKE, FX_DUST };
+
+// An empty colour range asks the client for one of the duel's own effects instead: see CL_ParseTEnt
+static void Duel_Effect (const vec3_t p, int kind)
+{
+	if (sv.datagram.maxsize - sv.datagram.cursize < 18)
+		return;
+	MSG_WriteByte (&sv.datagram, svc_temp_entity);
+	MSG_WriteByte (&sv.datagram, TE_EXPLOSION2);
+	for (int a = 0; a < 3; a++)
+		MSG_WriteCoord (&sv.datagram, p[a], sv.protocolflags);
+	MSG_WriteByte (&sv.datagram, kind);
+	MSG_WriteByte (&sv.datagram, 0);
+}
+
 static void Duel_Burst (vec3_t p, qboolean debris)
 {
-	if (sv.datagram.maxsize - sv.datagram.cursize >= 16)
-	{
-		MSG_WriteByte (&sv.datagram, svc_temp_entity);
-		MSG_WriteByte (&sv.datagram, TE_EXPLOSION);
-		for (int a = 0; a < 3; a++)
-			MSG_WriteCoord (&sv.datagram, p[a], sv.protocolflags);
-	}
+	Duel_Effect (p, FX_BLAST);
 	vec3_t up = {0,0,12};
 	SV_StartParticle (p, up, 232, 200);
 	dfunction_t *remove = ED_FindFunction ("SUB_Remove");
@@ -54,18 +63,17 @@ static void Duel_Burst (vec3_t p, qboolean debris)
 	}
 }
 
-#include "titan_barrage.inc"
-
 static void Duel_Impact (float x, float y, float z);
 static int Duel_Bank (void);
+static int Duel_Joined (void);
+static cvar_t duel_wait_beacons = {"duel_wait_beacons", "1", CVAR_NONE}; // 0: Santa comes by himself after a few seconds
+#include "titan_barrage.inc"
 #include "titan_fight.inc"
 #include "titan_descent.inc"
 
 static void Duel_Init (void)
 {
 	SV_Precache_Model (DUEL_SANTA);
-	if (giant.numframes != 179 || sv.models[SV_ModelIndex (DUEL_SANTA)]->numframes != 88)
-		Host_Error ("Rebuild both duel models with tests/play-duel.sh");
 	Duel_InitBarrage ();
 	SV_Precache_Model (DUEL_TARGET);
 	SV_Precache_Model (DUEL_SHARD);
@@ -87,6 +95,11 @@ static void Duel_Init (void)
 	}
 	SV_LinkEdict (s, false);
 	Duel_InitFight ();
+	if (giant.numframes != 179 || giant.santa_mesh.numframes != 88)
+		Host_Error ("Rebuild both duel models with tests/play-duel.sh");
+	Solid_Load (&solid_bodies[0], "progs/titan/duel.hul", 9, giant.numframes);
+	Solid_Load (&solid_bodies[1], "progs/titan/santa.hul", 14, giant.santa_mesh.numframes);
+	Duel_InitPieces ();
 	for (int i = 0; i < NUM_WEAK; ++i)
 	{
 		giant.weak[i].vert = Giant_ClosestVertex (giant.titan_frames[0], duel_mounts[i].at);
@@ -164,6 +177,8 @@ static qboolean Duel_Objective (obj_snapshot_t *o)
 		}
 	if (faults == 2)
 		q_strlcpy (o->action, "Stalled! Grapple to a + and hold on", sizeof (o->action));
+	else if (stage == DUEL_READY && faults && qcvm->time > boss->v.ltime)
+		q_snprintf (o->action, sizeof (o->action), "Repair Santa and he strikes the %s", duel_banks[bank]);
 	else if (shoot)
 	{
 		float left = 0, all = 0;
@@ -226,7 +241,7 @@ static void Duel_Animate (float now)
 		pose = swing + CLAMP (0, (int)((2.f-left)/.4f), 4);
 	else if (stage == DUEL_OPEN)
 	{
-		float elapsed = 9.f - left;
+		float elapsed = now - boss->v.dmg_save;
 		if (elapsed < 3.6f)
 			pose = swing + 5 + CLAMP (0, (int)(elapsed/.4f), 8);
 		if (elapsed < 1.35f)
@@ -293,7 +308,7 @@ static void Duel_Animate (float now)
 	}
 }
 
-static void Duel_Frame (void)
+static void Duel_Fight (void)
 {
 	edict_t *boss = giant.ent;
 	const float now = qcvm->time;
@@ -329,6 +344,7 @@ static void Duel_Frame (void)
 		boss->v.health = -1;
 		boss->v.frags = DUEL_DOWN;
 		boss->v.ltime = now;
+		Duel_ClearShots ();
 		Rig_Cue ("Santa wins!");
 		Con_Printf ("duel: cleared %d monsters\n", SV_Director_DuelClear ());
 	}
@@ -338,6 +354,9 @@ static void Duel_Frame (void)
 		switch ((int)boss->v.frags)
 		{
 		case DUEL_READY:
+			// He strikes as soon as he is whole, or anyway after a while.
+			if (Duel_Faults () && now < boss->v.ltime + (Duel_Joined () == 1 ? 14 : Duel_Joined () == 2 ? 9 : 5))
+				break;
 			boss->v.frags = DUEL_SWING;
 			boss->v.ltime = now + 2;
 			SV_StartSound (giant.santa, NULL, 0, "ogre/ogsawatk.wav", 255, 0);
@@ -345,7 +364,8 @@ static void Duel_Frame (void)
 		case DUEL_SWING:
 			boss->v.frags = DUEL_OPEN;
 			boss->v.armorvalue = Duel_Bank ();
-			boss->v.ltime = now + 9;
+			boss->v.dmg_save = now;
+			boss->v.ltime = now + Duel_Window ();
 			Duel_Impact (-1240, -390, (int)boss->v.ideal_yaw % 3 == 1 ? 2300 : (int)boss->v.ideal_yaw % 3 == 2 ? 740 : 1350);
 			Con_Printf ("duel: orbit %.0f variant %d\n", boss->v.angles[1], (int)boss->v.ideal_yaw % 3);
 			Con_Printf ("duel: exposed %s\n", duel_banks[(int)boss->v.armorvalue]);
@@ -380,6 +400,7 @@ static void Duel_Frame (void)
 	}
 	Duel_Animate (now);
 	giant.santa_mesh.world_time = -1;
+	Duel_FlyShots (now);
 	Duel_Repairs (now);
 	Duel_Items (now);
 	if (now >= giant.warning_ping)
@@ -388,4 +409,19 @@ static void Duel_Frame (void)
 		Duel_Freefall (now);
 	if (now >= giant.next_pad_fx)
 		giant.next_pad_fx = now + .2;
+}
+
+static void Duel_Frame (void)
+{
+	solid_rider_t riders[MAX_SCOREBOARD];
+	edict_t *boss = giant.ent, *s = giant.santa;
+	Solid_Mount (riders);
+	Duel_Fight ();
+	Duel_Pieces ();
+	const qboolean down = boss->v.frags == DUEL_AIR; // they tumble past the players then
+	const float t = giant.duration > 0 ? (float)((qcvm->time - giant.change_time) / giant.duration) : 1;
+	Solid_Pose (&solid_bodies[0], boss, giant.prev_frame, giant.frame, CLAMP (0.f, t, 1.f), !down);
+	const float span = s->v.nextthink - s->oldthinktime, u = span > .01f ? (float)(qcvm->time - s->oldthinktime) / span : 1;
+	Solid_Pose (&solid_bodies[1], s, (int)s->oldframe, (int)s->v.frame, CLAMP (0.f, u, 1.f), !down && s->v.modelindex);
+	Solid_Carry (riders);
 }

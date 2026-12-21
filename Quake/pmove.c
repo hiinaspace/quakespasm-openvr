@@ -491,6 +491,20 @@ static trace_t PM_PlayerTraceFiltered (vec3_t start, vec3_t end,
 		}
 	}
 
+	if (giant_pmove)
+	{
+		terrain_hit_t hit;
+		if (SV_Giant_TraceBox (start, pmove.player_mins, pmove.player_maxs, end, &hit) && hit.fraction < total.fraction)
+		{
+			total.fraction = hit.fraction;
+			for (i = 0; i < 3; i++)
+				total.endpos[i] = start[i] + hit.fraction * (end[i] - start[i]);
+			VectorCopy (hit.normal, total.plane.normal);
+			total.plane.dist = DotProduct (total.endpos, hit.normal);
+			total_entnum = 0;
+		}
+	}
+
 	if (total.startsolid)
 		total.fraction = 0;
 	pmove_trace_entnum = total_entnum;
