@@ -231,7 +231,8 @@ static unsigned LabFeatures (void)
 		   (LabSetting ("lab_hub", 2) << KARST_LAB_HUB) |
 		   (LabSetting ("lab_extra", 4) << KARST_LAB_EXTRA) |
 		   (LabSetting ("lab_arrival", 2) << KARST_LAB_ARRIVAL) |
-		   (LabSetting ("lab_bends", 1) << KARST_LAB_BENDS);
+		   (LabSetting ("lab_bends", 1) << KARST_LAB_BENDS) |
+		   (LabSetting ("lab_macro", 6) << KARST_LAB_MACRO);
 }
 
 void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t size[3])
@@ -373,7 +374,7 @@ void SV_Terrain_NewMap (void)
 		int extra = LabSetting ("lab_extra", 4);
 		int growth = q_max (0, hall - 3) + extra * 2 + q_max (0, entry - 3) / 3;
 		size[0] = size[1] = q_min (KARST_LAB_CHUNKS, 10 + (growth + 1) / 2);
-		size[2] = (hall > 7 || entry > 6 || LabSetting ("lab_arrival", 2)) ? 6 : 5;
+		size[2] = (hall > 7 || entry > 6 || LabSetting ("lab_arrival", 2) || LabSetting ("lab_macro", 6)) ? 6 : 5;
 	}
 	// drgarena* maps are for tests and pictures: a flat terrain floor at world height 0 instead of a
 	// cave, and nothing moved or added at random (tests place what they need: terrain_spawnenemy)

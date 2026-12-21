@@ -830,6 +830,24 @@ enum
 	E_DROP,
 	E_POCKET
 };
+// Macro cavern families (lab_macro): they replace a gallery's ellipsoid when the lab asks.
+enum
+{
+	MK_CLASSIC,
+	MK_TERRACE,
+	MK_CATHEDRAL,
+	MK_WELL,
+	MK_CHASM,
+	MK_SHAFT,
+	MK_COUNT
+};
+static const struct
+{
+	double ax, ay, H, low; // footprint axes, height, how far the floor may reach below z0 (reserved in the vertical layout)
+} macro_arch[MK_COUNT] = {
+	[MK_CLASSIC] = {0, 0, 0, 64},		   [MK_TERRACE] = {1.28, 0.82, 430, 104}, [MK_CATHEDRAL] = {1.48, 0.54, 560, 64},
+	[MK_WELL] = {1.04, 0.96, 500, 144},	   [MK_CHASM] = {1.32, 0.78, 520, 156},	  [MK_SHAFT] = {0.92, 0.92, 620, 96},
+};
 
 #define GMAX_NODES	 12
 #define GMAX_EDGES	 24
@@ -845,7 +863,7 @@ typedef struct
 
 typedef struct
 {
-	int		  id, role, arche, tier, top_tier, lm_type;
+	int		  id, role, arche, tier, top_tier, lm_type, macro_kind;
 	bool	  objective, placed;
 	double	  R, ax, ay, H, reff, z0, balc, x, y, theta;
 	gportal_t portals[GMAX_PORTALS];
@@ -874,6 +892,7 @@ typedef struct
 	double	 half[3]; // region half extents in the layout frame
 	int		 turn;
 	bool     wide_atrium, doglegs;
+	int      macro_mode; // lab_macro: 0 classic, 1 mixed families, 2..6 one family
 	double   tunnel_scale, gallery_scale, entry_scale;
 	int      hub_override, arrival;
 	bool	 big; // a region wider than drgbox's (the drgbig shell): one more gallery, larger and taller rooms
@@ -944,6 +963,44 @@ static void BuildMission (gmission_t *m, const gparams_t *P, grng_t *R)
 			a = b;
 		}
 		gal[ngal++] = AddNode (m, R_GALLERY, a, 0);
+	}
+	if (P->macro_mode > 0)
+	{
+		// A private stream, so the mission graph below draws exactly what it would without macro rooms.
+		grng_t MR = Rng (Hash32 (P->seed, 0x4d4143u));
+		int	   macro_bag[5], nmacro = 0, last = 0;
+		for (int i = 0; i < ngal; ++i)
+		{
+			int k = P->macro_mode - 1;
+			if (P->macro_mode == 1)
+			{
+				if (!nmacro)
+				{
+					for (int j = 0; j < 5; ++j)
+						macro_bag[j] = j + 1;
+					nmacro = 5;
+					for (int j = nmacro - 1; j > 0; --j)
+					{
+						const int r = Ri (&MR, 0, j), tmp = macro_bag[j];
+						macro_bag[j] = macro_bag[r], macro_bag[r] = tmp;
+					}
+				}
+				k = macro_bag[--nmacro];
+				if (k == last)
+				{
+					if (nmacro)
+					{
+						const int other = macro_bag[--nmacro];
+						macro_bag[nmacro++] = k;
+						k = other;
+					}
+					else
+						k = k % 5 + 1;
+				}
+			}
+			m->nodes[gal[i]].macro_kind = k;
+			last = k;
+		}
 	}
 	const int ext = AddNode (m, R_EXTRACTION, A_EXTRACTION, 0);
 	const int G = ngal, split = G <= 1 ? G : G == 2 ? 2 : Ri (R, 2, G - 1);
@@ -1047,7 +1104,9 @@ static void ToLocal (const gnode_t *n, double x, double y, double *u, double *v)
 static double RestLen (const gmission_t *m, const gedge_t *e)
 {
 	const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
-	const double   dz = fabs (a->z0 + EdgeLevel (m, a, e) - b->z0 - EdgeLevel (m, b, e));
+	double		   dz = fabs (a->z0 + EdgeLevel (m, a, e) - b->z0 - EdgeLevel (m, b, e));
+	if (a->macro_kind || b->macro_kind)
+		dz += 120; // macro rooms stagger their portals up and down by as much as this
 	const double   min_run = e->kind == E_DROP ? 160 : dz * 2.1 + 120; // ~25 degree tunnels
 	return a->reff + b->reff + Maxd (e->kind == E_LOOP ? 380 : 200, min_run);
 }
@@ -1072,6 +1131,13 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		// Expand the layout footprint before routing the portals and balcony.
 		if (P->wide_atrium && n->role == R_HUB)
 			n->R *= 1.9;
+		if (n->macro_kind)
+		{
+			// Footprint and height of the true silhouette, before the force layout sees it.
+			const int k = n->macro_kind;
+			n->ax = macro_arch[k].ax, n->ay = macro_arch[k].ay;
+			n->H = Mind (macro_arch[k].H * (P->big ? 1.25 * P->gallery_scale : 1), 2 * P->half[2] - 480);
+		}
 		n->reff = n->R * Maxd (n->ax, n->ay);
 		n->z0 = -n->tier * TIER_DZ;
 		if (n->role == R_HUB)
@@ -1227,7 +1293,7 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 	double zlo = 1e18, zhi = -1e18;
 	for (int i = 0; i < N; ++i)
 	{
-		zlo = Mind (zlo, m->nodes[i].z0 - 64);
+		zlo = Mind (zlo, m->nodes[i].z0 - macro_arch[m->nodes[i].macro_kind].low);
 		zhi = Maxd (zhi, m->nodes[i].z0 + m->nodes[i].H + 40);
 	}
 	double shift = -floor ((zlo + zhi) / 32) * 16;
@@ -1308,6 +1374,37 @@ static void MakePortals (gmission_t *m)
 			}
 		}
 	}
+	// Macro rooms stagger their portals between floor levels. Terraces read the final position; a shaft sends its
+	// highest neighbour to the upper landing and the rest to the foot. Wells, chasms and cathedrals keep level 0.
+	for (int i = 0; i < m->nnodes; ++i)
+	{
+		gnode_t *n = &m->nodes[i];
+		if (n->macro_kind == MK_TERRACE)
+			for (int k = 0; k < n->nportals; ++k)
+			{
+				gportal_t	*p = &n->portals[k];
+				// the chambers' own floors: the low one ends at -0.08 rx, the high one starts at 0.30 rx
+				const double u = RadiusAt (n, p->phi) * GCos (p->phi - n->theta), rx = n->R * n->ax;
+				p->lvl = u < -0.05 * rx ? -80 : u > 0.33 * rx ? 80 : 0;
+			}
+		else if (n->macro_kind == MK_SHAFT)
+		{
+			int	   best = -1, count = 0;
+			double top = -1e18;
+			for (int k = 0; k < n->nportals; ++k)
+			{
+				const gportal_t *p = &n->portals[k];
+				if (p->arrival)
+					continue;
+				++count;
+				const double z = m->nodes[p->other].z0;
+				if (z > top)
+					top = z, best = k;
+			}
+			for (int k = 0; k < n->nportals; ++k)
+				n->portals[k].lvl = count >= 2 && k == best ? 144 : -64;
+		}
+	}
 	for (int i = 0; i < m->nnodes; ++i)
 	{
 		gnode_t *n = &m->nodes[i];
@@ -1315,7 +1412,7 @@ static void MakePortals (gmission_t *m)
 		{
 			gportal_t	*p = &n->portals[k];
 			const double r = RadiusAt (n, p->phi), zf = n->z0 + p->lvl + (p->arrival ? 112 : 0);
-			const double shrink = p->arrival && p->lvl == 0 && n->role != R_HUB ? sqrt (Maxd (0.2, 1 - Sq ((112 + 0.1 * n->H) / (1.1 * n->H)))) : 1;
+			const double shrink = p->arrival && p->lvl == 0 && n->role != R_HUB && !n->macro_kind ? sqrt (Maxd (0.2, 1 - Sq ((112 + 0.1 * n->H) / (1.1 * n->H)))) : 1;
 			const double rr = r * shrink - 20;
 			p->pos[0] = n->x + GCos (p->phi) * rr, p->pos[1] = n->y + GSin (p->phi) * rr, p->pos[2] = zf;
 			p->dir[0] = -GCos (p->phi), p->dir[1] = -GSin (p->phi);
@@ -1720,8 +1817,15 @@ static void LabArrival (groomctx_t *c)
 	}
 }
 
+static void BuildMacroRoom (groomctx_t *c);
+
 static void BuildRoom (groomctx_t *c)
 {
+	if (c->n->macro_kind)
+	{
+		BuildMacroRoom (c);
+		return;
+	}
 	const gnode_t	*n = c->n;
 	const gparams_t *P = c->P;
 	grng_t			*R = c->R;
@@ -2287,6 +2391,545 @@ static void BuildRoom (groomctx_t *c)
 	SegsToSpines (&b->spines, prims, 0);
 }
 
+/* ---------------- macro caverns ---------------- */
+
+// lab_macro replaces a gallery's single ellipsoid with one of five composite silhouettes. Each is drawn in the room's
+// local frame (u along the long axis, v across, z up from z0) from boxes, cones, wedges and arcs. Every portal reaches
+// the floor of the right level through a short corridor and a walkway spine, and every level joins the others by
+// ramps no steeper than TAN27.
+
+static void MBase (gprim_t *q, double rough)
+{
+	Noisy (q, 8 * rough, 5 * rough, 30, 1.6, 0.7);
+}
+static void MW (const groomctx_t *c, double u, double v, double z, double *out)
+{
+	ToWorld (c->n, u, v, out);
+	out[2] = z;
+}
+static void MSeg (groomctx_t *c, double u0, double v0, double z0, double u1, double v1, double z1)
+{
+	double a[3], b[3];
+	MW (c, u0, v0, z0, a);
+	MW (c, u1, v1, z1, b);
+	SegPush (&c->b->spines, a, b);
+}
+static void MGrow (gprim_t *q, double m)
+{
+	for (int i = 0; i < 3; ++i)
+		q->bb[i] -= m, q->bb[i + 3] += m;
+}
+// Noisy air box with a floor at zf, roof zc and half sizes hu, hv (rounded by r), turned by yaw from the room frame.
+static gprim_t *MAir (groomctx_t *c, double u, double v, double zf, double zc, double hu, double hv, double r, double yaw)
+{
+	double		 w[3];
+	const double hz = (zc - zf) / 2;
+	r = Mind (r, Mind (hu, Mind (hv, hz)) * 0.9);
+	MW (c, u, v, 0, w);
+	gprim_t *q = Box (c->prims, 0, w[0], w[1], zf + hz, hu - r, hv - r, hz - r, c->n->theta + yaw, 0, 0);
+	q->r = r;
+	MGrow (q, r);
+	SetNoisy (q, zf, 14 * c->P->rough, 16 * c->P->rough, 40);
+	return q;
+}
+// A ramp rising h from (u, v, zbase) along local heading a, exactly TAN27, flat for `over` past its crest.
+static void MRamp (groomctx_t *c, double u, double v, double zbase, double a, double h, double w, double over, double *base, double *top)
+{
+	double		 o[3];
+	const double ang = c->n->theta + a, dx = GCos (ang), dy = GSin (ang), L = h / TAN27;
+	MW (c, u, v, zbase, o);
+	gprim_t q = WedgeMake (o[0], o[1], zbase, dx, dy, L, h, w, over);
+	q.structural = true;
+	PrimPush (c->prims, &q);
+	base[0] = o[0], base[1] = o[1], base[2] = zbase;
+	top[0] = o[0] + dx * L, top[1] = o[1] + dy * L, top[2] = zbase + h;
+}
+// Ramp that climbs to (ut, vt) heading a: place the foot back along the heading.
+static void MRampTo (groomctx_t *c, double ut, double vt, double zbase, double a, double h, double w, double over, double *base, double *top)
+{
+	const double L = h / TAN27;
+	MRamp (c, ut - L * GCos (a), vt - L * GSin (a), zbase, a, h, w, over, base, top);
+}
+static void MSegW (groomctx_t *c, const double *a, const double *b)
+{
+	SegPush (&c->b->spines, a, b);
+}
+static bool MFree (const groomctx_t *c, double x, double y, double z, double r)
+{
+	return SpineClear (&c->b->spines, x, y, z, r) && PortalClear (c->n, x, y, r);
+}
+static void MCore (groomctx_t *c, double u, double v, double z)
+{
+	MW (c, u, v, z, c->b->core);
+	memcpy (c->b->anchor, c->b->core, sizeof (c->b->core));
+}
+// Nearest point on the segment (u0,v0)-(u1,v1), local coordinates.
+static void MNearest (double u, double v, double u0, double v0, double u1, double v1, double *out)
+{
+	const double du = u1 - u0, dv = v1 - v0, l2 = du * du + dv * dv;
+	const double t = l2 > 0 ? Clampd (((u - u0) * du + (v - v0) * dv) / l2, 0, 1) : 0;
+	out[0] = u0 + du * t, out[1] = v0 + dv * t;
+}
+
+// Doorway at every portal, then a corridor to its floor point on the room's walkway graph (to[k], at the portal's own
+// level). Arrival portals open 112 above their landing: the corridor starts at the foot of the drop.
+static void MPortals (groomctx_t *c, const double (*to)[3])
+{
+	const gnode_t *n = c->n;
+	const double   rough = c->P->rough, cw = Maxd (100, c->P->tunnel_scale * 68 * 0.9);
+	for (int k = 0; k < n->nportals; ++k)
+	{
+		const gportal_t *p = &n->portals[k];
+		const double	 zl = n->z0 + p->lvl, zf = p->pos[2];
+		double			 land[3] = {p->inner[0], p->inner[1], zl};
+		if (p->arrival)
+		{
+			const double a[3] = {p->pos[0] - p->dir[0] * 24, p->pos[1] - p->dir[1] * 24, zf + 62};
+			const double b[3] = {p->pos[0] + p->dir[0] * 60, p->pos[1] + p->dir[1] * 60, zf + 62};
+			MBase (OTubeF (c->prims, a, b, zf, zf, cw, cw * 0.96), rough);
+			land[0] = p->pos[0] + p->dir[0] * 80, land[1] = p->pos[1] + p->dir[1] * 80;
+			gprim_t *pad = Box (c->prims, 0, land[0], land[1], (zl + zf + 170) / 2, 110, 110, (zf + 170 - zl) / 2, 0, 0, 0);
+			SetNoisy (pad, zl, 8 * rough, 8 * rough, 30);
+			const double ca[3] = {land[0], land[1], zl + 62}, cb[3] = {to[k][0], to[k][1], zl + 62};
+			MBase (OTubeF (c->prims, ca, cb, zl, zl, cw, cw * 0.96), rough);
+			SegPush (&c->b->spines, land, to[k]);
+		}
+		else
+		{
+			const double a[3] = {p->pos[0] - p->dir[0] * 24, p->pos[1] - p->dir[1] * 24, zl + 62}, b[3] = {to[k][0], to[k][1], zl + 62};
+			MBase (OTubeF (c->prims, a, b, zl, zl, cw, cw * 0.96), rough);
+			if (n->macro_kind == MK_SHAFT && p->lvl <= 0)
+			{
+				// Keep low shaft entrances open underneath the start of the spiral ramp.
+				gprim_t *cut = OTubeF (c->prims, a, b, zl, zl, 68, 72);
+				cut->stage = 3, cut->k = 0, cut->structural = true;
+			}
+			const double pts[3][3] = {{p->pos[0], p->pos[1], zl}, {p->inner[0], p->inner[1], zl}, {to[k][0], to[k][1], zl}};
+			SegChain (&c->b->spines, pts, 3);
+		}
+	}
+}
+
+static void MacroTerrace (groomctx_t *c, double (*to)[3])
+{
+	const gnode_t *n = c->n;
+	const double   rx = c->rx, ry = c->ry, H = c->H, z0 = c->z0, zA = z0 - 80, zC = z0 + 80;
+	const double   rough = c->P->rough;
+	// three chambers, each floor and roof a step higher, overlapping so the lower floor always wins the overlap
+	MAir (c, -0.52 * rx, 0, zA, z0 + 0.50 * H, 0.44 * rx, 0.80 * ry, 70, 0.04);
+	MAir (c, 0, 0, z0, z0 + 0.66 * H, 0.30 * rx, 0.88 * ry, 70, 0);
+	MAir (c, 0.52 * rx, 0, zC, z0 + 0.88 * H, 0.44 * rx, 0.78 * ry, 70, -0.05);
+	{
+		double w[3];
+		MW (c, 0.04 * rx, 0, 0, w);
+		SetNoisy (Ell (c->prims, 0, w[0], w[1], z0 - 0.06 * H, 0.34 * rx, 0.62 * ry, 0.78 * H, n->theta), z0, 14 * rough, 16 * rough, 60);
+	}
+	// two wide ramps on opposite sides, so the climb switches across the room
+	const double cut1 = -0.06 * rx, cut2 = 0.30 * rx, v1 = 0.42 * ry, v2 = -0.42 * ry, rw = Mind (110, 0.2 * ry);
+	double		 b1[3], t1[3], b2[3], t2[3];
+	MRampTo (c, cut1, v1, zA, 0.22, 80, rw, 60, b1, t1);
+	MRampTo (c, cut2, v2, z0, -0.22, 80, rw, 60, b2, t2);
+	double A0[3], B0[3], C0[3], e1[3], e2[3];
+	MW (c, -0.62 * rx, 0, zA, A0);
+	MW (c, 0, 0, z0, B0);
+	MW (c, 0.62 * rx, 0, zC, C0);
+	{
+		const double ang1 = n->theta + 0.22, ang2 = n->theta - 0.22;
+		e1[0] = t1[0] + GCos (ang1) * 40, e1[1] = t1[1] + GSin (ang1) * 40, e1[2] = z0;
+		e2[0] = t2[0] + GCos (ang2) * 40, e2[1] = t2[1] + GSin (ang2) * 40, e2[2] = zC;
+	}
+	MSegW (c, A0, b1);
+	MSegW (c, b1, t1);
+	MSegW (c, t1, e1);
+	MSegW (c, e1, B0);
+	MSegW (c, B0, b2);
+	MSegW (c, b2, t2);
+	MSegW (c, t2, e2);
+	MSegW (c, e2, C0);
+	MCore (c, 0, 0, z0);
+	Spot (c->b, B0[0], B0[1], z0);
+	for (int k = 0; k < n->nportals; ++k)
+		memcpy (to[k], n->portals[k].lvl < 0 ? A0 : n->portals[k].lvl > 0 ? C0 : B0, sizeof (double) * 3);
+	MPortals (c, (const double (*)[3])to);
+	if (c->P->decor) // fin clusters along the step lips
+	{
+		const double lips[6][2] = {{cut1 + 90, -0.6}, {cut1 + 90, 0.8}, {cut1 + 90, -0.8}, {cut2 - 90, 0.6}, {cut2 - 90, -0.8}, {cut2 - 90, 0.8}};
+		int					placed = 0;
+		for (int i = 0; i < 6 && placed < 4; ++i)
+		{
+			double w[3];
+			MW (c, lips[i][0], lips[i][1] * ry, z0, w);
+			if (MFree (c, w[0], w[1], z0, 110))
+				LabFins (c->prims, w[0], w[1], z0, n->theta + 1.4 + 0.5 * i, 90 + 22 * (i % 3)), ++placed;
+		}
+	}
+}
+
+static void MacroCathedral (groomctx_t *c, double (*to)[3])
+{
+	const gnode_t *n = c->n;
+	const double   rx = c->rx, ry = c->ry, H = c->H, z0 = c->z0, rough = c->P->rough;
+	const double   zs = z0 + 0.46 * H, hvw = 0.84 * ry, a = hvw / 1.4142135623730951, peak = zs + hvw;
+	// tall skewed vault: straight shoulders under a pitched roof ridge (a box rolled to a diamond)
+	MAir (c, 0, 0, z0, zs, 0.95 * rx, hvw, 60, 0.05);
+	{
+		double w[3];
+		MW (c, 0, 0, 0, w);
+		gprim_t *q = Box (c->prims, 0, w[0], w[1], zs, 0.93 * rx, a - 30, a - 30, n->theta + 0.05, 0.05, G_PI / 4);
+		q->r = 30;
+		MGrow (q, 30);
+		SetNoisy (q, z0, 14 * rough, 16 * rough, 50);
+	}
+	// recessed bays along the far wall
+	for (int i = -1; i <= 1; ++i)
+	{
+		double		 w[3];
+		const double h = 0.34 * H;
+		MW (c, 0.36 * i * rx, -hvw * 0.98, 0, w);
+		SetNoisy (Ell (c->prims, 0, w[0], w[1], z0 - 0.1 * h, Mind (0.11 * rx, 260), 0.2 * ry, 1.1 * h, n->theta), z0, 14 * rough, 16 * rough, 50);
+	}
+	// Elevated catwalk along the wall with the freer run: a solid shelf, a ramp up at one end and a ramp down at the other.
+	// It takes the largest stretch of that wall clear of every doorway, ramps included.
+	const double L = 128 / TAN27, rw = Mind (100, 0.15 * ry), gate = 160;
+	double		 core[3];
+	MW (c, 0, 0, z0, core);
+	double best = 0, g0 = 0, g1 = 0, sbest = 1;
+	for (int sd = -1; sd <= 1; sd += 2)
+	{
+		double us[GMAX_PORTALS + 2];
+		int	   nu = 0;
+		us[nu++] = -0.9 * rx - gate;
+		for (int k = 0; k < n->nportals; ++k)
+		{
+			double u, v;
+			ToLocal (n, n->portals[k].inner[0], n->portals[k].inner[1], &u, &v);
+			if (v * sd > 0.2 * ry)
+			{
+				int j = nu++;
+				for (; j > 1 && us[j - 1] > u; --j)
+					us[j] = us[j - 1];
+				us[j] = u;
+			}
+		}
+		us[nu++] = 0.9 * rx + gate;
+		for (int i = 0; i + 1 < nu; ++i)
+			if (us[i + 1] - us[i] - 2 * gate > best)
+				best = us[i + 1] - us[i] - 2 * gate, g0 = us[i] + gate, g1 = us[i + 1] - gate, sbest = sd;
+	}
+	const bool shelf = best >= 2 * L + 300;
+	const double vc = 0.62 * ry * sbest;
+	if (shelf)
+	{
+		const double u0 = g0 + L, u1 = g1 - L;
+		double		 w[3];
+		MW (c, (u0 + u1) / 2, 0.66 * ry * sbest, 0, w);
+		gprim_t *sh = Box (c->prims, 2, w[0], w[1], z0 + 64, (u1 - u0) / 2, 0.24 * ry, 64, n->theta, 0, 0);
+		sh->mat = M_FILL, sh->structural = true;
+		double b1[3], t1[3], b2[3], t2[3];
+		MRamp (c, u0 - L, vc, z0, 0, 128, rw, 0, b1, t1);
+		MRamp (c, u1 + L, vc, z0, G_PI, 128, rw, 0, b2, t2);
+		MSegW (c, core, b1);
+		MSegW (c, b1, t1);
+		MSeg (c, u0, vc, z0 + 128, u1, vc, z0 + 128);
+		MSegW (c, t2, b2);
+		MSegW (c, b2, core);
+	}
+	MCore (c, 0, 0, z0);
+	Spot (c->b, core[0], core[1], z0);
+	for (int k = 0; k < n->nportals; ++k)
+		memcpy (to[k], core, sizeof (double) * 3);
+	MPortals (c, (const double (*)[3])to);
+	if (c->P->decor) // rib arches: piers up the walls, meeting overhead
+	{
+		const double rr = Mind (46, 0.07 * ry);
+		for (int i = 0; i < 4; ++i)
+		{
+			const double u = (i < 2 ? -1 : 1) * (i & 1 ? 0.18 : 0.52) * rx;
+			for (int s = -1; s <= 1; s += 2)
+			{
+				double p0[3], p1[3], p2[3];
+				MW (c, u, s * 0.82 * ry, z0 - 20, p0);
+				if (!PortalClear (n, p0[0], p0[1], rr + 60))
+					continue;
+				MW (c, u, s * 0.80 * ry, zs, p1);
+				MW (c, u, 0, peak - 60, p2);
+				Clear (Cone (c->prims, 1, p0, p1, rr * 1.3, rr), M_CLEARICE, 16, false);
+				Clear (Cone (c->prims, 1, p1, p2, rr, rr * 0.8), M_CLEARICE, 16, false);
+			}
+		}
+	}
+}
+
+static void MacroWell (groomctx_t *c, double (*to)[3])
+{
+	const gnode_t *n = c->n;
+	const double   rx = c->rx, ry = c->ry, H = c->H, z0 = c->z0, rough = c->P->rough, zs = z0 - 112;
+	const double   Rw = 0.95 * Mind (rx, ry), rs = Mind (0.75 * Rw, Maxd (0.55 * Rw, 330)), rim = 0.93 * Rw, rring = (rs + rim) / 2;
+	// rim hall: a vertical-walled drum under a dome and a moulin throat
+	SetNoisy (Cyl (c->prims, 0, n->x, n->y, z0 + 0.275 * H, Rw, 0.275 * H), z0, 14 * rough, 16 * rough, 40);
+	Noisy (Ell (c->prims, 0, n->x, n->y, z0 + 0.5 * H, 0.82 * Rw, 0.82 * Rw, 0.45 * H, n->theta), 14 * rough, 0, 40, 1, 1);
+	{
+		const double a[3] = {n->x, n->y, z0 + 0.7 * H}, b[3] = {n->x + 20, n->y - 14, z0 + 0.96 * H};
+		Noisy (Cone (c->prims, 0, a, b, 0.14 * Rw, 0.09 * Rw), 14 * rough, 0, 40, 1, 1);
+	}
+	// the sump
+	SetNoisy (Cyl (c->prims, 0, n->x, n->y, zs + 66, rs, 66), zs, 14 * rough, 8 * rough, 40);
+	// two opposing ramps climb the sump wall to the rim
+	const double a_r = Rr (c->R, 0, G_PI), Lr = 120 / TAN27, rw = 120;
+	double		 tops[2][3], bases[2][3];
+	for (int i = 0; i < 2; ++i)
+	{
+		const double ang = n->theta + a_r + i * G_PI, dx = GCos (ang), dy = GSin (ang);
+		const double o[3] = {n->x + dx * (rs - Lr), n->y + dy * (rs - Lr), zs - 8};
+		gprim_t		 q = WedgeMake (o[0], o[1], zs - 8, dx, dy, Lr, 120, rw, 96);
+		q.structural = true;
+		PrimPush (c->prims, &q);
+		bases[i][0] = o[0], bases[i][1] = o[1], bases[i][2] = zs;
+		tops[i][0] = n->x + dx * (rs + 16), tops[i][1] = n->y + dy * (rs + 16), tops[i][2] = z0; // overlap onto the rim
+	}
+	// rim walkway: a ring of spines
+	enum { RING = 16 };
+	double ring[RING][3];
+	for (int i = 0; i < RING; ++i)
+	{
+		const double a = i * G_TAU / RING;
+		ring[i][0] = n->x + GCos (a) * rring, ring[i][1] = n->y + GSin (a) * rring, ring[i][2] = z0;
+	}
+	for (int i = 0; i < RING; ++i)
+		SegPush (&c->b->spines, ring[i], ring[(i + 1) % RING]);
+	double core[3] = {n->x, n->y, zs};
+	for (int i = 0; i < 2; ++i)
+	{
+		const double ang = n->theta + a_r + i * G_PI;
+		const double rp[3] = {n->x + GCos (ang) * rring, n->y + GSin (ang) * rring, z0};
+		SegPush (&c->b->spines, rp, tops[i]);
+		SegPush (&c->b->spines, tops[i], bases[i]); // exactly the wedge's line, so the walkway never cuts into it
+		SegPush (&c->b->spines, bases[i], core);
+	}
+	memcpy (c->b->core, core, sizeof (core));
+	memcpy (c->b->anchor, core, sizeof (core));
+	Spot (c->b, core[0], core[1], zs);
+	for (int k = 0; k < n->nportals; ++k)
+		to[k][0] = n->x + GCos (n->portals[k].phi) * rring, to[k][1] = n->y + GSin (n->portals[k].phi) * rring, to[k][2] = z0;
+	MPortals (c, (const double (*)[3])to);
+	if (c->P->decor) // fractured megaliths canted round the lip
+		for (int i = 0; i < 4; ++i)
+		{
+			const double ang = n->theta + a_r + G_PI / 2 + i * G_PI / 2 + Rr (c->R, -0.25, 0.25);
+			const double x = n->x + GCos (ang) * (rs + 70), y = n->y + GSin (ang) * (rs + 70);
+			const double hx = Rr (c->R, 62, 90), hy = Rr (c->R, 32, 44), hz = Rr (c->R, 80, 110);
+			if (!MFree (c, x, y, z0, 120))
+				continue;
+			gprim_t *q = Box (c->prims, 1, x, y, z0 + hz * 0.55, hx, hy, hz, ang + G_PI / 2, 0, 0.35 * (i & 1 ? 1 : -1));
+			q->mat = M_BLOCK, q->k = 8, q->r = 4, q->decor = true;
+			Spot (c->b, x, y, z0);
+		}
+}
+
+static void MacroChasm (groomctx_t *c, double (*to)[3])
+{
+	const gnode_t *n = c->n;
+	const double   rx = c->rx, ry = c->ry, H = c->H, z0 = c->z0, rough = c->P->rough, zt = z0 - 128, ut = 0.27 * rx;
+	// chamfered hall under a vault lobe, a trench down its middle that stops short of the side walls (the shoulders
+	// keep the whole rim walkable, so no doorway ever opens over the drop)
+	MAir (c, 0, 0, z0, z0 + 0.62 * H, 0.94 * rx, 0.85 * ry, 48, 0);
+	{
+		double		 w[3];
+		const double h = 0.9 * H;
+		MW (c, 0, 0, 0, w);
+		SetNoisy (Ell (c->prims, 0, w[0], w[1], z0 - 0.1 * h, 0.78 * rx, 0.70 * ry, 1.1 * h, n->theta), z0, 14 * rough, 16 * rough, 60);
+	}
+	MAir (c, 0, 0, zt, z0 + 30, ut, 0.62 * ry, 30, 0);
+	// natural bridge, diagonal across the trench, with a lens-shaped belly
+	const double W0[2] = {-ut - 56, -0.22 * ry}, E0[2] = {ut + 56, 0.22 * ry};
+	const double bl = Hyp2 (E0[0] - W0[0], E0[1] - W0[1]), ba = GAtan2 (E0[1] - W0[1], E0[0] - W0[0]);
+	{
+		double w[3];
+		MW (c, 0, 0, 0, w);
+		gprim_t *deck = Box (c->prims, 2, w[0], w[1], z0 + 12, bl / 2, 68, 24, n->theta + ba, 0, 0);
+		deck->mat = M_FILL, deck->structural = true;
+		gprim_t *belly = Ell (c->prims, 2, w[0], w[1], z0 - 2, bl / 2, 86, 38, n->theta + ba);
+		belly->mat = M_FILL, belly->structural = true;
+	}
+	double wb[3], wt[3], eb[3], et[3];
+	MRampTo (c, W0[0], W0[1], z0, ba, 36, 68, 0, wb, wt);
+	MRampTo (c, E0[0], E0[1], z0, ba + G_PI, 36, 68, 0, eb, et);
+	// switchback ramps down into the trench from opposite banks
+	const double vr = 0.34 * ry, rw = Mind (100, 0.1 * ry);
+	double		 tb1[3], tt1[3], tb2[3], tt2[3];
+	MRampTo (c, -ut, vr, zt, G_PI, 128, rw, 30, tb1, tt1);
+	MRampTo (c, ut, -vr, zt, 0, 128, rw, 30, tb2, tt2);
+	// walkways: a loop round the trench on the banks and shoulders, the bridge across it, the trench floor under it
+	const double ub = 0.62 * rx, vs = 0.74 * ry;
+	double		 P0[3], P1[3], P2[3], P3[3], bw[3], be[3], mid[3];
+	MW (c, -ub, -vs, z0, P0);
+	MW (c, ub, -vs, z0, P1);
+	MW (c, ub, vs, z0, P2);
+	MW (c, -ub, vs, z0, P3);
+	MW (c, -ub, 0, z0, bw);
+	MW (c, ub, 0, z0, be);
+	MW (c, 0, 0, zt, mid);
+	MSegW (c, P0, P1);
+	MSegW (c, P1, be);
+	MSegW (c, be, P2);
+	MSegW (c, P2, P3);
+	MSegW (c, P3, bw);
+	MSegW (c, bw, P0);
+	MSegW (c, bw, wb);
+	MSegW (c, wb, wt);
+	MSegW (c, wt, et);
+	MSegW (c, et, eb);
+	MSegW (c, eb, be);
+	MSegW (c, bw, tt1);
+	MSegW (c, tt1, tb1);
+	MSegW (c, tb1, mid);
+	MSegW (c, mid, tb2);
+	MSegW (c, tb2, tt2);
+	MSegW (c, tt2, be);
+	MCore (c, -ub, 0, z0);
+	Spot (c->b, bw[0], bw[1], z0);
+	// portals meet the nearest point of the rim loop
+	for (int k = 0; k < n->nportals; ++k)
+	{
+		double u, v, best = 1e18, q[2] = {0, 0};
+		ToLocal (n, n->portals[k].inner[0], n->portals[k].inner[1], &u, &v);
+		const double sg[4][4] = {{-ub, -vs, ub, -vs}, {ub, -vs, ub, vs}, {ub, vs, -ub, vs}, {-ub, vs, -ub, -vs}};
+		for (int s = 0; s < 4; ++s)
+		{
+			double r[2];
+			MNearest (u, v, sg[s][0], sg[s][1], sg[s][2], sg[s][3], r);
+			const double d = Hyp2 (r[0] - u, r[1] - v);
+			if (d < best)
+				best = d, q[0] = r[0], q[1] = r[1];
+		}
+		MW (c, q[0], q[1], z0, to[k]);
+	}
+	MPortals (c, (const double (*)[3])to);
+}
+
+static void MacroShaft (groomctx_t *c, double (*to)[3])
+{
+	const gnode_t *n = c->n;
+	const double   rx = c->rx, ry = c->ry, H = c->H, z0 = c->z0, rough = c->P->rough, zf = z0 - 64;
+	const double   Rs = 0.9 * Mind (rx, ry), zc = z0 + 0.5 * H;
+	// vertical funnel under a flaring chimney
+	{
+		const double a[3] = {n->x, n->y, zf}, b[3] = {n->x, n->y, zc};
+		SetNoisy (Cone (c->prims, 0, a, b, Rs, 0.92 * Rs), zf, 14 * rough, 6 * rough, 40);
+		const double a2[3] = {n->x, n->y, zc}, b2[3] = {n->x + 25, n->y - 20, z0 + 0.96 * H};
+		Noisy (Cone (c->prims, 0, a2, b2, 0.92 * Rs, 0.40 * Rs), 14 * rough, 0, 40, 1, 1);
+	}
+	// the upper portal's heading fixes where the spiral lands
+	double land = n->theta + G_PI / 2;
+	for (int k = 0; k < n->nportals; ++k)
+		if (!n->portals[k].arrival && n->portals[k].lvl > 0)
+			land = n->portals[k].phi;
+	const double span = 240 * (G_PI / 180), a0 = land - 0.5 - span;
+	const double rring = Maxd (0.36 * Rs, 230), rin = Maxd (0.58 * Rs, rring + 70), rout = Rs, rm = (rin + rout) / 2;
+	const double zt = z0 + 144;
+	// spiral ledge round the wall, then a flat landing under the upper doorway
+	Arc (c->prims, 2, n->x, n->y, rin, rout, a0, span, zf, zt, zf - 36, zt - 36)->structural = true;
+	Arc (c->prims, 2, n->x, n->y, rin, rout, a0 + span, 1.0, zt, zt, zt - 36, zt - 36)->structural = true;
+	// split spire: two leaning halves with a wide passable cleft between them
+	{
+		const double d = Maxd (0.24 * Rs, 165), r = Mind (0.055 * Rs, 42);
+		for (int s = -1; s <= 1; s += 2)
+		{
+			double a[3], b[3];
+			MW (c, s * d, 0, zf - 20, a);
+			MW (c, s * (d + 55), 0, z0 + 0.55 * H, b);
+			Clear (Cone (c->prims, 1, a, b, r * 1.25, r * 0.5), M_CLEARICE, 12, false);
+		}
+	}
+	// walkways: a ring round the spire with a spoke through its cleft, the spiral, the landing
+	enum { RING = 12, STEP = 12 };
+	double ring[RING][3];
+	for (int i = 0; i < RING; ++i)
+	{
+		const double a = i * G_TAU / RING;
+		ring[i][0] = n->x + GCos (a) * rring, ring[i][1] = n->y + GSin (a) * rring, ring[i][2] = zf;
+	}
+	for (int i = 0; i < RING; ++i)
+		SegPush (&c->b->spines, ring[i], ring[(i + 1) % RING]);
+	{
+		double p0[3], p1[3], core[3];
+		MW (c, 0, -rring, zf, p0);
+		MW (c, 0, rring, zf, p1);
+		MW (c, 0, 0, zf, core);
+		SegPush (&c->b->spines, p0, core);
+		SegPush (&c->b->spines, core, p1);
+	}
+	MCore (c, 0, 0, zf);
+	double prev[3] = {n->x + GCos (a0) * rring, n->y + GSin (a0) * rring, zf}, tip[3];
+	for (int i = 0; i <= STEP; ++i)
+	{
+		const double t = (double)i / STEP, a = a0 + span * t, z = zf + (zt - zf) * t;
+		const double pt[3] = {n->x + GCos (a) * rm, n->y + GSin (a) * rm, z};
+		SegPush (&c->b->spines, prev, pt);
+		memcpy (prev, pt, sizeof (pt));
+	}
+	{
+		const double a = land, pt[3] = {n->x + GCos (a) * rm, n->y + GSin (a) * rm, zt};
+		SegPush (&c->b->spines, prev, pt);
+		memcpy (tip, pt, sizeof (pt));
+	}
+	Spot (c->b, tip[0], tip[1], zt);
+	Spot (c->b, c->b->core[0], c->b->core[1], zf);
+	for (int k = 0; k < n->nportals; ++k)
+	{
+		if (!n->portals[k].arrival && n->portals[k].lvl > 0)
+			memcpy (to[k], tip, sizeof (tip));
+		else
+			to[k][0] = n->x + GCos (n->portals[k].phi) * rring, to[k][1] = n->y + GSin (n->portals[k].phi) * rring, to[k][2] = zf;
+	}
+	MPortals (c, (const double (*)[3])to);
+	if (c->P->decor)
+	{
+		// buttresses in the stretch of wall the spiral leaves free, icicles under the flare
+		for (int i = 0; i < 3; ++i)
+		{
+			const double a = a0 + span + 1.0 + 0.2 + 0.25 * i, x = n->x + GCos (a) * Rs * 0.98, y = n->y + GSin (a) * Rs * 0.98;
+			const double top[3] = {n->x + GCos (a) * Rs * 0.86, n->y + GSin (a) * Rs * 0.86, z0 + 0.32 * H}, base[3] = {x, y, zf - 40};
+			if (a < a0 + G_TAU - 0.15 && MFree (c, top[0], top[1], zf, 60))
+				Clear (Cone (c->prims, 1, base, top, 62, 22), M_CLEARICE, 18, true);
+		}
+		for (int i = 0; i < 6; ++i)
+		{
+			const double rho = (i & 1 ? 0.62 : 0.72) * Rs, a = i * G_TAU / 6 + 0.3, ra = 0.92 * Rs, rb = 0.40 * Rs;
+			const double zr = zc + (ra - rho) / (ra - rb) * (z0 + 0.96 * H - zc);
+			const double top[3] = {n->x + GCos (a) * rho, n->y + GSin (a) * rho, zr - 30}, bot[3] = {top[0], top[1], zr - 190 - 30 * (i % 3)};
+			Clear (Cone (c->prims, 1, top, bot, 26, 4), M_CLEARICE, 10, true);
+		}
+	}
+}
+
+static void BuildMacroRoom (groomctx_t *c)
+{
+	const gnode_t *n = c->n;
+	double		   to[GMAX_PORTALS][3];
+	groom_t		  *b = c->b;
+	b->core[0] = n->x, b->core[1] = n->y, b->core[2] = c->z0;
+	memcpy (b->anchor, b->core, sizeof (b->core));
+	switch (n->macro_kind)
+	{
+	case MK_TERRACE:
+		MacroTerrace (c, to);
+		break;
+	case MK_CATHEDRAL:
+		MacroCathedral (c, to);
+		break;
+	case MK_WELL:
+		MacroWell (c, to);
+		break;
+	case MK_CHASM:
+		MacroChasm (c, to);
+		break;
+	default:
+		MacroShaft (c, to);
+	}
+	SegsToSpines (&b->spines, c->prims, 0);
+}
+
 /* ---------------- hub: moulin atrium ---------------- */
 
 // Vertical-walled ice hall two tiers tall. A balcony shelf at the upper tier carries the route's first visit; the route
@@ -2719,6 +3362,7 @@ typedef struct
 	gpts_t	path, upper; // upper: a braid's second strand
 	gsegs_t spines;
 	gpts_t	ambush; // closets off a braid
+	int		helix, stepdrop, throat; // lab_macro connectors laid on this tunnel
 } gtunnel_t;
 
 typedef struct
@@ -2935,6 +3579,165 @@ BraidPrims (const gmission_t *m, const gedge_t *e, const gparams_t *P, grng_t *R
 	return true;
 }
 
+
+/* ---- macro connectors (lab_macro): corkscrew climbs, stepped drop shafts, pinched throats ---- */
+
+// Do the legs of a planned polyline keep clear of every room but the two it joins, and of tunnels already laid?
+static bool PlanClear (const gmission_t *m, const gedge_t *e, const gtaken_t *taken, const double (*plan)[2], int np, double r)
+{
+	for (int i = 0; i + 1 < np; ++i)
+	{
+		if (i > 0 && NearTaken (taken, plan[i][0], plan[i][1], 2 * r))
+			return false;
+		for (int k = 0; k < m->nnodes; ++k)
+		{
+			if (k == e->a || k == e->b)
+				continue;
+			if (SegDist2D (m->nodes[k].x, m->nodes[k].y, plan[i][0], plan[i][1], plan[i + 1][0], plan[i + 1][1]) < m->nodes[k].reff + r + 60)
+				return false;
+		}
+	}
+	return true;
+}
+
+// Corkscrew: waypoints bow the route out sideways, 0.38 to 0.52 of the run, so a big climb has room for gentle grade.
+static bool HelixPlan (const gmission_t *m, const gedge_t *e, const gparams_t *P, grng_t *R, const gtaken_t *taken, double r, double D, const double *s1,
+					   const double *t1, double lx, double ly, double (*plan)[2], int *np, int *bends, int *nbends)
+{
+	const int	 nw = D > 1200 ? 4 : 3;
+	const double bow = Rr (R, 0.38, 0.52), sg0 = Rsign (R);
+	for (int attempt = 0; attempt < 4; ++attempt)
+	{
+		const double sg = attempt & 1 ? -sg0 : sg0, mag = D * (attempt < 2 ? bow : 0.38);
+		double		 cand[8][2];
+		int			 n = 0;
+		bool		 ok = true;
+		cand[n][0] = plan[0][0], cand[n][1] = plan[0][1], n++;
+		cand[n][0] = plan[1][0], cand[n][1] = plan[1][1], n++;
+		for (int i = 0; i < nw && ok; ++i)
+		{
+			const double f = (i + 1.0) / (nw + 1), off = mag * GSin (G_PI * f) * sg;
+			const double x = s1[0] + (t1[0] - s1[0]) * f + lx * off, y = s1[1] + (t1[1] - s1[1]) * f + ly * off;
+			ok = fabs (x) + r + 96 <= P->half[0] && fabs (y) + r + 96 <= P->half[1] && !InOtherRoom (m, e->a, e->b, x, y, r + 64);
+			cand[n][0] = x, cand[n][1] = y, n++;
+		}
+		cand[n][0] = t1[0], cand[n][1] = t1[1], n++;
+		if (!ok || !PlanClear (m, e, taken, (const double (*)[2])cand, n, r))
+			continue;
+		for (int i = 2; i < n - 1; ++i)
+		{
+			plan[i][0] = cand[i][0], plan[i][1] = cand[i][1];
+			bends[(*nbends)++] = i;
+		}
+		*np = n - 1;
+		return true;
+	}
+	return false;
+}
+
+static void PathAt (const gpts_t *p, bool from_end, double d, double *out)
+{
+	const int n = p->n;
+	for (int i = 0; i + 1 < n; ++i)
+	{
+		const double *a = p->p[from_end ? n - 1 - i : i], *b = p->p[from_end ? n - 2 - i : i + 1], l = Hyp2 (b[0] - a[0], b[1] - a[1]);
+		if (d <= l || i + 2 == n)
+		{
+			const double f = l > 0 ? Clampd (d / l, 0, 1) : 0;
+			out[0] = a[0] + (b[0] - a[0]) * f, out[1] = a[1] + (b[1] - a[1]) * f, out[2] = a[2] + (b[2] - a[2]) * f;
+			return;
+		}
+		d -= l;
+	}
+}
+
+// Drop shaft: out of the high room a short level run, a vertical shaft to a landing ledge halfway down, an elbow of
+// about 75 degrees, and a second shaft to the low mouth.
+static bool StepDropPrims (const gmission_t *m, const gedge_t *e, const gparams_t *P, grng_t *R, gtaken_t *taken, const gportal_t *pa, const gportal_t *pb,
+						   double r, gprims_t *prims, gtunnel_t *tn)
+{
+	const double s0[2] = {pa->pos[0] + pa->dir[0] * 40, pa->pos[1] + pa->dir[1] * 40}, t0[2] = {pb->pos[0] + pb->dir[0] * 40, pb->pos[1] + pb->dir[1] * 40};
+	const double za = pa->pos[2], zb = pb->pos[2], rough = P->rough, sr = Mind (0.62 * r, 108.0);
+	double		 D = Hyp2 (t0[0] - s0[0], t0[1] - s0[1]);
+	if (za - zb < 32 || D < 4.0 * sr)
+		return false;
+	const double fx = (t0[0] - s0[0]) / D, fy = (t0[1] - s0[1]) / D, stub = Mind (80, D * 0.14), zm = floor ((za + zb) * 0.5 / 16) * 16;
+	const double s1[2] = {s0[0] - pa->dir[0] * stub, s0[1] - pa->dir[1] * stub}, t1[2] = {t0[0] - pb->dir[0] * stub, t0[1] - pb->dir[1] * stub};
+	const double sgn0 = Rsign (R);
+	for (int attempt = 0; attempt < 6; ++attempt)
+	{
+		const double frac = attempt < 2 ? 0.34 : attempt < 4 ? 0.52 : 0.44;
+		const double dA = Maxd (1.6 * sr, frac * D), sg = attempt & 1 ? -sgn0 : sgn0;
+		const double ang = sg * (attempt < 4 ? 1.25 : 0.9), ca = GCos (ang), sa = GSin (ang);
+		const double jog = (attempt < 4 ? 2.1 : 1.5) * sr;
+		const double ex = fx * ca - fy * sa, ey = fx * sa + fy * ca;
+		const double XA[2] = {s0[0] + fx * dA, s0[1] + fy * dA}, XB[2] = {XA[0] + ex * jog, XA[1] + ey * jog};
+		const double plan[5][2] = {{s0[0], s0[1]}, {s1[0], s1[1]}, {XA[0], XA[1]}, {XB[0], XB[1]}, {t1[0], t1[1]}};
+		bool		 ok = Hyp2 (t1[0] - XB[0], t1[1] - XB[1]) > 1.4 * sr;
+		for (int i = 2; i < 4 && ok; ++i)
+			ok = fabs (plan[i][0]) + sr + 80 <= P->half[0] && fabs (plan[i][1]) + sr + 80 <= P->half[1] && !InOtherRoom (m, e->a, e->b, plan[i][0], plan[i][1], sr + 48);
+		if (!ok || !PlanClear (m, e, taken, plan, 5, sr))
+			continue;
+		const double A0[3] = {s0[0], s0[1], za}, A1[3] = {s1[0], s1[1], za}, XAu[3] = {XA[0], XA[1], za}, XAd[3] = {XA[0], XA[1], zm};
+		const double XBm[3] = {XB[0], XB[1], zm}, XBd[3] = {XB[0], XB[1], zb}, T1[3] = {t1[0], t1[1], zb}, T0[3] = {t0[0], t0[1], zb};
+		AddSect (prims, A0, A1, sr, PR_ROUND, rough);
+		AddSect (prims, A1, XAu, sr, PR_ROUND, rough);
+		AddSect (prims, XAd, XBm, sr, PR_ROUND, rough);
+		AddSect (prims, XBd, T1, sr, PR_ROUND, rough);
+		AddSect (prims, T1, T0, sr, PR_ROUND, rough);
+		for (int k = 0; k < 2; ++k)
+		{
+			const double *top = k ? XBm : XAu, *bot = k ? XBd : XAd, ztop = top[2] + 1.3 * r;
+			gprim_t		 *q = Cyl (prims, 0, bot[0], bot[1], (bot[2] + ztop) / 2, sr, (ztop - bot[2]) / 2);
+			Noisy (q, 6 * rough, 0, 30, 1.6, 0.7);
+		}
+		SegPush (&tn->spines, A0, A1);
+		SegPush (&tn->spines, A1, XAu);
+		SegPush (&tn->spines, XAu, XAd);
+		SegPush (&tn->spines, XAd, XBm);
+		SegPush (&tn->spines, XBm, XBd);
+		SegPush (&tn->spines, XBd, T1);
+		SegPush (&tn->spines, T1, T0);
+		const double *path[8] = {A0, A1, XAu, XAd, XBm, XBd, T1, T0};
+		for (int i = 0; i < 8; ++i)
+			PtsPush (&tn->path, path[i][0], path[i][1], path[i][2]);
+		tn->stepdrop = 1;
+		return true;
+	}
+	return false;
+}
+
+// Throat: from the room mouth a tall vaulted flare, then a pair of skewed jaws that pinch the tunnel to 0.72 of its radius.
+static void ThroatPrims (const gpts_t *path, bool from_end, double r, double rough, gprims_t *prims)
+{
+	double len = 0;
+	for (int i = 0; i + 1 < path->n; ++i)
+		len += Hyp2 (path->p[i + 1][0] - path->p[i][0], path->p[i + 1][1] - path->p[i][1]);
+	if (len < 900)
+		return;
+	double E0[3], E1[3], E2[3];
+	PathAt (path, from_end, 0, E0);
+	PathAt (path, from_end, 190, E1);
+	PathAt (path, from_end, 380, E2);
+	const double c0[3] = {E0[0], E0[1], E0[2] + 0.62 * r}, c1[3] = {E1[0], E1[1], E1[2] + 0.62 * r}, c2[3] = {E2[0], E2[1], E2[2] + 0.62 * r};
+	TunnelBase (OTubeF (prims, c0, c1, E0[2], E1[2], 1.25 * r, 1.55 * r), rough);
+	TunnelBase (OTubeF (prims, c1, c2, E1[2], E2[2], 1.1 * r, 1.3 * r), rough);
+	double J0[3], J1[3], J2[3];
+	PathAt (path, from_end, 440, J0);
+	PathAt (path, from_end, 520, J1);
+	PathAt (path, from_end, 600, J2);
+	const double d1x = J1[0] - J0[0], d1y = J1[1] - J0[1], d2x = J2[0] - J1[0], d2y = J2[1] - J1[1], l1 = Hyp2 (d1x, d1y), l2 = Hyp2 (d2x, d2y);
+	if (l1 < 40 || l2 < 40 || (d1x * d2x + d1y * d2y) / (l1 * l2) < 0.985 || fabs (J2[2] - J0[2]) > 6)
+		return;
+	const double yaw = GAtan2 (J2[1] - J0[1], J2[0] - J0[0]), nx = -GSin (yaw), ny = GCos (yaw), hy = 0.9 * r;
+	for (int sd = -1; sd <= 1; sd += 2)
+	{
+		const double off = 0.72 * r + hy;
+		gprim_t		*q = Box (prims, 2, J1[0] + nx * sd * off, J1[1] + ny * sd * off, J1[2] + 1.3 * r, 170, hy, 1.4 * r, yaw + 0.2, 0, 0);
+		q->mat = M_ROCK, q->structural = true;
+	}
+}
+
 static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, gtaken_t *taken, gprims_t *prims, gtunnel_t *tn)
 {
 	const gedge_t	*e = &m->edges[ei];
@@ -2962,12 +3765,25 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 		}
 	}
 
+	if (P->macro_mode > 0 && e->kind == E_DROP && StepDropPrims (m, e, P, R, taken, pa, pb, r, prims, tn))
+	{
+		SegsToSpines (&tn->spines, prims, 0);
+		TakenPush (taken, &tn->path);
+		return;
+	}
+
 	// plan: stubs straight out of each portal, then a zigzag
 	const double s1[2] = {s0[0] - pa->dir[0] * stub, s0[1] - pa->dir[1] * stub}, t1[2] = {t0[0] - pb->dir[0] * stub, t0[1] - pb->dir[1] * stub};
 	double		 plan[8][2] = {{s0[0], s0[1]}, {s1[0], s1[1]}};
 	int			 np = 2, bends[4], nbends = 0;
+	bool		 helix = false;
+	if (P->macro_mode > 0 && e->kind != E_DROP && fabs (zb - za) > 130 && D > 420)
+	{
+		helix = HelixPlan (m, e, P, R, taken, r, D, s1, t1, lx, ly, plan, &np, bends, &nbends);
+		tn->helix = helix;
+	}
 	const bool detour = P->doglegs && shape && D > 460;
-	const int	 nbend = detour ? (D > 1050 ? 2 : 1) : !shape ? 0 : e->kind == E_POCKET ? Ri (R, 0, 1) : D < 520 ? Ri (R, 0, 1) : D < 950 ? Ri (R, 1, 2) : Ri (R, 2, 3);
+	const int	 nbend = helix ? 0 : detour ? (D > 1050 ? 2 : 1) : !shape ? 0 : e->kind == E_POCKET ? Ri (R, 0, 1) : D < 520 ? Ri (R, 0, 1) : D < 950 ? Ri (R, 1, 2) : Ri (R, 2, 3);
 	if (nbend)
 	{
 		double sign = Rsign (R);
@@ -3256,6 +4072,14 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 			SegPush (&tn->spines, mm, end);
 			break;
 		}
+	if (P->macro_mode > 0 && e->kind == E_MAIN)
+		for (int end = 0; end < 2; ++end)
+			if ((end ? b : a)->macro_kind && npts >= 3)
+			{
+				const int before = prims->n;
+				ThroatPrims (&tn->path, end != 0, r, rough, prims);
+				tn->throat += prims->n > before;
+			}
 	SegsToSpines (&tn->spines, prims, 0);
 	TakenPush (taken, &tn->path);
 }
@@ -4310,6 +5134,9 @@ static void Params (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], un
 	P->hub_override = (features >> KARST_LAB_HUB) & 3;
 	P->doglegs = (features >> KARST_LAB_BENDS) & 1;
 	P->arrival = (features >> KARST_LAB_ARRIVAL) & 3;
+	P->macro_mode = (int)((features >> KARST_LAB_MACRO) & 7);
+	if (P->macro_mode > 6)
+		P->macro_mode = 0;
 	P->big = t->size[0] > 7 || t->size[1] > 7;
 	if (P->big)
 		P->galleries = 4;
@@ -4632,6 +5459,11 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 {
 	const int turn = c->P.turn;
 	t->plan->count = t->plan->num_chords = 0;
+	t->plan->macro_mode = c->P.macro_mode;
+	memset (t->plan->macro_rooms, 0, sizeof (t->plan->macro_rooms));
+	memset (t->plan->macro_tunnels, 0, sizeof (t->plan->macro_tunnels));
+	for (int i = 0; i < c->m.nedges; ++i)
+		t->plan->macro_tunnels[0] += tunnels[i].helix, t->plan->macro_tunnels[1] += tunnels[i].stepdrop, t->plan->macro_tunnels[2] += tunnels[i].throat;
 	for (int i = 0; i < c->m.nnodes; ++i)
 	{
 		const gnode_t *n = &c->m.nodes[i];
@@ -4640,8 +5472,24 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 			const gportal_t *p = &n->portals[n->view_portal];
 			t->plan->entry_yaw = (float)(GAtan2 (p->pos[1] - n->y, p->pos[0] - n->x) * 180 / G_PI + turn * 90);
 		}
-		const uint32_t color = n->role == R_ENTRANCE ? 0x64ff87ffu : n->role == R_EXTRACTION ? 0xff7088ffu : 0x53bfffffu;
+		static const uint32_t macro_color[MK_COUNT] = {0x53bfffffu, 0x38d9a9ffu, 0xb197fcffu, 0xffa94dffu, 0x4dabf7ffu, 0xe7f5ffffu};
+		const uint32_t		  color = n->role == R_ENTRANCE ? 0x64ff87ffu : n->role == R_EXTRACTION ? 0xff7088ffu : n->role == R_GALLERY ? macro_color[n->macro_kind] : 0x53bfffffu;
 		LabBounds (t, turn, n->x, n->y, n->z0, n->R * n->ax, n->R * n->ay, n->H, n->theta, color);
+		if (n->role == R_GALLERY)
+			t->plan->macro_rooms[n->macro_kind]++;
+		if (c->P.macro_mode > 0) // a small vertical diamond at each doorway shows the staggered portal heights
+			for (int k = 0; k < n->nportals; ++k)
+			{
+				const double *p = n->portals[k].pos, d = 32;
+				const double  top[3] = {p[0], p[1], p[2] + d}, bot[3] = {p[0], p[1], p[2] - d};
+				const double  ring[4][3] = {{p[0] + d, p[1], p[2]}, {p[0], p[1] + d, p[2]}, {p[0] - d, p[1], p[2]}, {p[0], p[1] - d, p[2]}};
+				for (int q = 0; q < 4; ++q)
+				{
+					LabLine (t, turn, top, ring[q], 0xfff36bffu, 1);
+					LabLine (t, turn, bot, ring[q], 0xfff36bffu, 1);
+					LabLine (t, turn, ring[q], ring[(q + 1) % 4], 0xfff36bffu, 1);
+				}
+			}
 	}
 	for (int i = 0; i < c->m.nedges; ++i)
 	{

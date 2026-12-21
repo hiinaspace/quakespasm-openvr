@@ -1,0 +1,314 @@
+/*
+ * Lab macro caverns: connectivity, determinism, sightlines and connector counts.
+ *
+ * Includes the generator so it can read the room graph. Build (the shim stands in for the engine types terrain.h
+ * names but this program never touches):
+ *   cc -O2 -std=c11 -include shim.h -IQuake tests/terrain_karst_macro_fixture.c Quake/terrain.c Quake/terrain_ice.c -lm
+ * Run: terrain_karst_macro_fixture [--preset f1|f2|f3|f4] <macro 0..6> <seed...>
+ * Every room's core and every doorway landing must be standable and reachable from the entrance anchor.
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <stdio.h>
+#include <time.h>
+#include "../Quake/terrain_glacier.c"
+#include <inttypes.h>
+#include <time.h>
+
+static double Now (void)
+{
+	struct timespec ts;
+	clock_gettime (CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
+static unsigned PresetFeatures (const char *preset, int macro, int32_t size[3])
+{
+	int tube = 7, hall = 8, entry = 6, extra = 2, arrival = 1, bends = 1;
+	if (!strcmp (preset, "f1"))
+		tube = 3, hall = 3, entry = 3, extra = 0, arrival = 0, bends = 0;
+	else if (!strcmp (preset, "f3"))
+		arrival = 2;
+	else if (!strcmp (preset, "f4"))
+		tube = 12, hall = 15, entry = 12, extra = 4, arrival = 0, bends = 0;
+	const int growth = (hall > 3 ? hall - 3 : 0) + extra * 2 + (entry > 3 ? entry - 3 : 0) / 3;
+	size[0] = size[1] = 10 + (growth + 1) / 2 > KARST_LAB_CHUNKS ? KARST_LAB_CHUNKS : 10 + (growth + 1) / 2;
+	size[2] = (hall > 7 || entry > 6 || arrival || macro) ? 6 : 5;
+	return KARST_FULL_ALL | KARST_GLACIER_ATRIUM | ((unsigned)tube << KARST_LAB_TUBE) | ((unsigned)hall << KARST_LAB_HALL) | ((unsigned)entry << KARST_LAB_ENTRY) |
+		   ((unsigned)extra << KARST_LAB_EXTRA) | ((unsigned)arrival << KARST_LAB_ARRIVAL) | ((unsigned)bends << KARST_LAB_BENDS) | ((unsigned)macro << KARST_LAB_MACRO);
+}
+
+typedef struct
+{
+	int	   connected, attempts, points, reached, mpoints, mreached, blocked, tested, helix, drop, throat;
+	int	   rooms[MK_COUNT];
+	double ms;
+	uint64_t hash;
+} result_t;
+
+static void ToStand (const terrain_t *t, const gcave_t *c, const double *p, double lift, int out[3])
+{
+	const int off[3] = {(int)GRound (p[0]), (int)GRound (p[1]), (int)GRound (p[2]) + (int)lift};
+	Terrain_KarstSlicesPoint (t, off, out);
+}
+
+static int Run (unsigned seed, unsigned features, const int32_t size[3], result_t *out, bool verbose)
+{
+	memset (out, 0, sizeof (*out));
+	const int32_t origin[3] = {-size[0] * 256, -size[1] * 256, -size[2] * 256};
+	terrain_t	 *t = Terrain_Create (origin, size, seed);
+	t->plan = (terrain_plan_t *)calloc (1, sizeof (terrain_plan_t));
+	const double t0 = Now ();
+	gcave_t		*c = CaveLayout (t, terrain_relief_defaults, features);
+	const int only = getenv ("ATTEMPT") ? atoi (getenv ("ATTEMPT")) : -1;
+	for (uint32_t attempt = only >= 0 ? (uint32_t)only : 0; attempt < (only >= 0 ? (uint32_t)only + 1 : 3); ++attempt)
+	{
+		if (attempt)
+			ResetTerrain (t);
+		c->P.attempt = attempt;
+		BuildAttempt (t, c);
+		out->attempts = (int)attempt + 1;
+		if ((out->connected = AnchorsConnected (t, c)))
+			break;
+	}
+	out->ms = Now () - t0;
+	out->hash = Terrain_Hash (t);
+	// every room core and doorway landing must be standable and reachable from the entrance
+	terrain_nav_t nav;
+	Terrain_NavInit (&nav, t);
+	Terrain_NavRefreshAll (&nav, t);
+	uint16_t *dist = (uint16_t *)malloc ((size_t)nav.count * sizeof (*dist));
+	int		  stands[GMAX_NODES * (GMAX_PORTALS + 1)];
+	const char *what[GMAX_NODES * (GMAX_PORTALS + 1)];
+	int		  who[GMAX_NODES * (GMAX_PORTALS + 1)], pid[GMAX_NODES * (GMAX_PORTALS + 1)];
+	int		  np = 0;
+	for (int i = 0; i < c->m.nnodes; ++i)
+	{
+		const gnode_t *n = &c->m.nodes[i];
+		double		   pts[GMAX_PORTALS + 1][3];
+		int			   k = 0;
+		memcpy (pts[k++], c->rooms[i].anchor, sizeof (pts[0]));
+		for (int j = 0; j < n->nportals; ++j)
+		{
+			const gportal_t *p = &n->portals[j];
+			double			 s[3];
+			PortalStand (n, p, s);
+			memcpy (pts[k++], s, sizeof (s));
+		}
+		for (int j = 0; j < k; ++j)
+		{
+			int local[3];
+			ToStand (t, c, pts[j], 8, local);
+			const float feet[3] = {(float)(t->origin[0] + local[0]), (float)(t->origin[1] + local[1]), (float)(t->origin[2] + local[2] + 8)};
+			stands[np] = Terrain_NavFindStand (&nav, 0, feet, 1, 1);
+			what[np] = j ? "portal" : "core";
+			who[np] = i;
+			pid[np] = j - 1;
+			if (n->macro_kind && c->P.macro_mode)
+				out->rooms[n->macro_kind] += !j && n->role == R_GALLERY;
+			np++;
+		}
+	}
+	int entry = -1;
+	for (int i = 0, k = 0; i < c->m.nnodes; ++i)
+	{
+		if (c->m.nodes[i].role == R_ENTRANCE && entry < 0)
+			entry = k;
+		k += 1 + c->m.nodes[i].nportals;
+	}
+	out->points = np;
+	if (entry >= 0 && stands[entry] >= 0)
+	{
+		Terrain_NavFlood (&nav, 0, &stands[entry], 1, dist);
+		for (int i = 0; i < np; ++i)
+		{
+			const bool ok = stands[i] >= 0 && dist[stands[i]] != TERRAIN_NAV_FAR;
+			const bool macro = c->m.nodes[who[i]].macro_kind != 0;
+			out->reached += ok;
+			out->mpoints += macro, out->mreached += macro && ok;
+			if (!ok && verbose)
+			{
+				const gnode_t *n = &c->m.nodes[who[i]];
+				double		   u = 0, v = 0;
+				int			   lvl = 0, arr = 0;
+				if (pid[i] >= 0)
+				{
+					ToLocal (n, n->portals[pid[i]].inner[0], n->portals[pid[i]].inner[1], &u, &v);
+					lvl = (int)n->portals[pid[i]].lvl, arr = n->portals[pid[i]].arrival;
+					fprintf (stderr, "  [portal edge %d kind %d to node %d (macro %d, role %d) pos z %.0f room z0 %.0f]\n", n->portals[pid[i]].edge, n->portals[pid[i]].kind,
+							 n->portals[pid[i]].other, c->m.nodes[n->portals[pid[i]].other].macro_kind, c->m.nodes[n->portals[pid[i]].other].role, n->portals[pid[i]].pos[2], n->z0);
+				}
+				if (getenv ("DEBUG_COLUMN") && pid[i] >= 0)
+				{
+					int local[3];
+					double s[3];
+					PortalStand (n, &n->portals[pid[i]], s);
+					ToStand (t, c, s, 0, local);
+					for (int dz = getenv ("DEBUG_DZ0") ? atoi (getenv ("DEBUG_DZ0")) : -48; dz <= 120; dz += 8)
+					{
+						const float p[3] = {(float)(t->origin[0] + local[0]), (float)(t->origin[1] + local[1]), (float)(t->origin[2] + local[2] + dz)};
+						fprintf (stderr, "    dz %4d sample %7.1f\n", dz, Terrain_SampleWorld (t, p));
+					}
+				}
+				fprintf (stderr, "  seed %u: node %d (%s, macro %d) %s %d unreachable (stand %d) u/rx %.2f v/ry %.2f lvl %d arrival %d\n", seed, who[i],
+						 n->role == R_GALLERY ? "gallery" : "other", n->macro_kind, what[i], pid[i], stands[i], u / (n->R * n->ax), v / (n->R * n->ay), lvl, arr);
+			}
+		}
+	}
+	if (getenv ("DEBUG_SPINES") && entry >= 0 && stands[entry] >= 0)
+	{
+		const int node = atoi (getenv ("DEBUG_SPINES"));
+		const groom_t *b = &c->rooms[node];
+		for (int k = 0; k < b->spines.n; ++k)
+		{
+			printf ("spine %2d (%5.0f %5.0f %5.0f)->(%5.0f %5.0f %5.0f): ", k, b->spines.s[k][0], b->spines.s[k][1], b->spines.s[k][2], b->spines.s[k][3],
+					b->spines.s[k][4], b->spines.s[k][5]);
+			for (int i = 0; i <= 12; ++i)
+			{
+				double pt[3];
+				for (int a = 0; a < 3; ++a)
+					pt[a] = b->spines.s[k][a] + (b->spines.s[k][a + 3] - b->spines.s[k][a]) * i / 12.0;
+				int local[3];
+				ToStand (t, c, pt, 8, local);
+				const float feet[3] = {(float)(t->origin[0] + local[0]), (float)(t->origin[1] + local[1]), (float)(t->origin[2] + local[2] + 8)};
+				const int st = Terrain_NavFindStand (&nav, 0, feet, 1, 1);
+				putchar (st < 0 ? '?' : dist[st] == TERRAIN_NAV_FAR ? 'x' : '.');
+				if (getenv ("DEBUG_NAV") && st >= 0)
+				{
+					float cc[3];
+					Terrain_NavCellCenter (&nav, st, cc);
+					printf ("[z%.0f f%02x d%d]", cc[2], nav.flags[st], dist[st]);
+				}
+			}
+			putchar ('\n');
+		}
+	}
+#ifdef DEBUG_TUNNEL
+	if (getenv ("DEBUG_PROFILE") && entry >= 0)
+	{
+		// vertical section along a leg: rows z (top down), columns distance along, at lateral offset DEBUG_LAT
+		const int ei = atoi (getenv ("DEBUG_EDGE")), leg = atoi (getenv ("DEBUG_PROFILE"));
+		const double lat = getenv ("DEBUG_LAT") ? atof (getenv ("DEBUG_LAT")) : 0;
+		const double *a = g_dbg_path[ei][leg], *b = g_dbg_path[ei][leg + 1], L = Hyp2 (b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
+		for (double z = 80; z >= -80; z -= 8)
+		{
+			printf ("z %+4.0f ", z);
+			for (double d = -100; d <= L + 100; d += 6)
+			{
+				const double zf = a[2] + (b[2] - a[2]) * Clampd (d / L, 0, 1);
+				const double pt[3] = {a[0] + ux * d - uy * lat, a[1] + uy * d + ux * lat, zf + z};
+				int local[3];
+				ToStand (t, c, pt, 0, local);
+				const float q[3] = {(float)(t->origin[0] + local[0]), (float)(t->origin[1] + local[1]), (float)(t->origin[2] + local[2])};
+				putchar (Terrain_SampleWorld (t, q) > 0 ? '.' : '#');
+			}
+			putchar ('\n');
+		}
+	}
+	if (getenv ("DEBUG_EDGE") && entry >= 0 && stands[entry] >= 0)
+	{
+		const int ei = atoi (getenv ("DEBUG_EDGE"));
+		for (int i = 0; i + 1 < g_dbg_n[ei]; ++i)
+		{
+			const double *a = g_dbg_path[ei][i], *b = g_dbg_path[ei][i + 1];
+			printf ("leg %2d (%5.0f %5.0f %5.0f)->(%5.0f %5.0f %5.0f): ", i, a[0], a[1], a[2], b[0], b[1], b[2]);
+			for (int k = 0; k <= 12; ++k)
+			{
+				double pt[3];
+				for (int q = 0; q < 3; ++q)
+					pt[q] = a[q] + (b[q] - a[q]) * k / 12.0;
+				int local[3];
+				ToStand (t, c, pt, 8, local);
+				const float feet[3] = {(float)(t->origin[0] + local[0]), (float)(t->origin[1] + local[1]), (float)(t->origin[2] + local[2] + 8)};
+				const int st = Terrain_NavFindStand (&nav, 0, feet, 1, 1);
+				putchar (st < 0 ? '?' : dist[st] == TERRAIN_NAV_FAR ? 'x' : '.');
+				if (getenv ("DEBUG_NAV") && st >= 0)
+				{
+					float cc[3];
+					Terrain_NavCellCenter (&nav, st, cc);
+					printf ("[%.0f,%.0f,%.0f f%02x d%d]", cc[0], cc[1], cc[2], nav.flags[st], dist[st]);
+				}
+				
+			}
+			putchar ('\n');
+		}
+	}
+#endif
+	if (getenv ("DEBUG_SLICE"))
+	{
+		const int node = atoi (getenv ("DEBUG_SLICE"));
+		const gnode_t *n = &c->m.nodes[node];
+		const double zs = n->z0 + atof (getenv ("DEBUG_SLICE_DZ") ? getenv ("DEBUG_SLICE_DZ") : "24");
+		const int	 pk = getenv ("DEBUG_PORTAL") ? atoi (getenv ("DEBUG_PORTAL")) : -1;
+		const double ext = pk >= 0 ? 360 : Maxd (n->R * n->ax, n->R * n->ay) * 1.1, step = pk >= 0 ? 16 : ext / 40;
+		const double cx = pk >= 0 ? n->portals[pk].inner[0] : n->x, cy = pk >= 0 ? n->portals[pk].inner[1] : n->y;
+		for (double v = ext; v >= -ext; v -= step)
+		{
+			for (double u = -ext; u <= ext; u += step * 0.5)
+			{
+				double w[2] = {cx + u, cy + v};
+				if (pk < 0)
+					ToWorld (n, u, v, w);
+				int local[3];
+				const double pt[3] = {w[0], w[1], zs};
+				ToStand (t, c, pt, 0, local);
+				const float p[3] = {(float)(t->origin[0] + local[0]), (float)(t->origin[1] + local[1]), (float)(t->origin[2] + local[2])};
+				char ch = Terrain_SampleWorld (t, p) > 0 ? '.' : '#';
+				for (int k = 0; k < n->nportals; ++k)
+					if (Hyp2 (w[0] - n->portals[k].inner[0], w[1] - n->portals[k].inner[1]) < step)
+						ch = (char)('0' + k);
+				if (Hyp2 (w[0] - n->x, w[1] - n->y) < step)
+					ch = '@';
+				putchar (ch);
+			}
+			putchar ('\n');
+		}
+	}
+	free (dist);
+	Terrain_NavFree (&nav);
+	// direct portal-to-portal shots at eye height, as the lab counts them
+	const float zero[3] = {0};
+	for (int i = 0; i < t->plan->num_chords; ++i)
+	{
+		const float *a = t->plan->chords[i][0], *b = t->plan->chords[i][1];
+		if (Terrain_SampleWorld (t, a) <= 0 || Terrain_SampleWorld (t, b) <= 0)
+			continue;
+		terrain_hit_t hit;
+		out->tested++;
+		out->blocked += Terrain_TraceBox (t, a, zero, zero, b, &hit);
+	}
+	out->helix = t->plan->macro_tunnels[0], out->drop = t->plan->macro_tunnels[1], out->throat = t->plan->macro_tunnels[2];
+	CaveFree (c);
+	Terrain_Free (t);
+	return 0;
+}
+
+int main (int argc, char **argv)
+{
+	const char *preset = "f2";
+	int			i = 1;
+	if (argc > 2 && !strcmp (argv[1], "--preset"))
+		preset = argv[2], i = 3;
+	if (i >= argc)
+	{
+		fprintf (stderr, "usage: %s [--preset f1|f2|f3|f4] <macro 0..6> <seed...>\n", argv[0]);
+		return 2;
+	}
+	const int macro = atoi (argv[i++]);
+	int32_t	  size[3];
+	const unsigned features = PresetFeatures (preset, macro, size);
+	int		  bad = 0;
+	for (; i < argc; ++i)
+	{
+		const unsigned seed = (unsigned)strtoul (argv[i], NULL, 10);
+		result_t a, b;
+		Run (seed, features, size, &a, true);
+		if (getenv ("NODET")) b = a; else Run (seed, features, size, &b, false);
+		const bool det = a.hash == b.hash, ok = a.connected && a.mreached == a.mpoints && det;
+		printf ("%s macro %d seed %2u: anchors %s (attempt %d), macro-room points %d/%d (all rooms %d/%d), sightlines %d/%d blocked, rooms T%d C%d W%d X%d S%d, connectors helix %d drop %d "
+				"throat %d, %.0f ms, hash %016" PRIx64 " %s\n",
+				preset, macro, seed, a.connected ? "ok" : "FAIL", a.attempts, a.mreached, a.mpoints, a.reached, a.points, a.blocked, a.tested, a.rooms[1], a.rooms[2], a.rooms[3],
+				a.rooms[4], a.rooms[5], a.helix, a.drop, a.throat, a.ms, a.hash, det ? "deterministic" : "NONDETERMINISTIC");
+		bad += !ok;
+	}
+	return bad != 0;
+}

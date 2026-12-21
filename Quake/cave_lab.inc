@@ -3,7 +3,8 @@ static cvar_t lab_finish = {"lab_finish", "2", CVAR_NONE};
 static cvar_t lab_geometry[] = {
 	{"lab_tunnels", "0", CVAR_NONE}, {"lab_gallery", "0", CVAR_NONE},
 	{"lab_entry", "0", CVAR_NONE}, {"lab_hub", "0", CVAR_NONE},
-	{"lab_extra", "0", CVAR_NONE}, {"lab_arrival", "0", CVAR_NONE}, {"lab_bends", "0", CVAR_NONE}
+	{"lab_extra", "0", CVAR_NONE}, {"lab_arrival", "0", CVAR_NONE}, {"lab_bends", "0", CVAR_NONE},
+	{"lab_macro", "0", CVAR_NONE}
 };
 static const struct lab_setting_s
 {
@@ -22,6 +23,7 @@ static const struct lab_setting_s
 	{"terrain_relief_roughness", "Rough", 0, 150, 25},
 	{"terrain_relief_fractures", "Cracks", 0, 1, 1},
 	{"lab_bends", "J Bends", 0, 1, 1},
+	{"lab_macro", "T Macro", 0, 6, 1},
 	{"r_terrain_style", "Style", 1, 3, 1},
 	{"r_terrain_ambient", "Ambient", 0, .2, .008},
 	{"r_terrain_lamp", "Lamp", 0, 600, 25},
@@ -30,7 +32,7 @@ static const struct lab_setting_s
 	{"r_terrain_model_light", "Models", 0, 1, 1},
 	{"lab_finish", "M Ice", 0, 2, 1},
 };
-enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 12 };
+enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 13 };
 static int lab_row;
 static qboolean lab_enabled, lab_doll, lab_hide, lab_focus, lab_fullbright;
 static float lab_cut = 96, lab_distance = 4900;
@@ -190,6 +192,13 @@ static void Lab_Frame (void)
 		return;
 	lab_epoch = terrain_client_epoch;
 	Lab_Sightlines (terrain_client);
+	if (terrain_client->plan && terrain_client->plan->macro_mode > 0)
+	{
+		const terrain_plan_t *plan = terrain_client->plan;
+		Con_Printf ("Lab macro: mode %d rooms T:%d C:%d W:%d X:%d S:%d connectors helix:%d drop:%d throat:%d\n", plan->macro_mode,
+			plan->macro_rooms[1], plan->macro_rooms[2], plan->macro_rooms[3], plan->macro_rooms[4], plan->macro_rooms[5],
+			plan->macro_tunnels[0], plan->macro_tunnels[1], plan->macro_tunnels[2]);
+	}
 	static int last_width = 10;
 	lab_distance = CLAMP (200, lab_distance * terrain_client->size[0] / last_width, 17500);
 	last_width = terrain_client->size[0];
@@ -227,6 +236,11 @@ static void Lab_Command (void)
 	if (!strcmp (op, "bends"))
 	{
 		Cvar_SetValue ("lab_bends", !Cvar_VariableValue ("lab_bends"));
+		op = "build";
+	}
+	if (!strcmp (op, "macro"))
+	{
+		Cvar_SetValue ("lab_macro", ((int)Cvar_VariableValue ("lab_macro") + 1) % 7);
 		op = "build";
 	}
 	if (!strcmp (op, "build"))
@@ -328,7 +342,7 @@ static void Lab_Draw (cb_context_t *cbx)
 	if (lab_hide)
 		return;
 	GL_SetCanvas (cbx, CANVAS_TOPLEFT);
-	Draw_Fill (cbx, 0, 0, 128, 176, 0, .82f);
+	Draw_Fill (cbx, 0, 0, 128, 184, 0, .82f);
 	Draw_String (cbx, 4, 4, lab_overlay == 1 ? "BOXES + ROUTES" : lab_overlay ? "ROUTES" : "CAVE / REBUILD");
 	char line[48];
 	for (int i = 0; i < LAB_COUNT; ++i)
@@ -350,16 +364,17 @@ static void Lab_Draw (cb_context_t *cbx)
 		static const char *rooms[] = {"Solo", "Forge", "Span"};
 		static const char *finish[] = {"Old", "Tile", "Ice"};
 		static const char *styles[] = {"", "Shop", "Ice", "Ruin"};
-		const char **choices = i == 4 ? hubs : i == 5 ? rooms : i == 7 ? arrivals : i == LAB_LIVE ? styles : i == LAB_COUNT-1 ? finish : NULL;
+		static const char *macros[] = {"Off", "Mix", "Terr", "Cath", "Well", "Chsm", "Shft"};
+		const char **choices = i == 4 ? hubs : i == 5 ? rooms : i == 7 ? arrivals : i == LAB_LIVE - 1 ? macros : i == LAB_LIVE ? styles : i == LAB_COUNT-1 ? finish : NULL;
 		if (choices && v >= 0 && v <= lab_settings[i].hi)
 			snprintf (line, sizeof (line), "%c%-7s %6s", pending, lab_settings[i].label, choices[(int)v]);
 		for (int j = 0; line[j]; ++j)
 			Draw_Character (cbx, 3 + 8*j, y, line[j] + (i == lab_row ? 128 : 0));
 	}
-	Draw_Fill (cbx, 0, 178, 320, 22, 0, .82f);
-	Draw_String (cbx, 4, 180, "Arrows edit  Enter build  Tab 3D  B map");
+	Draw_Fill (cbx, 0, 186, 320, 22, 0, .82f);
+	Draw_String (cbx, 4, 188, "Arrows edit  Enter build  Tab 3D  B map");
 	snprintf (line, sizeof (line), "128 grid  [] Z%5.0f  Wheel zoom  F aim", lab_cut);
-	Draw_String (cbx, 4, 190, lab_doll ? line : "L light  Click flare  RMB undo  C clear");
+	Draw_String (cbx, 4, 198, lab_doll ? line : "L light  Click flare  RMB undo  C clear");
 }
 
 static void Lab_Init (void)

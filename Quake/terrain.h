@@ -62,6 +62,9 @@ typedef struct
 	int count;
 	float entry_yaw;
 	int num_chords;
+	int macro_mode;
+	int macro_rooms[6];	  // galleries per macro family: classic, terrace, cathedral, well, chasm, shaft
+	int macro_tunnels[3]; // connectors: helix, stepped drop, throat
 	float chords[64][2][3];
 	terrain_line_t lines[TERRAIN_PLAN_LINES];
 } terrain_plan_t;
@@ -189,14 +192,14 @@ enum
 {
 	// Private single-player lab fields above the recipe bits. Never accepted from remote servers.
 	KARST_LAB_TUBE = 9, KARST_LAB_HALL = 13, KARST_LAB_ENTRY = 17, KARST_LAB_HUB = 21,
-	KARST_LAB_EXTRA = 23, KARST_LAB_ARRIVAL = 26, KARST_LAB_BENDS = 28,
-	KARST_LAB_MASK = (1u << 29) - (1u << 9),
+	KARST_LAB_EXTRA = 23, KARST_LAB_ARRIVAL = 26, KARST_LAB_BENDS = 28, KARST_LAB_MACRO = 29, // 3 bits: 0 classic, 1 mix, 2..6 one family
 	KARST_LAB_CHUNKS = 20,
 	KARST_GLACIER_ATRIUM = 256, // tall, wide expedition atrium (wire version 9)
 	KARST_GLACIER_FOUNDRY = 64,	 // Bell Foundry replaces the holdout's drill gallery (KARST_UPPER)
 	KARST_GLACIER_VIADUCT = 128, // Split Viaduct replaces the survey's junction gallery
 	KARST_GLACIER_ROOMS = KARST_GLACIER_FOUNDRY | KARST_GLACIER_VIADUCT
 };
+#define KARST_LAB_MASK 0xfffffe00u // bits 9..31, kept out of the enum: it does not fit an int
 void Terrain_KarstGlacierLayout (const terrain_t *t, unsigned features, terrain_karst_layout_t *layout);
 void Terrain_GenerateKarstGlacier (terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features);
 struct terrain_room_s;
