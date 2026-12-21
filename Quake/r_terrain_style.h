@@ -52,5 +52,6 @@ void				   R_TerrainStyle_Update (const terrain_t *t, unsigned epoch); // main t
 qboolean			   R_TerrainStyle_Bind (cb_context_t *cbx);					   // pipeline, atlas, push constants
 void				   R_TerrainProps_Rebuild (const terrain_t *t);
 void				   R_TerrainProps_Draw (cb_context_t *cbx);
+void				   R_TerrainProps_Init (void); // console command terrain_props_stats
 
 #endif

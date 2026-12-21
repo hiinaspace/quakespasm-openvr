@@ -495,6 +495,7 @@ void R_Terrain_Init (void)
 	Cvar_RegisterVariable (&r_terrain_style);
 	Cvar_RegisterVariable (&r_terrain_props);
 	R_TerrainStyle_Init ();
+	R_TerrainProps_Init ();
 	Cmd_AddCommand ("terrain_spawn", Terrain_Spawn_f);
 	Cmd_AddCommand ("terrain_dig", Terrain_Dig_f);
 	Cmd_AddCommand ("terrain_fill", Terrain_Fill_f);

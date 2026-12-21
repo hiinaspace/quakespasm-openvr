@@ -910,6 +910,7 @@ typedef struct
 	double   tunnel_scale, gallery_scale, entry_scale;
 	int      hub_override, arrival;
 	bool	 big; // a region wider than drgbox's (the drgbig shell): one more gallery, larger and taller rooms
+	int		 layout_rank;	// tall caves: use the Nth best of the layout trials (a fallback when the best one's tunnels do not connect)
 	bool	 tall_vertical; // lab_vertical: a macro cave in a region about as tall as it is wide (11 chunks): stacked rooms and steep spiral connectors
 } gparams_t;
 
@@ -1529,6 +1530,33 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 	const grng_t Rend = *R;
 	double		 best = LayoutPenalty (m, P);
 	gmission_t	 keep = *m;
+	if (P->layout_rank > 0) // fallback: every trial is scored, and the rank-th best (ties by trial order) is kept
+	{
+		gmission_t *trials = (gmission_t *)malloc (32 * sizeof (gmission_t));
+		double		pens[32];
+		trials[0] = *m, pens[0] = best;
+		for (int trial = 1; trial < 32; ++trial)
+		{
+			trials[trial] = base;
+			grng_t RR = R0;
+			LayoutOnce (&trials[trial], &RR, P, trial);
+			pens[trial] = LayoutPenalty (&trials[trial], P);
+		}
+		bool taken[32] = {false};
+		int	 pick = 0;
+		for (int r = 0; r <= P->layout_rank && r < 32; ++r)
+		{
+			pick = -1;
+			for (int i = 0; i < 32; ++i)
+				if (!taken[i] && (pick < 0 || pens[i] < pens[pick]))
+					pick = i;
+			taken[pick] = true;
+		}
+		*m = trials[pick];
+		free (trials);
+		*R = Rend;
+		return;
+	}
 	for (int trial = 1; trial < 32 && best > 0; ++trial)
 	{
 		gmission_t t = base;
@@ -6062,10 +6090,11 @@ static void CaveFree (gcave_t *c)
 }
 
 // Mission, layout and rooms: everything that does not depend on the retry.
-static gcave_t *CaveLayout (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features)
+static gcave_t *CaveLayoutRank (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features, int rank)
 {
 	gcave_t *c = (gcave_t *)calloc (1, sizeof (gcave_t));
 	Params (t, relief, features, &c->P);
+	c->P.layout_rank = rank;
 	gmission_t *m = &c->m;
 	grng_t		R = Rng (Hash32 (c->P.seed, 1)), LR = Rng (Hash32 (c->P.seed, 2)), MR = Rng (Hash32 (c->P.seed, 3));
 	BuildMission (m, &c->P, &R);
@@ -6168,6 +6197,10 @@ static gcave_t *CaveLayout (const terrain_t *t, const int relief[RELIEF_PARAM_CO
 		memcpy (c->anchors[i], c->rooms[k].anchor, sizeof (c->anchors[i]));
 	}
 	return c;
+}
+static gcave_t *CaveLayout (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features)
+{
+	return CaveLayoutRank (t, relief, features, 0);
 }
 
 static void GridFrom (const gprims_t *prims, const gcave_t *cv, ggrid_t *G)
@@ -6375,6 +6408,7 @@ static void LabRecordRoom (terrain_t *t, const gcave_t *c, int idx)
 	r->theta = (float)(n->theta + turn * (G_PI * 0.5));
 	r->role = n->role;
 	r->macro = n->role == R_GALLERY ? n->macro_kind : 0;
+	r->subbiome = n->subbiome;
 	static const char *const macro_names[MK_COUNT] = {"CLASSIC", "TERRACE", "CATHEDRAL", "WELL", "CHASM", "SHAFT"};
 	const char *label = n->role == R_ENTRANCE ? (c->P.arrival == 1 ? "ENTRY:CISTERN" : c->P.arrival == 2 ? "ENTRY:SPLIT" : "ENTRY:SHAFT") :
 						n->role == R_HUB ? "HUB:ATRIUM" :
@@ -6512,23 +6546,20 @@ static void PushSocket (const terrain_t *t, int turn, terrain_socket_t *out, int
 	so->kind = kind;
 	so->room = room;
 }
-static void EmitSockets (terrain_t *t, const gcave_t *c)
+// Every kit mount point of a finished macro layout (room sockets first, then the doorway frames), layout frame, in emit order.
+static int CollectSocks (const gcave_t *c, gsock_t *out, int cap)
 {
-	free (t->sockets);
-	t->sockets = NULL;
-	t->num_sockets = 0;
+	int count = 0;
 	if (c->P.macro_mode <= 0)
-		return;
-	terrain_socket_t *out = (terrain_socket_t *)calloc (TERRAIN_MAX_SOCKETS, sizeof (*out));
-	if (!out)
-		return;
-	int		  count = 0;
-	const int turn = c->P.turn;
+		return 0;
 	for (int i = 0; i < c->m.nnodes; ++i)
 	{
 		const groom_t *b = &c->rooms[i];
-		for (int k = 0; k < b->nsocks; ++k)
-			PushSocket (t, turn, out, &count, b->socks[k].kind, b->socks[k].x, b->socks[k].y, b->socks[k].z, b->socks[k].yaw, i);
+		for (int k = 0; k < b->nsocks && count < cap; ++k)
+		{
+			out[count] = b->socks[k];
+			out[count++].room = i;
+		}
 	}
 	for (int i = 0; i < c->m.nnodes; ++i)
 	{
@@ -6541,11 +6572,29 @@ static void EmitSockets (terrain_t *t, const gcave_t *c)
 			if (p->kind != E_MAIN || p->arrival)
 				continue;
 			// a few units inside the doorway, +X along the passage into the room (the portal's dir points inward)
-			PushSocket (t, turn, out, &count, n->subbiome == SB_AGARTHA ? TERRAIN_KIT_AGARTHA_GATE : TERRAIN_KIT_BULKHEAD_ARCH, p->pos[0] + p->dir[0] * 24,
-						p->pos[1] + p->dir[1] * 24, n->z0 + p->lvl, GAtan2 (p->dir[1], p->dir[0]), i);
+			if (count < cap)
+				out[count++] = (gsock_t){p->pos[0] + p->dir[0] * 24, p->pos[1] + p->dir[1] * 24, n->z0 + p->lvl, GAtan2 (p->dir[1], p->dir[0]),
+										 n->subbiome == SB_AGARTHA ? TERRAIN_KIT_AGARTHA_GATE : TERRAIN_KIT_BULKHEAD_ARCH, i};
 			++gates;
 		}
 	}
+	return count;
+}
+static void EmitSockets (terrain_t *t, const gcave_t *c)
+{
+	free (t->sockets);
+	t->sockets = NULL;
+	t->num_sockets = 0;
+	if (c->P.macro_mode <= 0)
+		return;
+	terrain_socket_t *out = (terrain_socket_t *)calloc (TERRAIN_MAX_SOCKETS, sizeof (*out));
+	if (!out)
+		return;
+	gsock_t	  all[TERRAIN_MAX_SOCKETS + 64];
+	const int n = CollectSocks (c, all, (int)(sizeof (all) / sizeof (all[0])));
+	int		  count = 0;
+	for (int i = 0; i < n; ++i)
+		PushSocket (t, c->P.turn, out, &count, all[i].kind, all[i].x, all[i].y, all[i].z, all[i].yaw, all[i].room);
 	if (!count)
 	{
 		free (out);
@@ -6553,6 +6602,51 @@ static void EmitSockets (terrain_t *t, const gcave_t *c)
 	}
 	t->sockets = out;
 	t->num_sockets = count;
+}
+
+// Socket contact pass (macro caves only): doorway throats stay free of stray rock, kit footings sit on a leveled pad, decks keep headroom.
+// Stages 2 and 3 are sorted before the field is evaluated, so these get the fracture pass and the walkways (stage 4) still win.
+static void ContactPrims (const gcave_t *c, gprims_t *prims)
+{
+	gsock_t	  all[TERRAIN_MAX_SOCKETS + 64];
+	const int n = CollectSocks (c, all, (int)(sizeof (all) / sizeof (all[0])));
+	for (int i = 0; i < n; ++i)
+	{
+		const gsock_t *s = &all[i];
+		gprim_t		  *q;
+		switch (s->kind)
+		{
+		case TERRAIN_KIT_BULKHEAD_ARCH:
+		case TERRAIN_KIT_AGARTHA_GATE:
+			q = Box (prims, 2, s->x, s->y, s->z - 12, 48, 112, 12, s->yaw, 0, 0); // threshold slab
+			q->mat = s->kind == TERRAIN_KIT_AGARTHA_GATE ? M_BASALT : M_SCARRED, q->structural = true;
+			q = Box (prims, 3, s->x, s->y, s->z + 74, 52, 76, 70, s->yaw, 0, 0); // throat cut
+			q->k = 0, q->structural = true;
+			break;
+		case TERRAIN_KIT_HEADFRAME:
+		case TERRAIN_KIT_AGARTHA_PLINTH:
+		case TERRAIN_KIT_AGARTHA_SHRINE:
+		{
+			const bool head = s->kind == TERRAIN_KIT_HEADFRAME;
+			q = Cyl (prims, 2, s->x, s->y, s->z - 15, s->kind == TERRAIN_KIT_AGARTHA_SHRINE ? 104 : 136, 13); // apron, top at -2
+			q->mat = head ? M_SCARRED : M_BASALT, q->structural = true;
+			q = Cyl (prims, 3, s->x, s->y, s->z + (head ? 102 : 104), 108, head ? 94 : 56); // headroom: +8..+196 / +48..+160
+			q->k = 0, q->structural = true;
+			break;
+		}
+		case TERRAIN_KIT_BRIDGE_SPAN:
+		case TERRAIN_KIT_GANTRY_DECK:
+		{
+			const bool bridge = s->kind == TERRAIN_KIT_BRIDGE_SPAN;
+			const double hx = bridge ? 184 : 72, hy = bridge ? 76 : 128;
+			q = Box (prims, 3, s->x, s->y, s->z + 72, hx, hy, 64, s->yaw, 0, 0); // +8..+136
+			q->k = 0, q->structural = true;
+			break;
+		}
+		default:
+			break;
+		}
+	}
 }
 
 #ifdef DEBUG_TUNNEL
@@ -6606,6 +6700,8 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 	}
 	if (P->rough > 0)
 		ShatterBlocks (&prims, AttemptSeed (P, 7100));
+	if (P->macro_mode > 0)
+		ContactPrims (c, &prims);
 	StagesSort (&prims);
 
 	ggrid_t G;
@@ -6707,15 +6803,25 @@ void Terrain_GenerateKarstGlacier (terrain_t *t, const int relief[RELIEF_PARAM_C
 	void (*crew) (terrain_t *, const gcave_t *, const void *) = NULL;
 	void	*plan = NULL;
 	gcave_t *c = (features & KARST_GLACIER_ROOMS) ? CrewLayout (t, relief, features, &crew, &plan) : CaveLayout (t, relief, features);
-	for (uint32_t attempt = 0; attempt < 3; ++attempt)
+	// A tall macro cave whose three retries all leave rooms cut off moves on to the next best layout arrangement (at most three more).
+	for (int rank = 0, done = 0; rank < 4 && !done; ++rank)
 	{
-		if (attempt)
-			ResetTerrain (t);
-		c->P.attempt = attempt;
-		BuildAttempt (t, c);
-		if (crew)
-			crew (t, c, plan);
-		if (AnchorsConnected (t, c))
+		if (rank)
+		{
+			CaveFree (c);
+			c = CaveLayoutRank (t, relief, features, rank);
+		}
+		for (uint32_t attempt = 0; attempt < 3 && !done; ++attempt)
+		{
+			if (attempt || rank)
+				ResetTerrain (t);
+			c->P.attempt = attempt;
+			BuildAttempt (t, c);
+			if (crew)
+				crew (t, c, plan);
+			done = AnchorsConnected (t, c);
+		}
+		if (crew || !c->P.tall_vertical)
 			break;
 	}
 	free (plan);

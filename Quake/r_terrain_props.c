@@ -13,10 +13,16 @@
 
 entity_t *CL_NewTempEntity (void); // cl_tent.c
 
-#define MAX_TERRAIN_PROPS	 96
-#define MAX_TERRAIN_STRINGS	 10
+#define MAX_TERRAIN_PROPS	 160
+#define MAX_TERRAIN_STRINGS	 24
 #define MAX_STRING_BULBS	 28
-#define MAX_TERRAIN_GLOWS	 24
+#define MAX_TERRAIN_GLOWS	 48
+#define MAX_TERRAIN_CRYSTALS 64
+#define MAX_TERRAIN_CABLES	 24
+#define MAX_CABLE_PTS		 9
+#define MAX_CABLE_BULBS		 16
+#define CRYSTAL_SHARDS		 5
+#define CRYSTAL_SHARD_VERTS	 54
 #define TERRAIN_LIGHT_KEY	 0x7e770000
 
 typedef struct
@@ -27,6 +33,10 @@ typedef struct
 	int		  skin;
 	int		  frame;
 	byte	  scale; // ENTSCALE_ENCODE: 16 is the model's own size
+	// macro caves: the solid point 8 units inside the surface that carries it. Once that point is dug to air the prop is dropped,
+	// unless a kit piece (indestructible .bsp) carries it.
+	vec3_t	 anchor;
+	qboolean has_anchor, kit_anchored, active;
 } terrain_prop_t;
 
 typedef struct
@@ -36,6 +46,8 @@ typedef struct
 	int	   num_bulbs;
 	vec3_t bulbs[MAX_STRING_BULBS];
 	byte   colors[MAX_STRING_BULBS];
+	vec3_t	 anchor_a, anchor_b; // macro caves: solid points behind each end; a kit end never goes away
+	qboolean has_anchors, a_kit, b_kit, active;
 } terrain_string_t;
 
 typedef struct
@@ -44,7 +56,28 @@ typedef struct
 	float  radius;
 	vec3_t color;
 	float  flicker;
+	vec3_t	 anchor;
+	qboolean has_anchor, kit_anchored, active;
 } terrain_glow_t;
+
+// A cluster of faceted shards jutting from a surface (macro caves): cold ice crystals, or dark volcanic talus.
+typedef struct
+{
+	vec3_t	 origin, normal;
+	float	 size;
+	uint32_t seed;
+	qboolean dark;
+	vec3_t	 anchor;
+	qboolean kit_anchored, active;
+} terrain_crystal_t;
+
+// A dark conduit run along a ceiling or wall to a doorway frame, with an amber marker bulb every ~96 units.
+typedef struct
+{
+	int		 n;
+	vec3_t	 pts[MAX_CABLE_PTS], anchors[MAX_CABLE_PTS];
+	qboolean kit[MAX_CABLE_PTS], alive[MAX_CABLE_PTS], active;
+} terrain_cable_t;
 
 static terrain_prop_t	terrain_props[MAX_TERRAIN_PROPS];
 static int				terrain_num_props;
@@ -52,6 +85,10 @@ static terrain_string_t terrain_strings[MAX_TERRAIN_STRINGS];
 static int				terrain_num_strings;
 static terrain_glow_t	terrain_glows[MAX_TERRAIN_GLOWS];
 static int				terrain_num_glows;
+static terrain_crystal_t terrain_crystals[MAX_TERRAIN_CRYSTALS];
+static int				 terrain_num_crystals;
+static terrain_cable_t	 terrain_cables[MAX_TERRAIN_CABLES];
+static int				 terrain_num_cables;
 static const terrain_t *terrain_props_for;
 
 static const float bulb_colors[5][3] = {{1.0f, 0.12f, 0.08f}, {0.15f, 1.0f, 0.2f}, {1.0f, 0.78f, 0.15f}, {0.2f, 0.45f, 1.0f}, {1.0f, 0.95f, 0.85f}};
@@ -152,6 +189,8 @@ static terrain_prop_t *AddProp (qmodel_t *model, const vec3_t origin, float yaw,
 	p->skin = skin;
 	p->frame = 0;
 	p->scale = ENTSCALE_DEFAULT;
+	p->has_anchor = p->kit_anchored = false;
+	p->active = true;
 	return p;
 }
 
@@ -166,6 +205,8 @@ static void AddGlow (const vec3_t origin, float radius, float r, float g, float 
 	gl->color[1] = g;
 	gl->color[2] = b;
 	gl->flicker = flicker;
+	gl->has_anchor = gl->kit_anchored = false;
+	gl->active = true;
 }
 
 static void BuildStrings (const terrain_t *t, uint32_t *rng)
@@ -214,6 +255,8 @@ static void BuildStrings (const terrain_t *t, uint32_t *rng)
 		}
 		if (!ok)
 			continue;
+		str->has_anchors = str->a_kit = str->b_kit = false;
+		str->active = true;
 		++terrain_num_strings;
 		vec3_t mid;
 		VectorCopy (str->bulbs[str->num_bulbs / 2], mid);
@@ -312,9 +355,628 @@ static void AddSeals (const terrain_t *t)
 	}
 }
 
+/* ---------------- macro caves: zone-aware clutter ----------------
+ *
+ * Macro caves (lab_macro) carry kit sockets, and their rooms carry a sub-biome. The props follow that: festive
+ * camps and strings only in the Workshop cut (arrival, hub, extraction, Workshop galleries), cold crystals in the
+ * Crevasse, Viking statues and dark talus on the Basalt seam, Agartha relics flanking the plinths and shrines.
+ * Each prop remembers the solid point under it (anchor), so a dug-away surface takes its clutter with it.
+ */
+enum
+{
+	ZONE_NONE,
+	ZONE_WORKSHOP,
+	ZONE_CREVASSE,
+	ZONE_BASALT,
+	ZONE_AGARTHA
+};
+
+static qboolean IsMacro (const terrain_t *t)
+{
+	return t->sockets && t->num_sockets > 0;
+}
+
+static int RoomZone (const terrain_t *t, int room)
+{
+	if (t->plan && room >= 0 && room < t->plan->num_rooms)
+	{
+		const terrain_plan_room_t *r = &t->plan->rooms[room];
+		if (r->role == 2) // gallery
+			switch (r->subbiome)
+			{
+			case 1:
+				return ZONE_CREVASSE;
+			case 2:
+				return ZONE_BASALT;
+			case 3:
+				return ZONE_AGARTHA;
+			default:
+				return ZONE_WORKSHOP;
+			}
+		return r->role == 4 ? ZONE_NONE : ZONE_WORKSHOP;
+	}
+	for (int i = 0; i < t->num_sockets; ++i) // no plan (a client that only has the seed): the kit says what the room is
+		if (t->sockets[i].room == room && (t->sockets[i].kind == TERRAIN_KIT_AGARTHA_PLINTH || t->sockets[i].kind == TERRAIN_KIT_AGARTHA_SHRINE ||
+										   t->sockets[i].kind == TERRAIN_KIT_AGARTHA_GATE))
+			return ZONE_AGARTHA;
+	return ZONE_WORKSHOP;
+}
+
+static qboolean NearKit (const terrain_t *t, const vec3_t p, float radius)
+{
+	for (int i = 0; i < t->num_sockets; ++i)
+	{
+		const float dx = p[0] - t->sockets[i].pos[0], dy = p[1] - t->sockets[i].pos[1], dz = p[2] - t->sockets[i].pos[2];
+		if (dx * dx + dy * dy < radius * radius && fabsf (dz) < 220.0f)
+			return true;
+	}
+	return false;
+}
+
+static void SocketFrame (const terrain_socket_t *so, vec3_t fwd, vec3_t side)
+{
+	const float a = so->yaw * (float)(M_PI / 180.0);
+	fwd[0] = cosf (a), fwd[1] = sinf (a), fwd[2] = 0.0f;
+	side[0] = -sinf (a), side[1] = cosf (a), side[2] = 0.0f;
+}
+
+// A floor point inside a room's ellipse (fractions lo..hi of its radii) with headroom, away from the kit pieces.
+static qboolean RoomFloor (const terrain_t *t, uint32_t *rng, const terrain_plan_room_t *r, float lo, float hi, float headroom, vec3_t out)
+{
+	static const vec3_t down = {0, 0, -1};
+	for (int attempt = 0; attempt < 36; ++attempt)
+	{
+		const float f = lo + (hi - lo) * PropFrac (rng), ang = PropFrac (rng) * 6.2832f;
+		const float u = cosf (ang) * r->rx * f, v = sinf (ang) * r->ry * f, c = cosf (r->theta), sn = sinf (r->theta);
+		vec3_t		p = {r->center[0] + u * c - v * sn, r->center[1] + u * sn + v * c, r->center[2] + (attempt % 3 == 0 ? 56.0f : attempt % 3 == 1 ? 150.0f : 260.0f)}, n;
+		if (Terrain_SampleWorld (t, p) < 40.0f || !PropMarch (t, p, down, 700.0f, out))
+			continue;
+		PropNormal (t, out, n);
+		if (n[2] < 0.85f || NearKit (t, out, 190.0f))
+			continue;
+		const vec3_t head = {out[0], out[1], out[2] + headroom};
+		if (Terrain_SampleWorld (t, head) < 24.0f)
+			continue;
+		return true;
+	}
+	return false;
+}
+
+static void SetAnchorBelow (terrain_prop_t *p, const vec3_t floor_pt)
+{
+	if (!p)
+		return;
+	VectorCopy (floor_pt, p->anchor);
+	p->anchor[2] -= 8.0f;
+	p->has_anchor = true;
+}
+
+static terrain_glow_t *AddAnchoredGlow (const vec3_t origin, float radius, const float rgb[3], float flicker, const vec3_t anchor, qboolean kit)
+{
+	if (terrain_num_glows == MAX_TERRAIN_GLOWS)
+		return NULL;
+	AddGlow (origin, radius, rgb[0], rgb[1], rgb[2], flicker);
+	terrain_glow_t *g = &terrain_glows[terrain_num_glows - 1];
+	if (anchor)
+		VectorCopy (anchor, g->anchor);
+	g->has_anchor = anchor != NULL;
+	g->kit_anchored = kit;
+	return g;
+}
+
+// A statue on a given floor point, with room for its box whole (as PlaceStatue); NULL when it does not fit.
+static terrain_prop_t *StatueOn (const terrain_t *t, qmodel_t *model, float scale, const vec3_t floor_pt, float yaw)
+{
+	if (!model)
+		return NULL;
+	const float reach = scale * 0.6f * q_max (q_max (fabsf (model->mins[0]), fabsf (model->maxs[0])), q_max (fabsf (model->mins[1]), fabsf (model->maxs[1])));
+	vec3_t		spot;
+	VectorCopy (floor_pt, spot);
+	spot[2] -= model->mins[2] * scale + 4.0f;
+	for (int k = 0; k < 8; ++k)
+	{
+		const vec3_t q = {spot[0] + ((k & 1) ? reach : -reach), spot[1] + ((k & 2) ? reach : -reach), spot[2] + ((k & 4) ? model->maxs[2] : model->mins[2] + 24.0f) * scale};
+		if (Terrain_SampleWorld (t, q) <= 0.0f)
+			return NULL;
+	}
+	terrain_prop_t *p = AddProp (model, spot, yaw, 0);
+	if (p)
+	{
+		p->scale = (byte)ENTSCALE_ENCODE (scale);
+		SetAnchorBelow (p, floor_pt);
+	}
+	return p;
+}
+
+static terrain_crystal_t *AddCrystal (const vec3_t origin, const vec3_t normal, float size, uint32_t seed, qboolean dark)
+{
+	if (terrain_num_crystals == MAX_TERRAIN_CRYSTALS)
+		return NULL;
+	terrain_crystal_t *c = &terrain_crystals[terrain_num_crystals++];
+	memset (c, 0, sizeof (*c));
+	VectorCopy (origin, c->origin);
+	VectorCopy (normal, c->normal);
+	VectorMA (origin, -8.0f, normal, c->anchor);
+	c->size = size;
+	c->seed = seed | 1u;
+	c->dark = dark;
+	c->active = true;
+	return c;
+}
+
+// A wall, pillar or ledge surface seen from the open air inside a room: origin, outward normal.
+static qboolean RoomSurface (const terrain_t *t, uint32_t *rng, const terrain_plan_room_t *r, vec3_t hit, vec3_t n)
+{
+	for (int attempt = 0; attempt < 40; ++attempt)
+	{
+		vec3_t		p, dir;
+		const float f = 0.15f + 0.65f * PropFrac (rng), ang = PropFrac (rng) * 6.2832f, a2 = PropFrac (rng) * 6.2832f;
+		const float u = cosf (ang) * r->rx * f, v = sinf (ang) * r->ry * f, c = cosf (r->theta), sn = sinf (r->theta);
+		p[0] = r->center[0] + u * c - v * sn;
+		p[1] = r->center[1] + u * sn + v * c;
+		p[2] = r->center[2] + 40.0f + PropFrac (rng) * q_max (r->h * 0.6f, 120.0f);
+		if (Terrain_SampleWorld (t, p) < 30.0f)
+			continue;
+		dir[0] = cosf (a2), dir[1] = sinf (a2), dir[2] = (PropFrac (rng) - 0.55f) * 0.5f;
+		VectorNormalize (dir);
+		if (!PropMarch (t, p, dir, 520.0f, hit))
+			continue;
+		PropNormal (t, hit, n);
+		if (n[2] < -0.5f || NearKit (t, hit, 150.0f)) // not hanging from the ceiling
+			continue;
+		const vec3_t out = {hit[0] + n[0] * 24.0f, hit[1] + n[1] * 24.0f, hit[2] + n[2] * 24.0f};
+		if (Terrain_SampleWorld (t, out) < 12.0f)
+			continue;
+		return true;
+	}
+	return false;
+}
+
+static void MacroWorkshopRoom (const terrain_t *t, uint32_t *rng, const terrain_plan_room_t *r, qmodel_t *xmas, qmodel_t *tree, qmodel_t *baubles, qmodel_t *gift)
+{
+	const int camps = r->role <= 1 ? 2 : 1;
+	for (int i = 0; i < camps; ++i)
+	{
+		vec3_t spot;
+		if (!RoomFloor (t, rng, r, 0.25f, 0.7f, 120.0f, spot))
+			continue;
+		const float yaw = PropFrac (rng) * 360.0f;
+		const qboolean use_tree = (i & 1) && tree;
+		terrain_prop_t *p = use_tree ? AddProp (tree, spot, yaw, 0) : AddProp (xmas ? xmas : tree, spot, yaw, 0);
+		SetAnchorBelow (p, spot);
+		if (use_tree && baubles)
+			SetAnchorBelow (AddProp (baubles, spot, yaw, 0), spot);
+		for (int g = 0; g < 3 && gift; ++g)
+		{
+			vec3_t		gp, down = {0, 0, -1}, hit;
+			const float a = PropFrac (rng) * 6.283f, d = 34.0f + PropFrac (rng) * 20.0f;
+			VectorCopy (spot, gp);
+			gp[0] += cosf (a) * d;
+			gp[1] += sinf (a) * d;
+			gp[2] += 40.0f;
+			if (Terrain_SampleWorld (t, gp) > 8.0f && PropMarch (t, gp, down, 120.0f, hit) && !NearKit (t, hit, 150.0f))
+			{
+				hit[2] -= 1.0f;
+				SetAnchorBelow (AddProp (gift, hit, PropFrac (rng) * 360.0f, (int)(PropRandom (rng) % 4)), hit);
+			}
+		}
+	}
+}
+
+static void MacroCrevasseRoom (const terrain_t *t, uint32_t *rng, const terrain_plan_room_t *r)
+{
+	static const float rim[3] = {0.22f, 0.72f, 0.95f};
+	const int		   clusters = 8 + (int)(PropRandom (rng) % 5);
+	for (int i = 0; i < clusters; ++i)
+	{
+		vec3_t hit, n;
+		if (!RoomSurface (t, rng, r, hit, n))
+			continue;
+		terrain_crystal_t *c = AddCrystal (hit, n, 16.0f + 20.0f * PropFrac (rng), PropRandom (rng), false);
+		if (!c)
+			break;
+		if (i % 4 == 1) // restrained cold rim light off every fourth cluster
+		{
+			vec3_t lp;
+			VectorMA (hit, 36.0f, n, lp);
+			AddAnchoredGlow (lp, 160.0f + 40.0f * PropFrac (rng), rim, 0.1f, c->anchor, false);
+		}
+	}
+}
+
+static void MacroBasaltRoom (const terrain_t *t, uint32_t *rng, const terrain_plan_room_t *r, qmodel_t *axeman, qmodel_t *raven)
+{
+	const int statues = 1 + (int)(PropRandom (rng) % 2);
+	for (int i = 0; i < statues; ++i)
+	{
+		vec3_t spot;
+		if (!RoomFloor (t, rng, r, 0.55f, 0.85f, 150.0f, spot)) // out on the flanks, in the alcoves
+			continue;
+		if (i & 1)
+			StatueOn (t, raven, 1.25f, spot, PropFrac (rng) * 360.0f);
+		else
+			StatueOn (t, axeman, 2.4f, spot, PropFrac (rng) * 360.0f);
+	}
+	for (int i = 0; i < 4; ++i) // dark talus shards where the seam sheds
+	{
+		vec3_t spot, up = {0, 0, 1};
+		if (!RoomFloor (t, rng, r, 0.5f, 0.9f, 40.0f, spot))
+			continue;
+		if (!AddCrystal (spot, up, 9.0f + 9.0f * PropFrac (rng), PropRandom (rng), true))
+			break;
+	}
+}
+
+static void MacroAgarthaSocket (const terrain_t *t, uint32_t *rng, const terrain_socket_t *so, qmodel_t *const relics[3], qmodel_t *plinth[2], qmodel_t *rune[4])
+{
+	vec3_t fwd, side;
+	SocketFrame (so, fwd, side);
+	// the kit's own footing reaches 128 (plinth) or 112 (shrine) from the socket: the flanks stand just outside it
+	const float reach = so->kind == TERRAIN_KIT_AGARTHA_PLINTH ? 150.0f : 136.0f;
+	for (int sd = 0; sd < 2; ++sd)
+	{
+		const float sign = sd ? 1.0f : -1.0f, off = reach + 28.0f * PropFrac (rng);
+		vec3_t		from = {so->pos[0] + side[0] * sign * off, so->pos[1] + side[1] * sign * off, so->pos[2] + 48.0f}, spot;
+		static const vec3_t down = {0, 0, -1};
+		if (Terrain_SampleWorld (t, from) < 30.0f || !PropMarch (t, from, down, 120.0f, spot) || fabsf (spot[2] - so->pos[2]) > 40.0f)
+			continue;
+		vec3_t n;
+		PropNormal (t, spot, n);
+		if (n[2] < 0.85f)
+			continue;
+		const float yaw = so->yaw - 90.0f * sign; // facing the footing
+		const int	pick = (int)(PropRandom (rng) % 3);
+		if (sd && plinth[0] && rune[0])
+		{
+			terrain_prop_t *p = AddProp (plinth[pick & 1], spot, yaw, 0);
+			SetAnchorBelow (p, spot);
+			vec3_t top;
+			VectorCopy (spot, top);
+			top[2] += 30.0f;
+			SetAnchorBelow (AddProp (rune[pick & 3], top, yaw, 0), spot);
+		}
+		else
+		{
+			StatueOn (t, relics[pick], 1.0f, spot, yaw);
+			if (pick == 1)
+			{
+				const float ice[3] = {0.4f, 0.75f, 1.0f};
+				vec3_t		gp = {spot[0], spot[1], spot[2] + 60.0f}, an = {spot[0], spot[1], spot[2] - 8.0f};
+				AddAnchoredGlow (gp, 190.0f, ice, 0.0f, an, false);
+			}
+		}
+	}
+}
+
+static void KitGlow (const terrain_socket_t *so, float dz, float radius, const float rgb[3])
+{
+	vec3_t o = {so->pos[0], so->pos[1], so->pos[2] + dz};
+	AddAnchoredGlow (o, radius, rgb, 0.06f, NULL, true);
+}
+
+static float Dist3 (const vec3_t a, const vec3_t b)
+{
+	vec3_t d;
+	VectorSubtract (a, b, d);
+	return VectorLength (d);
+}
+
+static qboolean LineClear (const terrain_t *t, const vec3_t a, const vec3_t b, float margin)
+{
+	for (int s = 1; s <= 16; ++s)
+	{
+		vec3_t q;
+		for (int i = 0; i < 3; ++i)
+			q[i] = a[i] + (b[i] - a[i]) * (float)s / 16.0f;
+		if (Terrain_SampleWorld (t, q) < margin)
+			return false;
+	}
+	return true;
+}
+
+// A catenary of festive bulbs from a kit piece's upper corner to a wall or a sister piece.
+static qboolean MacroString (const terrain_t *t, uint32_t *rng, const vec3_t a, const vec3_t b, const vec3_t anchor_b, qboolean b_kit)
+{
+	if (terrain_num_strings == MAX_TERRAIN_STRINGS)
+		return false;
+	terrain_string_t *str = &terrain_strings[terrain_num_strings];
+	memset (str, 0, sizeof (*str));
+	VectorCopy (a, str->a);
+	VectorCopy (b, str->b);
+	const float len = Dist3 (a, b);
+	str->sag = q_min (18.0f + len * 0.16f, 88.0f);
+	str->num_bulbs = CLAMP (6, (int)(len / 14.0f), MAX_STRING_BULBS);
+	for (int i = 0; i < str->num_bulbs; ++i)
+	{
+		const float f = ((float)i + 0.5f) / (float)str->num_bulbs;
+		for (int k = 0; k < 3; ++k)
+			str->bulbs[i][k] = a[k] + (b[k] - a[k]) * f;
+		str->bulbs[i][2] -= str->sag * 4.0f * f * (1.0f - f) + 4.0f;
+		str->colors[i] = (byte)((i + terrain_num_strings) % 5);
+		if (Terrain_SampleWorld (t, str->bulbs[i]) <= 3.0f)
+			return false;
+	}
+	VectorCopy (a, str->anchor_a);
+	VectorCopy (anchor_b, str->anchor_b);
+	str->has_anchors = true;
+	str->a_kit = true;
+	str->b_kit = b_kit;
+	str->active = true;
+	(void)rng;
+	++terrain_num_strings;
+	const float *c = bulb_colors[terrain_num_strings % 4];
+	const float	 warm[3] = {0.55f + 0.45f * c[0], 0.55f + 0.45f * c[1], 0.55f + 0.45f * c[2]};
+	AddAnchoredGlow (str->bulbs[str->num_bulbs / 2], 190.0f, warm, 0.14f, b_kit ? NULL : anchor_b, b_kit);
+	return true;
+}
+
+static void MacroStrings (const terrain_t *t, uint32_t *rng)
+{
+	static const struct
+	{
+		int	  kind;
+		float dz, lat, fwd; // fwd: the corner stands this far into the room (a doorway frame's posts are buried in the wall)
+	} frames[] = {{TERRAIN_KIT_HEADFRAME, 164.0f, 82.0f, 0.0f},
+				  {TERRAIN_KIT_PIER_COLLAR, 108.0f, 138.0f, 0.0f},
+				  {TERRAIN_KIT_GANTRY_DECK, 88.0f, 124.0f, 0.0f},
+				  {TERRAIN_KIT_BULKHEAD_ARCH, 148.0f, 82.0f, 44.0f}};
+	const int nframes = (int)(sizeof (frames) / sizeof (frames[0]));
+	int		  count[TERRAIN_MAX_SOCKETS] = {0};
+	for (int i = 0; i < t->num_sockets && terrain_num_strings < MAX_TERRAIN_STRINGS; ++i)
+	{
+		const terrain_socket_t *so = &t->sockets[i];
+		int						f = -1;
+		for (int k = 0; k < nframes; ++k)
+			if (frames[k].kind == so->kind)
+				f = k;
+		const int cap = (so->kind == TERRAIN_KIT_HEADFRAME || so->kind == TERRAIN_KIT_PIER_COLLAR) ? 2 : 1;
+		if (f < 0 || count[i] >= cap || RoomZone (t, so->room) != ZONE_WORKSHOP)
+			continue;
+		vec3_t fwd, side;
+		SocketFrame (so, fwd, side);
+		for (int sd = 0; sd < 2 && count[i] < cap && terrain_num_strings < MAX_TERRAIN_STRINGS; ++sd)
+		{
+			const float sign = (sd ^ (int)(PropRandom (rng) & 1)) ? 1.0f : -1.0f;
+			vec3_t		a = {so->pos[0] + side[0] * sign * frames[f].lat + fwd[0] * frames[f].fwd, so->pos[1] + side[1] * sign * frames[f].lat + fwd[1] * frames[f].fwd,
+							 so->pos[2] + frames[f].dz};
+			if (Terrain_SampleWorld (t, a) < 6.0f)
+				continue;
+			// a sister piece (the nearest other frame in reach, upper corner facing us)
+			int	  best = -1;
+			float bd = 760.0f;
+			for (int j = 0; j < t->num_sockets; ++j)
+			{
+				if (j == i || count[j] >= 2)
+					continue;
+				for (int k = 0; k < nframes; ++k)
+					if (frames[k].kind == t->sockets[j].kind)
+					{
+						const float d = Dist3 (so->pos, t->sockets[j].pos);
+						if (d > 180.0f && d < bd && fabsf (t->sockets[j].pos[2] - so->pos[2]) < 260.0f)
+							bd = d, best = j;
+					}
+			}
+			if (best >= 0)
+			{
+				const terrain_socket_t *o = &t->sockets[best];
+				int						g = 0;
+				for (int k = 0; k < nframes; ++k)
+					if (frames[k].kind == o->kind)
+						g = k;
+				vec3_t ofwd, oside, b;
+				SocketFrame (o, ofwd, oside);
+				float bestd = 1e9f;
+				for (int os = -1; os <= 1; os += 2)
+				{
+					const vec3_t c = {o->pos[0] + oside[0] * os * frames[g].lat + ofwd[0] * frames[g].fwd, o->pos[1] + oside[1] * os * frames[g].lat + ofwd[1] * frames[g].fwd,
+									  o->pos[2] + frames[g].dz};
+					if (Dist3 (a, c) < bestd)
+					{
+						bestd = Dist3 (a, c);
+						VectorCopy (c, b);
+					}
+				}
+				if (Terrain_SampleWorld (t, b) > 6.0f && LineClear (t, a, b, 10.0f) && MacroString (t, rng, a, b, b, true))
+				{
+					++count[i];
+					++count[best];
+					continue;
+				}
+			}
+			// otherwise out to the nearest wall
+			const vec3_t dirs[4] = {{side[0] * sign, side[1] * sign, 0.12f},
+									{fwd[0] * 0.7f + side[0] * sign * 0.7f, fwd[1] * 0.7f + side[1] * sign * 0.7f, 0.14f},
+									{fwd[0], fwd[1], 0.2f},
+									{-side[0] * sign, -side[1] * sign, 0.12f}};
+			for (int d = 0; d < 4; ++d)
+			{
+				vec3_t hit, dir;
+				VectorCopy (dirs[d], dir);
+				VectorNormalize (dir);
+				if (!PropMarch (t, a, dir, 720.0f, hit) || Dist3 (a, hit) < 130.0f)
+					continue;
+				vec3_t e, an;
+				VectorMA (hit, -3.0f, dir, e);
+				VectorMA (hit, 8.0f, dir, an);
+				if (LineClear (t, a, e, 10.0f) && MacroString (t, rng, a, e, an, false))
+				{
+					++count[i];
+					break;
+				}
+			}
+		}
+	}
+}
+
+static qboolean MacroCableTry (const terrain_t *t, const terrain_socket_t *so, int variant, float sign, float run)
+{
+	static const vec3_t up = {0, 0, 1};
+	vec3_t				fwd, side;
+	SocketFrame (so, fwd, side);
+	terrain_cable_t c;
+	memset (&c, 0, sizeof (c));
+	c.n = MAX_CABLE_PTS;
+	// the arch's room-side knee gusset, then back into the room along the ceiling (variant 0) or around the wall (1)
+	const vec3_t end = {so->pos[0] + side[0] * sign * 82.0f + fwd[0] * 42.0f, so->pos[1] + side[1] * sign * 82.0f + fwd[1] * 42.0f, so->pos[2] + 138.0f};
+	vec3_t		 centre = {0, 0, 0};
+	float		 rad = 0.0f, phi0 = 0.0f;
+	if (variant)
+	{
+		if (!t->plan || so->room < 0 || so->room >= t->plan->num_rooms)
+			return false;
+		VectorCopy (t->plan->rooms[so->room].center, centre);
+		rad = sqrtf ((so->pos[0] - centre[0]) * (so->pos[0] - centre[0]) + (so->pos[1] - centre[1]) * (so->pos[1] - centre[1]));
+		if (rad < 100.0f)
+			return false;
+		static const float zoffs[3] = {120.0f, 180.0f, 70.0f};
+		qboolean		   ok_centre = false;
+		for (int zi = 0; zi < 3 && !ok_centre; ++zi)
+		{
+			centre[2] = so->pos[2] + zoffs[zi];
+			ok_centre = Terrain_SampleWorld (t, centre) >= 20.0f;
+		}
+		if (!ok_centre)
+			return false;
+		phi0 = atan2f (so->pos[1] - centre[1], so->pos[0] - centre[0]);
+	}
+	for (int i = 0; i < c.n; ++i)
+	{
+		const float f = (float)i / (float)(c.n - 1); // 0 at the far end
+		if (i == c.n - 1)
+		{
+			VectorCopy (end, c.pts[i]);
+			VectorCopy (end, c.anchors[i]);
+			c.kit[i] = true;
+			continue;
+		}
+		vec3_t hit;
+		if (variant == 0)
+		{
+			const vec3_t p0 = {end[0] + fwd[0] * run * (1.0f - f), end[1] + fwd[1] * run * (1.0f - f), so->pos[2] + 76.0f};
+			if (Terrain_SampleWorld (t, p0) < 18.0f || !PropMarch (t, p0, up, 680.0f, hit))
+				return false;
+			VectorCopy (hit, c.pts[i]);
+			c.pts[i][2] -= 5.0f;
+			VectorCopy (hit, c.anchors[i]);
+			c.anchors[i][2] += 8.0f;
+		}
+		else
+		{
+			// from the room's middle out to the wall, at angles stepping away from the doorway along the wall
+			const float phi = phi0 + sign * (run / rad) * (1.0f - f);
+			vec3_t		w = {cosf (phi), sinf (phi), 0.0f}, from;
+			VectorCopy (centre, from);
+			from[2] = centre[2] + 24.0f * f;
+			if (Terrain_SampleWorld (t, from) < 18.0f || !PropMarch (t, from, w, rad * 2.4f + 240.0f, hit))
+				return false;
+			VectorMA (hit, -14.0f, w, c.pts[i]);
+			VectorMA (hit, 8.0f, w, c.anchors[i]);
+		}
+		if (Terrain_SampleWorld (t, c.pts[i]) <= 1.0f)
+			return false;
+	}
+	for (int i = 0; i + 1 < c.n; ++i)
+		if (!LineClear (t, c.pts[i], c.pts[i + 1], -14.0f)) // a rough fracture wall may graze the chord
+			return false;
+	for (int i = 0; i < c.n; ++i)
+		c.alive[i] = true;
+	c.active = true;
+	terrain_cables[terrain_num_cables++] = c;
+	return true;
+}
+
+static qboolean MacroCable (const terrain_t *t, uint32_t *rng, const terrain_socket_t *so, int variant, float sign)
+{
+	const float r0 = 440.0f + 90.0f * PropFrac (rng);
+	const float r1 = 260.0f + 70.0f * PropFrac (rng);
+	return MacroCableTry (t, so, variant, sign, r0) || MacroCableTry (t, so, variant, sign, r1);
+}
+
+static void MacroCables (const terrain_t *t, uint32_t *rng)
+{
+	for (int i = 0; i < t->num_sockets && terrain_num_cables < MAX_TERRAIN_CABLES; ++i)
+	{
+		const terrain_socket_t *so = &t->sockets[i];
+		if (so->kind != TERRAIN_KIT_BULKHEAD_ARCH)
+			continue;
+		const float sign = (PropRandom (rng) & 1) ? 1.0f : -1.0f;
+		int			made = 0;
+		// a ceiling run where the ceiling is in reach, then a run around the wall (either way round)
+		if (MacroCable (t, rng, so, 0, sign))
+			++made;
+		for (int k = 0; k < 2 && made < 2 && terrain_num_cables < MAX_TERRAIN_CABLES; ++k)
+			if (MacroCable (t, rng, so, 1, k ? sign : -sign))
+				++made;
+	}
+}
+
+static void BuildMacro (const terrain_t *t, uint32_t *rng)
+{
+	qmodel_t *xmas = PropModel ("progs/misc_xmastree.mdl");
+	qmodel_t *tree = PropModel ("progs/kebby/balxj_tree_a.mdl"), *baubles = PropModel ("progs/kebby/balxj_tree_baubles.mdl");
+	qmodel_t *gift = PropModel ("progs/kebby/kebby_xjgift.mdl");
+	qmodel_t *axeman = PropModel ("progs/hyperborea/statue_axeman.mdl"), *raven = PropModel ("progs/hyperborea/statue_raven.mdl");
+	qmodel_t *relics[3] = {PropModel ("progs/hyperborea/statue_seal.mdl"), PropModel ("progs/hyperborea/statue_iceseal.mdl"), PropModel ("progs/hyperborea/mural_seal.mdl")};
+	qmodel_t *plinth[2] = {PropModel ("progs/misc_plinth1.mdl"), PropModel ("progs/misc_plinth2.mdl")};
+	qmodel_t *rune[4] = {PropModel ("progs/key_rune1.mdl"), PropModel ("progs/key_rune2.mdl"), PropModel ("progs/key_rune3.mdl"), PropModel ("progs/key_rune4.mdl")};
+	const qboolean festive = xmas || tree;
+
+	// the landmarks first, so their lights survive the glow budget
+	static const float amber[3] = {1.0f, 0.68f, 0.28f}, teal[3] = {0.25f, 0.78f, 0.75f}, gold[3] = {0.95f, 0.70f, 0.25f};
+	for (int pass = 0; pass < 2; ++pass)
+		for (int i = 0; i < t->num_sockets; ++i)
+		{
+			const terrain_socket_t *so = &t->sockets[i];
+			const int				zone = RoomZone (t, so->room);
+			if (pass == 0)
+			{
+				if (so->kind == TERRAIN_KIT_HEADFRAME)
+					KitGlow (so, 160.0f, 210.0f, amber);
+				else if (so->kind == TERRAIN_KIT_BULKHEAD_ARCH)
+					KitGlow (so, 150.0f, 190.0f, amber);
+				else if (so->kind == TERRAIN_KIT_AGARTHA_GATE)
+					KitGlow (so, 196.0f, 170.0f, teal);
+			}
+			else if (so->kind == TERRAIN_KIT_AGARTHA_SHRINE)
+				KitGlow (so, 72.0f, 170.0f, gold);
+			else if (so->kind == TERRAIN_KIT_PIER_COLLAR)
+				KitGlow (so, 56.0f, 180.0f, amber);
+			else if (so->kind == TERRAIN_KIT_BRIDGE_SPAN && zone == ZONE_BASALT)
+				KitGlow (so, 70.0f, 180.0f, amber);
+		}
+	for (int i = 0; i < t->num_sockets; ++i)
+		if (t->sockets[i].kind == TERRAIN_KIT_AGARTHA_PLINTH || t->sockets[i].kind == TERRAIN_KIT_AGARTHA_SHRINE)
+			MacroAgarthaSocket (t, rng, &t->sockets[i], relics, plinth, rune);
+	if (t->plan)
+		for (int i = 0; i < t->plan->num_rooms; ++i)
+		{
+			const terrain_plan_room_t *r = &t->plan->rooms[i];
+			switch (RoomZone (t, i))
+			{
+			case ZONE_WORKSHOP:
+				if (festive)
+					MacroWorkshopRoom (t, rng, r, xmas, tree, baubles, gift);
+				break;
+			case ZONE_CREVASSE:
+				MacroCrevasseRoom (t, rng, r);
+				break;
+			case ZONE_BASALT:
+				MacroBasaltRoom (t, rng, r, axeman, raven);
+				break;
+			default:
+				break;
+			}
+		}
+	if (festive)
+		MacroStrings (t, rng);
+	MacroCables (t, rng);
+}
+
+
 void R_TerrainProps_Rebuild (const terrain_t *t)
 {
 	terrain_num_props = terrain_num_strings = terrain_num_glows = 0;
+	terrain_num_crystals = terrain_num_cables = 0;
 	terrain_props_for = t;
 	if (!t)
 		return;
@@ -323,6 +985,13 @@ void R_TerrainProps_Rebuild (const terrain_t *t)
 	if (!rng)
 		rng = 1;
 	vec3_t spot;
+	if (IsMacro (t) && set != TERRAIN_PROPS_NONE) // macro caves dress by zone and kit socket instead of at random
+	{
+		BuildMacro (t, &rng);
+		Con_DPrintf ("terrain: macro style %d props %d crystals %d strings %d cables %d lights %d\n", R_TerrainStyle_Current (), terrain_num_props,
+					 terrain_num_crystals, terrain_num_strings, terrain_num_cables, terrain_num_glows);
+		return;
+	}
 	if (set == TERRAIN_PROPS_WORKSHOP)
 	{
 		qmodel_t *xmas = PropModel ("progs/misc_xmastree.mdl");
@@ -411,19 +1080,30 @@ Client frame, from CL_UpdateTEnts: the props go into the visible entity list as 
 entities and their lights into cl_dlights, so monsters and the player's weapon see them too.
 */
 /*
-A point inside one of the cave's buildings (sv_ruins.c: brush models from maps/hyperborea/): the props
+A point inside one of the cave's buildings (sv_ruins.c: brush models from maps/hyperborea/, or the kit pieces in maps/kit/): the props
 are placed from the seed alone and do not know where the server stood them, so they are left out
 there when drawn.
 */
-static qboolean InRuin (const vec3_t p)
+static qboolean InStructure (const vec3_t p)
 {
 	for (int i = 1; i < cl.num_entities; ++i)
 	{
 		const entity_t *e = &cl.entities[i];
-		if (!e->model || e->model->type != mod_brush || strncmp (e->model->name, "maps/hyperborea/", 16))
+		if (!e->model || e->model->type != mod_brush)
 			continue;
+		const qboolean kit = !strncmp (e->model->name, "maps/kit/", 9);
+		if (!kit && strncmp (e->model->name, "maps/hyperborea/", 16))
+			continue;
+		vec3_t l;
+		VectorSubtract (p, e->origin, l);
+		if (kit && e->angles[1] != 0.0f) // kit pieces are yawed to their sockets: take the point into the piece's own frame
+		{
+			const float rad = -e->angles[1] * (float)(M_PI / 180.0), c = cosf (rad), sn = sinf (rad), x = l[0], y = l[1];
+			l[0] = x * c - y * sn;
+			l[1] = x * sn + y * c;
+		}
 		int a = 0;
-		while (a < 3 && p[a] > e->origin[a] + e->model->mins[a] - 16.0f && p[a] < e->origin[a] + e->model->maxs[a] + 16.0f)
+		while (a < 3 && l[a] > e->model->mins[a] - 16.0f && l[a] < e->model->maxs[a] + 16.0f)
 			++a;
 		if (a == 3)
 			return true;
@@ -431,14 +1111,99 @@ static qboolean InRuin (const vec3_t p)
 	return false;
 }
 
+// Dig-aware cleanup: whatever hangs on a surface that has been dug to air goes away, so nothing floats. Kit-anchored things stay.
+static qboolean AnchorDug (const terrain_t *t, const vec3_t anchor)
+{
+	return Terrain_SampleWorld (t, anchor) > 6.0f;
+}
+
+static void RefreshActive (const terrain_t *t)
+{
+	for (int i = 0; i < terrain_num_props; ++i)
+	{
+		terrain_prop_t *p = &terrain_props[i];
+		p->active = !p->has_anchor || p->kit_anchored || !AnchorDug (t, p->anchor);
+	}
+	for (int i = 0; i < terrain_num_glows; ++i)
+	{
+		terrain_glow_t *g = &terrain_glows[i];
+		g->active = !g->has_anchor || g->kit_anchored || !AnchorDug (t, g->anchor);
+	}
+	for (int i = 0; i < terrain_num_crystals; ++i)
+	{
+		terrain_crystal_t *c = &terrain_crystals[i];
+		c->active = c->kit_anchored || !AnchorDug (t, c->anchor);
+	}
+	for (int i = 0; i < terrain_num_strings; ++i)
+	{
+		terrain_string_t *str = &terrain_strings[i];
+		str->active = !str->has_anchors || ((str->a_kit || !AnchorDug (t, str->anchor_a)) && (str->b_kit || !AnchorDug (t, str->anchor_b)));
+	}
+	for (int i = 0; i < terrain_num_cables; ++i)
+	{
+		terrain_cable_t *c = &terrain_cables[i];
+		c->active = false;
+		for (int k = 0; k < c->n; ++k)
+			c->alive[k] = c->kit[k] || !AnchorDug (t, c->anchors[k]);
+		for (int k = 0; k + 1 < c->n; ++k)
+			c->active |= c->alive[k] && c->alive[k + 1];
+	}
+}
+
+static void TerrainPropsStats_f (void)
+{
+	if (!terrain_props_for || terrain_props_for != terrain_client)
+	{
+		Con_Printf ("terrain_props: no props for the current terrain\n");
+		return;
+	}
+	RefreshActive (terrain_props_for);
+	int p = 0, c = 0, s = 0, g = 0, k = 0;
+	for (int i = 0; i < terrain_num_props; ++i)
+		p += terrain_props[i].active;
+	for (int i = 0; i < terrain_num_crystals; ++i)
+		c += terrain_crystals[i].active;
+	for (int i = 0; i < terrain_num_strings; ++i)
+		s += terrain_strings[i].active;
+	for (int i = 0; i < terrain_num_glows; ++i)
+		g += terrain_glows[i].active;
+	for (int i = 0; i < terrain_num_cables; ++i)
+		k += terrain_cables[i].active;
+	Con_Printf ("terrain_props: props %d/%d crystals %d/%d strings %d/%d glows %d/%d cables %d/%d\n", p, terrain_num_props, c, terrain_num_crystals, s,
+				terrain_num_strings, g, terrain_num_glows, k, terrain_num_cables);
+	if (Cmd_Argc () > 1)
+	{
+		for (int i = 0; i < terrain_num_props; ++i)
+			if (terrain_props[i].active && terrain_props[i].has_anchor && !terrain_props[i].kit_anchored && !InStructure (terrain_props[i].origin))
+			{
+				Con_Printf ("terrain_props_sample: prop %.0f %.0f %.0f %s\n", terrain_props[i].origin[0], terrain_props[i].origin[1], terrain_props[i].origin[2],
+							terrain_props[i].model ? terrain_props[i].model->name : "");
+				break;
+			}
+		for (int i = 0; i < terrain_num_crystals; ++i)
+			if (terrain_crystals[i].active && !terrain_crystals[i].kit_anchored && !terrain_crystals[i].dark)
+			{
+				Con_Printf ("terrain_props_sample: crystal %.0f %.0f %.0f %.2f %.2f %.2f\n", terrain_crystals[i].origin[0], terrain_crystals[i].origin[1],
+							terrain_crystals[i].origin[2], terrain_crystals[i].normal[0], terrain_crystals[i].normal[1], terrain_crystals[i].normal[2]);
+				break;
+			}
+	}
+}
+
+void R_TerrainProps_Init (void)
+{
+	Cmd_AddCommand ("terrain_props_stats", TerrainPropsStats_f);
+}
+
 void R_Terrain_AddEntities (void)
 {
 	if (!terrain_props_for || terrain_props_for != terrain_client || !r_terrain_props.value || R_TerrainStyle_Current () == 0)
 		return;
+	RefreshActive (terrain_props_for);
 	for (int i = 0; i < terrain_num_props; ++i)
 	{
 		const terrain_prop_t *p = &terrain_props[i];
-		if (InRuin (p->origin))
+		if (!p->active || InStructure (p->origin))
 			continue;
 		entity_t *ent = CL_NewTempEntity ();
 		if (!ent)
@@ -453,7 +1218,7 @@ void R_Terrain_AddEntities (void)
 	for (int i = 0; i < terrain_num_glows; ++i)
 	{
 		const terrain_glow_t *g = &terrain_glows[i];
-		if (InRuin (g->origin))
+		if (!g->active || (!g->kit_anchored && InStructure (g->origin)))
 			continue;
 		dlight_t *dl = CL_AllocDlight (TERRAIN_LIGHT_KEY + i);
 		VectorCopy (g->origin, dl->origin);
@@ -519,14 +1284,170 @@ static int PushCord (terrain_gpuvert_t *out, const vec3_t a, const vec3_t b)
 	return n;
 }
 
-// Strings of lights, drawn with the terrain pipeline already bound.
+static void PushTri (terrain_gpuvert_t *v, const vec3_t a, const vec3_t b, const vec3_t c, const byte rgb[3])
+{
+	const float *pts[3] = {a, b, c};
+	for (int k = 0; k < 3; ++k)
+	{
+		VectorCopy (pts[k], v[k].pos);
+		v[k].light[0] = rgb[0];
+		v[k].light[1] = rgb[1];
+		v[k].light[2] = rgb[2];
+		v[k].light[3] = 0;
+		v[k].params[0] = 2;
+		v[k].params[1] = 0;
+		v[k].params[2] = TERRAIN_GPU_FULLBRIGHT;
+		v[k].params[3] = 255;
+	}
+}
+
+// Shade of one facet: a fixed key light from above and the side gives every face its own value, so the cluster reads as cut stone.
+static void FacetColor (const vec3_t a, const vec3_t b, const vec3_t c, const float base[3], float lift, byte rgb[3])
+{
+	vec3_t e1, e2, n;
+	VectorSubtract (b, a, e1);
+	VectorSubtract (c, a, e2);
+	CrossProduct (e1, e2, n);
+	VectorNormalize (n);
+	const float k = CLAMP (0.0f, 0.72f + 0.38f * (n[0] * 0.35f + n[1] * 0.25f + fabsf (n[2]) * 0.55f) + lift, 1.0f) * 0.5f * 255.0f;
+	rgb[0] = (byte)(base[0] * k);
+	rgb[1] = (byte)(base[1] * k);
+	rgb[2] = (byte)(base[2] * k);
+}
+
+// A cluster of 3 to 5 hexagonal pointed shards leaning out of a surface along its normal. CRYSTAL_SHARD_VERTS vertices per shard.
+static int PushCrystal (terrain_gpuvert_t *out, const terrain_crystal_t *cr)
+{
+	static const float ice[3] = {0.62f, 0.93f, 1.0f}, rock[3] = {0.2f, 0.18f, 0.19f};
+	uint32_t		   rng = cr->seed ? cr->seed : 1u;
+	const int		   shards = 3 + (int)(PropRandom (&rng) % 3);
+	int				   n = 0;
+	vec3_t			   side0, side1;
+	if (fabsf (cr->normal[2]) < 0.9f)
+	{
+		const vec3_t up = {0, 0, 1};
+		CrossProduct (cr->normal, up, side0);
+	}
+	else
+	{
+		const vec3_t fwd = {1, 0, 0};
+		CrossProduct (cr->normal, fwd, side0);
+	}
+	VectorNormalize (side0);
+	CrossProduct (cr->normal, side0, side1);
+	for (int sh = 0; sh < shards; ++sh)
+	{
+		vec3_t axis, base, ring0[6], ring1[6], tip;
+		const float lean = 0.15f + 0.5f * PropFrac (&rng), turn = PropFrac (&rng) * 6.283f, len = cr->size * (0.55f + 0.9f * PropFrac (&rng)) * (sh ? 1.0f : 1.35f);
+		const float rad = len * (cr->dark ? 0.3f : 0.16f), spread = cr->size * 0.3f * (sh ? 1.0f : 0.0f), ang = PropFrac (&rng) * 6.283f;
+		for (int a = 0; a < 3; ++a)
+		{
+			axis[a] = cr->normal[a] + lean * (cosf (turn) * side0[a] + sinf (turn) * side1[a]);
+			base[a] = cr->origin[a] + spread * (cosf (ang) * side0[a] + sinf (ang) * side1[a]) - cr->normal[a] * 2.0f;
+		}
+		VectorNormalize (axis);
+		vec3_t u, v;
+		const vec3_t ref = {fabsf (axis[2]) < 0.9f ? 0.0f : 1.0f, 0.0f, fabsf (axis[2]) < 0.9f ? 1.0f : 0.0f};
+		CrossProduct (axis, ref, u);
+		VectorNormalize (u);
+		CrossProduct (axis, u, v);
+		for (int k = 0; k < 6; ++k)
+		{
+			const float c = cosf ((float)k * 1.0472f) * rad, sn = sinf ((float)k * 1.0472f) * rad;
+			for (int a = 0; a < 3; ++a)
+			{
+				ring0[k][a] = base[a] + c * u[a] + sn * v[a];
+				ring1[k][a] = base[a] + axis[a] * len * 0.68f + (c * u[a] + sn * v[a]) * (cr->dark ? 0.7f : 1.0f);
+			}
+		}
+		VectorMA (base, len, axis, tip);
+		const float *col = cr->dark ? rock : ice;
+		for (int k = 0; k < 6; ++k)
+		{
+			const int k2 = (k + 1) % 6;
+			byte	  rgb[3];
+			FacetColor (ring0[k], ring0[k2], ring1[k2], col, cr->dark ? 0.0f : 0.05f, rgb);
+			PushTri (out + n, ring0[k], ring0[k2], ring1[k2], rgb);
+			PushTri (out + n + 3, ring0[k], ring1[k2], ring1[k], rgb);
+			n += 6;
+			FacetColor (ring1[k], ring1[k2], tip, col, cr->dark ? 0.0f : 0.22f, rgb);
+			PushTri (out + n, ring1[k], ring1[k2], tip, rgb);
+			n += 3;
+		}
+	}
+	return n;
+}
+
+static int PushCable (terrain_gpuvert_t *out, const vec3_t a, const vec3_t b)
+{
+	static const byte iron[3] = {20, 21, 24};
+	const vec3_t	  offs[2] = {{1.9f, 0.0f, 0.0f}, {0.0f, 1.9f, 0.0f}};
+	int				  n = 0;
+	for (int s = 0; s < 2; ++s)
+	{
+		vec3_t q[4];
+		VectorAdd (a, offs[s], q[0]);
+		VectorSubtract (a, offs[s], q[1]);
+		VectorSubtract (b, offs[s], q[2]);
+		VectorAdd (b, offs[s], q[3]);
+		PushTri (out + n, q[0], q[1], q[2], iron);
+		PushTri (out + n + 3, q[0], q[2], q[3], iron);
+		n += 6;
+	}
+	return n;
+}
+
+static int CableVertBound (const terrain_cable_t *c)
+{
+	return (c->n - 1) * 12 + MAX_CABLE_BULBS * 24;
+}
+
+static int PushCableRun (terrain_gpuvert_t *out, const terrain_cable_t *c)
+{
+	static const byte amber[3] = {127, 87, 36};
+	int				  n = 0, bulbs = 0;
+	float			  next = 48.0f, travelled = 0.0f; // a marker every 96 units along the run, the first half a spacing in
+	for (int k = 0; k + 1 < c->n; ++k)
+	{
+		vec3_t d;
+		VectorSubtract (c->pts[k + 1], c->pts[k], d);
+		const float len = VectorLength (d);
+		if (c->alive[k] && c->alive[k + 1])
+		{
+			n += PushCable (out + n, c->pts[k], c->pts[k + 1]);
+			for (; next < travelled + len && bulbs < MAX_CABLE_BULBS; next += 96.0f, ++bulbs)
+			{
+				vec3_t pt;
+				VectorMA (c->pts[k], (next - travelled) / len, d, pt);
+				pt[2] -= 4.5f;
+				n += PushBulb (out + n, pt, 3.2f, amber);
+			}
+		}
+		else
+			for (; next < travelled + len; next += 96.0f)
+				;
+		travelled += len;
+	}
+	return n;
+}
+
+// Strings of lights, crystals and cable runs, drawn with the terrain pipeline already bound.
 void R_TerrainProps_Draw (cb_context_t *cbx)
 {
-	if (!terrain_num_strings || terrain_props_for != terrain_client || !r_terrain_props.value)
+	if ((!terrain_num_strings && !terrain_num_crystals && !terrain_num_cables) || terrain_props_for != terrain_client || !r_terrain_props.value)
 		return;
 	int total = 0;
 	for (int s = 0; s < terrain_num_strings; ++s)
-		total += terrain_strings[s].num_bulbs * 24 + (terrain_strings[s].num_bulbs + 1) * 12;
+		if (terrain_strings[s].active)
+			total += terrain_strings[s].num_bulbs * 24 + (terrain_strings[s].num_bulbs + 1) * 12;
+	for (int c = 0; c < terrain_num_crystals; ++c)
+		if (terrain_crystals[c].active)
+			total += CRYSTAL_SHARDS * CRYSTAL_SHARD_VERTS;
+	for (int c = 0; c < terrain_num_cables; ++c)
+		if (terrain_cables[c].active)
+			total += CableVertBound (&terrain_cables[c]);
+	if (!total)
+		return;
 	VkBuffer		   buffer;
 	VkDeviceSize	   buffer_offset;
 	terrain_gpuvert_t *out = (terrain_gpuvert_t *)R_VertexAllocate (total * sizeof (terrain_gpuvert_t), &buffer, &buffer_offset);
@@ -535,6 +1456,8 @@ void R_TerrainProps_Draw (cb_context_t *cbx)
 	for (int s = 0; s < terrain_num_strings; ++s)
 	{
 		const terrain_string_t *str = &terrain_strings[s];
+		if (!str->active)
+			continue;
 		vec3_t					prev;
 		VectorCopy (str->a, prev);
 		for (int i = 0; i < str->num_bulbs; ++i)
@@ -553,6 +1476,12 @@ void R_TerrainProps_Draw (cb_context_t *cbx)
 		}
 		n += PushCord (out + n, prev, str->b);
 	}
+	for (int c = 0; c < terrain_num_crystals; ++c)
+		if (terrain_crystals[c].active)
+			n += PushCrystal (out + n, &terrain_crystals[c]);
+	for (int c = 0; c < terrain_num_cables; ++c)
+		if (terrain_cables[c].active)
+			n += PushCableRun (out + n, &terrain_cables[c]);
 	vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &buffer, &buffer_offset);
 	vulkan_globals.vk_cmd_draw (cbx->cb, n, 1, 0, 0);
 }

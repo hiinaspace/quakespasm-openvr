@@ -4164,7 +4164,8 @@ static void World_ClipToNetwork (moveclip_t *clip)
 			VectorSubtract (clip->end, offset, end_l);
 
 			// trace a line through the apropriate clipping hull
-			if (touch->netstate.solidsize == ES_SOLID_BSP && (touch->angles[0] || touch->angles[1] || touch->angles[2]) && pr_checkextension.value)
+			if (touch->netstate.solidsize == ES_SOLID_BSP && (touch->angles[0] || touch->angles[1] || touch->angles[2]) &&
+				(pr_checkextension.value || (touch->model && !strncmp (touch->model->name, "maps/kit/", 9))))
 			{
 				// don't rotate the world entity's collisions (its not networked, and some maps are buggy, resulting in screwed collisions)
 #define DotProductTranspose(v, m, a) ((v)[0] * (m)[0][a] + (v)[1] * (m)[1][a] + (v)[2] * (m)[2][a])

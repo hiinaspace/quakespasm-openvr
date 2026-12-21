@@ -198,6 +198,15 @@ static void LabSnapshot (terrain_t *t)
 	}
 	base->plan = t->plan;
 	t->plan = NULL;
+	if (t->sockets && t->num_sockets > 0) // the base owns its own copy, so it frees cleanly in Terrain_Free
+	{
+		base->sockets = (terrain_socket_t *)malloc ((size_t)t->num_sockets * sizeof (*base->sockets));
+		if (base->sockets)
+		{
+			memcpy (base->sockets, t->sockets, (size_t)t->num_sockets * sizeof (*base->sockets));
+			base->num_sockets = t->num_sockets;
+		}
+	}
 	lab_base = base;
 }
 

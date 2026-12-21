@@ -69,6 +69,7 @@ typedef struct
 	float pitch, yaw;
 	float rx, ry, h, theta;
 	int   role;      // 0=entry, 1=hub, 2=gallery, 3=exit, 4=pocket
+	int   subbiome;  // macro caves: 0 workshop cut, 1 crevasse, 2 basalt seam, 3 agartha
 	int   macro;     // 0=classic, 1=terrace, 2=cathedral, 3=well, 4=chasm, 5=shaft
 	char  name[28];
 } terrain_plan_room_t;

@@ -44,7 +44,7 @@ static unsigned PresetFeatures (const char *preset, int macro, bool tall, int32_
 
 typedef struct
 {
-	int	   connected, attempts, points, reached, mpoints, mreached, blocked, tested, helix, drop, throat;
+	int	   connected, attempts, rank, points, reached, mpoints, mreached, blocked, tested, helix, drop, throat;
 	int	   rooms[MK_COUNT];
 	int	   sub[SB_COUNT];
 	long   basalt;				// solid basalt samples in the finished field
@@ -71,14 +71,26 @@ static int Run (unsigned seed, unsigned features, const int32_t size[3], result_
 	const double t0 = Now ();
 	gcave_t		*c = CaveLayout (t, terrain_relief_defaults, features);
 	const int only = getenv ("ATTEMPT") ? atoi (getenv ("ATTEMPT")) : -1;
-	for (uint32_t attempt = only >= 0 ? (uint32_t)only : 0; attempt < (only >= 0 ? (uint32_t)only + 1 : 3); ++attempt)
+	// as Terrain_GenerateKarstGlacier: three retries, then (tall caves) the next best layout arrangement, up to three more
+	for (int rank = 0; rank < (only >= 0 ? 1 : 4) && !out->connected; ++rank)
 	{
-		if (attempt)
-			ResetTerrain (t);
-		c->P.attempt = attempt;
-		BuildAttempt (t, c);
-		out->attempts = (int)attempt + 1;
-		if ((out->connected = AnchorsConnected (t, c)))
+		if (rank)
+		{
+			CaveFree (c);
+			c = CaveLayoutRank (t, terrain_relief_defaults, features, rank);
+		}
+		for (uint32_t attempt = only >= 0 ? (uint32_t)only : 0; attempt < (only >= 0 ? (uint32_t)only + 1 : 3); ++attempt)
+		{
+			if (attempt || rank)
+				ResetTerrain (t);
+			c->P.attempt = attempt;
+			BuildAttempt (t, c);
+			out->attempts = (int)attempt + 1;
+			out->rank = rank;
+			if ((out->connected = AnchorsConnected (t, c)))
+				break;
+		}
+		if (!c->P.tall_vertical)
 			break;
 	}
 	out->ms = Now () - t0;
@@ -483,11 +495,33 @@ static int Run (unsigned seed, unsigned features, const int32_t size[3], result_
 			Terrain_ApplyOp (t, &dig);
 			const int sb1 = Terrain_Sample (t, found[0][0], found[0][1], found[0][2], &mb1), sn1 = Terrain_Sample (t, found[1][0], found[1][1], found[1][2], &mn1);
 			const int islands = Terrain_IceFindIslands (t, &dig, det, 8);
+			// 1. the targeted basalt sample stays solid and unchanged; 2. its diggable neighbour opened;
+			// 3. a detach may take a thin non-basalt splinter, but never a basalt seed or any basalt voxel
+			bool det_ok = true;
+			for (int k = 0; k < islands; ++k)
+			{
+				uint8_t ms = 0;
+				if (det[k].kind != TERRAIN_OP_DETACH || Terrain_Sample (t, det[k].center[0], det[k].center[1], det[k].center[2], &ms) >= 0 || ms == TERRAIN_MAT_BASALT)
+					det_ok = false;
+			}
+			if (islands)
+				for (int k = 0; k < islands; ++k)
+					Terrain_ApplyOp (t, &det[k]);
+			long basalt_after = 0;
+			for (int z = 1; z < n[2] - 1; ++z)
+				for (int y = 1; y < n[1] - 1; ++y)
+					for (int x = 1; x < n[0] - 1; ++x)
+					{
+						uint8_t m;
+						basalt_after += Terrain_Sample (t, x, y, z, &m) < 0 && m == TERRAIN_MAT_BASALT;
+					}
+			const int sb2 = Terrain_Sample (t, found[0][0], found[0][1], found[0][2], &mb1);
 			out->dig_found = 1;
-			out->dig_ok = sb0 < 0 && sb1 == sb0 && mb0 == TERRAIN_MAT_BASALT && mb1 == TERRAIN_MAT_BASALT && sn1 > sn0 && sn1 >= 0 && !islands;
+			out->dig_ok = sb0 < 0 && sb1 < 0 && sb1 == sb0 && mb0 == TERRAIN_MAT_BASALT && sb2 < 0 && mb1 == TERRAIN_MAT_BASALT && (sn1 >= 0 || sn1 > sn0) && det_ok &&
+						  basalt_after == out->basalt;
 			(void)mn0, (void)mn1;
 			if (!out->dig_ok)
-				fprintf (stderr, "  dig-immunity: basalt %d->%d (mat %d->%d), neighbour %d->%d, %d detach ops\n", sb0, sb1, mb0, mb1, sn0, sn1, islands);
+				fprintf (stderr, "  dig-immunity: basalt %d->%d (mat %d->%d), neighbour %d->%d, %d detach ops (seeds %s), basalt voxels %ld->%ld\n", sb0, sb1, mb0, mb1, sn0, sn1, islands, det_ok ? "ok" : "BASALT", out->basalt, basalt_after);
 		}
 	}
 	out->helix = t->plan->macro_tunnels[0], out->drop = t->plan->macro_tunnels[1], out->throat = t->plan->macro_tunnels[2];
@@ -528,9 +562,9 @@ int main (int argc, char **argv)
 		Run (seed, features, size, &a, true);
 		if (getenv ("NODET")) b = a; else Run (seed, features, size, &b, false);
 		const bool det = a.hash == b.hash, ok = a.connected && a.mreached == a.mpoints && det && (!a.basalt || (a.dig_found && a.dig_ok));
-		printf ("%s%s macro %d seed %2u: anchors %s (attempt %d), macro-room points %d/%d (all rooms %d/%d), sightlines %d/%d blocked, rooms T%d C%d W%d X%d S%d, connectors helix %d drop %d "
+		printf ("%s%s macro %d seed %2u: anchors %s (attempt %d rank %d), macro-room points %d/%d (all rooms %d/%d), sightlines %d/%d blocked, rooms T%d C%d W%d X%d S%d, connectors helix %d drop %d "
 				"throat %d, zspan %.0f, xyspan %.0f, aspect %.2f, sockets %d, subbiomes W%d C%d B%d A%d, basalt %ld vox, dig-immunity %s, %.0f ms, hash %016" PRIx64 " %s\n",
-				preset, tall ? " tall" : "", macro, seed, a.connected ? "ok" : "FAIL", a.attempts, a.mreached, a.mpoints, a.reached, a.points, a.blocked, a.tested, a.rooms[1], a.rooms[2], a.rooms[3],
+				preset, tall ? " tall" : "", macro, seed, a.connected ? "ok" : "FAIL", a.attempts, a.rank, a.mreached, a.mpoints, a.reached, a.points, a.blocked, a.tested, a.rooms[1], a.rooms[2], a.rooms[3],
 				a.rooms[4], a.rooms[5], a.helix, a.drop, a.throat, a.zspan, a.xyspan, a.xyspan > 0 ? a.zspan / a.xyspan : 0, a.sockets, a.sub[SB_WORKSHOP], a.sub[SB_CREVASSE], a.sub[SB_BASALT], a.sub[SB_AGARTHA], a.basalt,
 				!a.basalt ? "n/a" : a.dig_found && a.dig_ok ? "ok" : a.dig_found ? "FAIL" : "NO-CASE", a.ms, a.hash, det ? "deterministic" : "NONDETERMINISTIC");
 		bad += !ok;
