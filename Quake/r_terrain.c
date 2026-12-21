@@ -76,6 +76,9 @@ static cvar_t r_terrain_dlight_falloff = {"r_terrain_dlight_falloff", "1", CVAR_
 static void R_Terrain_Remesh_cb (cvar_t *var);
 // 1: every triangle shaded with the field's smooth normals; 0 the old look (one flat normal per triangle but on dirt)
 static cvar_t r_terrain_smooth = {"r_terrain_smooth", "1", CVAR_NONE};
+// Smooth normals snap to the face normal where they bend away from it by more than this cosine (0.93 is about 21.5
+// degrees), so fractured rock and ice keep crisp ridges while gentle curves stay smooth; 0 turns the snap off.
+static cvar_t r_terrain_crease = {"r_terrain_crease", "0.93", CVAR_NONE};
 static cvar_t r_terrain_biome = {"r_terrain_biome", "1", CVAR_NONE};		// 0 rock cave, 1 ice cave
 static cvar_t r_terrain_ambient = {"r_terrain_ambient", "0.024", CVAR_NONE};
 static cvar_t r_terrain_dlights = {"r_terrain_dlights", "1.4", CVAR_NONE}; // strength of rockets, explosions, flares on the terrain; 0 off
@@ -89,6 +92,10 @@ static const float terrain_colors[2][TERRAIN_MAT_COUNT][3] = {
 		{0.95f, 0.72f, 0.18f}, // gold
 		{0.62f, 0.64f, 0.60f}, // player fill
 		{0.58f, 0.31f, 0.12f}, // gingerbread
+		{0.14f, 0.16f, 0.19f}, // basalt
+		{0.16f, 0.56f, 0.72f}, // crevasse ice
+		{0.16f, 0.20f, 0.29f}, // agartha
+		{0.50f, 0.68f, 0.80f}, // scarred glacier
 	},
 	{
 		{0.50f, 0.74f, 0.93f}, // glacier ice
@@ -96,6 +103,10 @@ static const float terrain_colors[2][TERRAIN_MAT_COUNT][3] = {
 		{0.16f, 0.34f, 0.66f}, // old blue ice
 		{0.80f, 0.90f, 0.98f}, // cut ice
 		{0.58f, 0.31f, 0.12f}, // gingerbread
+		{0.14f, 0.16f, 0.19f}, // basalt
+		{0.16f, 0.56f, 0.72f}, // crevasse ice
+		{0.16f, 0.20f, 0.29f}, // agartha
+		{0.50f, 0.68f, 0.80f}, // scarred glacier
 	},
 };
 static const float terrain_snow[3] = {0.94f, 0.97f, 1.0f};
@@ -113,6 +124,13 @@ static void Terrain_FreeDraws (void)
 	terrain_draws = NULL;
 	terrain_draw_count = 0;
 	terrain = NULL;
+}
+
+// Materials that read as fractured rock or ice: snow drifts, masonry and gingerbread stay smooth.
+static qboolean Terrain_Fractured (int material)
+{
+	return material == TERRAIN_MAT_ROCK || material == TERRAIN_MAT_GOLD || material == TERRAIN_MAT_BASALT || material == TERRAIN_MAT_CREVASSE ||
+		   material == TERRAIN_MAT_AGARTHA || material == TERRAIN_MAT_SCARRED;
 }
 
 // Expands a chunk's indexed mesh to unshared triangles. With r_terrain_smooth (the default) every vertex keeps
@@ -145,6 +163,18 @@ static void Terrain_BuildVerts (terrain_drawvert_t **verts, int *num_verts, int 
 			terrain_drawvert_t *out = &(*verts)[k + i];
 			VectorCopy (v[i]->pos, out->pos);
 			VectorCopy (smooth ? v[i]->normal : face, out->normal);
+			if (smooth && r_terrain_smooth.value != 0.0f && r_terrain_crease.value > 0.0f && Terrain_Fractured (v[i]->material))
+			{
+				// crease angle: a vertex normal far from its triangle's face is pulled onto the face
+				const float d = DotProduct (v[i]->normal, face);
+				if (d < r_terrain_crease.value)
+				{
+					const float t = CLAMP (0.0f, (r_terrain_crease.value - d) / 0.10f, 1.0f) * 0.92f;
+					for (int a = 0; a < 3; ++a)
+						out->normal[a] = v[i]->normal[a] + (face[a] - v[i]->normal[a]) * t;
+					VectorNormalize (out->normal);
+				}
+			}
 			out->material = v[i]->material < TERRAIN_MAT_COUNT ? v[i]->material : 0;
 			out->ao = v[i]->ao;
 			out->up = (byte)(CLAMP (0.0f, v[i]->normal[2], 1.0f) * 255.0f);
@@ -455,6 +485,8 @@ void R_Terrain_Init (void)
 	Cvar_RegisterVariable (&r_terrain_dlight_falloff);
 	Cvar_RegisterVariable (&r_terrain_smooth);
 	Cvar_SetCallback (&r_terrain_smooth, R_Terrain_Remesh_cb);
+	Cvar_RegisterVariable (&r_terrain_crease);
+	Cvar_SetCallback (&r_terrain_crease, R_Terrain_Remesh_cb);
 	Cvar_RegisterVariable (&r_terrain_ambient);
 	Cvar_RegisterVariable (&r_terrain_biome);
 	Cvar_RegisterVariable (&r_terrain_dlights);
@@ -848,6 +880,11 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 				snow = 1.0f;
 			else if (v->material == TERRAIN_MAT_GINGER)
 				snow = 0.0f; // fresh from the gun
+			else if (v->material == TERRAIN_MAT_BASALT || v->material == TERRAIN_MAT_CREVASSE || v->material == TERRAIN_MAT_AGARTHA)
+				snow *= v->normal[2] > 0.62f ? 0.45f : 0.15f; // steep faces stay bare; frost rests on ledges only
+			if (v->material != TERRAIN_MAT_GINGER && (terrain->plan || v->material != TERRAIN_MAT_BASALT))
+				if (v->normal[2] > 0.22f && v->normal[2] < 0.92f) // snow drifts into floor-to-wall creases and round rock feet
+					snow = CLAMP (0.0f, snow + (1.0f - ao) * 0.58f * (v->normal[2] - 0.18f) / 0.74f, 1.0f);
 			VectorCopy (v->pos, out[k].pos);
 			for (int c = 0; c < 3; ++c)
 				out[k].light[c] = (byte)(CLAMP (0.0f, (lit[c] + shine) * 0.5f, 1.0f) * 255.0f);
@@ -855,7 +892,7 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 			out[k].params[0] = v->axis;
 			// In the lab the authored masonry reuses the fill slot. Give only its
 			// textured draw a distinct atlas treatment.
-			out[k].params[1] = (terrain->plan && v->material == TERRAIN_MAT_FILL) ? 5 : v->material;
+			out[k].params[1] = (terrain->plan && v->material == TERRAIN_MAT_FILL) ? 15 : v->material;
 			out[k].params[2] = 0;
 			out[k].params[3] = polished ? (byte)(255 * CLAMP (0.f, spec, 1.f)) : v->ao;
 		}

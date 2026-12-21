@@ -314,6 +314,9 @@ int Terrain_ApplyOp (terrain_t *t, const terrain_op_t *op)
 					v = Clamp ((int)op->radius - dist, -TERRAIN_SDF_MAX, TERRAIN_SDF_MAX);
 					if (v <= old)
 						continue;
+					// indestructible bedrock: solid basalt never digs (uniform chunks hold no basalt)
+					if (old < 0 && c->sdf && c->mat[i] == TERRAIN_MAT_BASALT)
+						continue;
 				}
 				else if (op->kind == TERRAIN_OP_DISK)
 				{

@@ -177,8 +177,14 @@ static int FloodSolid (const terrain_t *t, const int seed[3], const int lo[3], i
 	for (int a = 0; a < 3; ++a)
 		flood_box_lo[a] = lo[a];
 	int si = BoxIndex (seed);
-	if (si < 0 || !Solid (t, seed) || flood_stamp[si] == conn)
+	uint8_t smat = TERRAIN_MAT_ROCK;
+	if (si < 0 || Terrain_Sample (t, seed[0], seed[1], seed[2], &smat) >= 0 || flood_stamp[si] == conn)
 		return 0;
+	if (smat == TERRAIN_MAT_BASALT)
+	{
+		flood_stamp[si] = conn;
+		return 0;
+	}
 	int head = 0, tail = 0, escaped = 0;
 	for (int a = 0; a < 3; ++a)
 		flood_queue[0].p[a] = (int16_t)seed[a];
@@ -191,10 +197,12 @@ static int FloodSolid (const terrain_t *t, const int seed[3], const int lo[3], i
 		for (int k = 0; k < 6; ++k)
 		{
 			const int n[3] = {c[0] + nbr[k][0], c[1] + nbr[k][1], c[2] + nbr[k][2]};
-			if (!Solid (t, n))
+			uint8_t	  nmat = TERRAIN_MAT_ROCK;
+			if (Terrain_Sample (t, n[0], n[1], n[2], &nmat) >= 0)
 				continue;
 			const int ni = BoxIndex (n);
-			if (ni < 0 || flood_stamp[ni] == conn || tail >= cap)
+			// bedrock basalt is anchored to the world: nothing joined to it can detach
+			if (ni < 0 || flood_stamp[ni] == conn || tail >= cap || nmat == TERRAIN_MAT_BASALT)
 			{
 				escaped = 1;
 				break;

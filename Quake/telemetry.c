@@ -573,7 +573,7 @@ static qboolean TMesh_WriteGLB (const tmesh_t *m, const char *path)
 static void Tel_TerrainMesh (tmesh_t *out)
 {
 	const terrain_t *t = terrain_active;
-	static const byte colors[TERRAIN_MAT_COUNT][3] = {{128, 132, 140}, {112, 88, 64}, {220, 180, 60}, {150, 160, 180}, {190, 120, 60}};
+	static const byte colors[TERRAIN_MAT_COUNT][3] = {{128, 132, 140}, {112, 88, 64}, {220, 180, 60}, {150, 160, 180}, {190, 120, 60}, {36, 42, 50}, {40, 140, 184}, {42, 52, 74}, {128, 174, 204}};
 	terrain_mesh_t	  mesh;
 	memset (&mesh, 0, sizeof (mesh));
 	for (int cz = 0; cz < t->size[2]; ++cz)

@@ -26,6 +26,10 @@ enum
 	TERRAIN_MAT_GOLD,
 	TERRAIN_MAT_FILL,
 	TERRAIN_MAT_GINGER, // platform gun disks
+	TERRAIN_MAT_BASALT,   // indestructible dark Nordic basalt bedrock ribs/outcrops/plinths
+	TERRAIN_MAT_CREVASSE, // deep translucent cyan glacial ice
+	TERRAIN_MAT_AGARTHA,  // ancient weathered basalt-ice with subtle mineral crevice glints
+	TERRAIN_MAT_SCARRED,  // chipped high-contrast Workshop glacier cut
 	TERRAIN_MAT_COUNT
 };
 
@@ -66,7 +70,7 @@ typedef struct
 	float rx, ry, h, theta;
 	int   role;      // 0=entry, 1=hub, 2=gallery, 3=exit, 4=pocket
 	int   macro;     // 0=classic, 1=terrace, 2=cathedral, 3=well, 4=chasm, 5=shaft
-	char  name[20];
+	char  name[28];
 } terrain_plan_room_t;
 typedef struct
 {

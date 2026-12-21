@@ -33,6 +33,11 @@ layout (location = 0) out vec4 out_frag_color;
 #define FLAG_PLAIN		2u // prop cords and trunks: lit vertex colour, no texture
 #define MAT_OLDICE		2u
 #define MAT_GINGER		4u // platform gun disks
+#define MAT_BASALT		5u // indestructible Nordic basalt
+#define MAT_CREVASSE	6u // deep translucent cyan ice
+#define MAT_AGARTHA		7u // weathered basalt-ice with faint crevice glints
+#define MAT_SCARRED		8u // chipped Workshop cut
+#define MAT_LABMASON	15u // lab arrival masonry (the renderer remaps the fill slot here; it must not collide with a terrain material)
 
 // Retro light steps for the workshop look, after RetroLightQuant and RLBayer4 in quakevr's
 // Quake/vr/vr_retrolight.h:
@@ -110,8 +115,9 @@ vec3 IceField (int tile, vec2 xy, int lod)
 }
 
 vec3 IceSurface (vec3 p, vec2 uv, uint material, float cover, int lod,
-				 out float gloss, out float scatter)
+				 out float gloss, out float scatter, out vec3 emit)
 {
+	emit = vec3 (0.0);
 	// Keep the grain pixelated. Larger strata run continuously through the
 	// volume, including across changes of dominant texture axis.
 	vec3 chip = Fetch (2, 3, ivec2 (floor (uv)), lod);
@@ -132,20 +138,79 @@ vec3 IceSurface (vec3 p, vec2 uv, uint material, float cover, int lod,
 	float exposure = smoothstep (0.31, 0.72, 0.6 * fold + 0.4 * drift.g);
 	float seam = (1.0 - smoothstep (0.09, 0.40, plates.g)) * exposure;
 	float lip = smoothstep (0.12, 0.37, plates.g) * (1.0 - smoothstep (0.37, 0.64, plates.g)) * exposure;
+	// Oblique micro-fractures: crisp integer taps along a turned axis, so walls break into small stepped
+	// facets instead of soft gradients, still on the retro texel grid.
+	vec2 obl = vec2 (0.8 * uv.x + 0.6 * uv.y, -0.6 * uv.x + 0.8 * uv.y);
+	vec3 chips2 = Fetch (2, 3, ivec2 (floor (obl)) + ivec2 (17, 5), lod);
+	vec3 plates2 = Fetch (0, 3, ivec2 (floor (obl / 2.0)) + ivec2 (9, 23), lod);
+	float mseam = (1.0 - smoothstep (0.07, 0.30, plates2.g)) * smoothstep (0.35, 0.60, chips2.r) * (0.5 + 0.5 * exposure);
+	float mlip = smoothstep (0.10, 0.30, plates2.g) * (1.0 - smoothstep (0.30, 0.52, plates2.g)) * (0.4 + 0.6 * exposure);
+	seam = max (seam, mseam);
+	lip = max (lip, 0.8 * mlip);
 	float level = 0.10 * plates.r + 0.16 * drift.r + 0.10 * fine.g + 0.07 * chip.r;
 	level += 0.26 * mass + 0.20 * layer + 0.13 * fold + 0.17 * cloud;
-	level += 0.12 * lip - 0.21 * seam + 0.045 * (chip.b - 0.5);
+	level += 0.14 * lip - 0.26 * seam + 0.045 * (chip.b - 0.5);
 	level = floor (clamp (level, 0.0, 1.0) * 31.0 + 0.5) / 31.0;
-	vec3 ice = mix (vec3 (0.045,0.105,0.19), vec3 (0.22,0.52,0.64), level);
-	ice = mix (ice, vec3 (0.76,0.90,0.96), smoothstep (0.57, 1.0, level));
-	if (material == MAT_OLDICE)
-		ice *= vec3 (0.66, 0.89, 1.04);
 	float driftMask = mass * 0.32 + fold * 0.22 + drift.r * 0.28 + fine.r * 0.18 + chip.r * 0.06;
 	float snow = smoothstep (0.56, 0.64, driftMask + 0.53 * (cover - 0.92));
 	vec3 frost = vec3 (0.75,0.82,0.90) * (0.76 + floor ((fine.g + chip.r) * 4.0) * 0.043);
-	gloss = (1.0 - snow) * (0.42 + chip.r * 0.36 + 0.34 * lip) + snow * 0.04;
-	scatter = (1.0 - snow) * (0.45 + 0.46 * level + cloud * 0.5);
-	return mix (ice, frost, snow);
+	vec3 base;
+	if (material == MAT_BASALT)
+	{
+		// dark Nordic volcanic stone: chiseled cleavage, oblique strata, readable facets in flare light
+		vec3 rock = Fetch (3, 3, ivec2 (floor (uv)), lod);
+		float strata = ValueNoise (vec3 (p.xy / 90.0, (p.z + 0.35 * p.x - 0.2 * p.y) / 23.0));
+		float bl = clamp (0.34 * rock.r + 0.22 * chip.r + 0.26 * strata + 0.20 * lip - 0.28 * seam + 0.16, 0.0, 1.0);
+		bl = floor (bl * 15.0 + 0.5) / 15.0;
+		base = mix (vec3 (0.085, 0.10, 0.12), vec3 (0.25, 0.28, 0.32), bl);
+		base = mix (base, vec3 (0.43, 0.47, 0.52), smoothstep (0.45, 0.92, bl) * (0.35 + 0.65 * lip));
+		base *= 1.0 - 0.38 * seam;
+		gloss = (1.0 - snow) * (0.24 + 0.30 * lip) + snow * 0.04;
+		scatter = 0.04;
+	}
+	else if (material == MAT_CREVASSE)
+	{
+		// deep saturated glacial cyan driven by 3D volume depth and subtle fracture glints (no Voronoi grid lines)
+		float depth_l = clamp (0.55 * level + 0.25 * mass + 0.20 * layer - 0.15 * seam, 0.0, 1.0);
+		base = mix (vec3 (0.015, 0.11, 0.24), vec3 (0.10, 0.50, 0.72), smoothstep (0.08, 0.86, depth_l));
+		base = mix (base, vec3 (0.64, 0.92, 1.0), clamp (0.26 * lip + 0.52 * smoothstep (0.78, 1.0, depth_l), 0.0, 1.0));
+		base *= 1.0 - 0.26 * seam;
+		gloss = (1.0 - snow) * (0.58 + chip.r * 0.34 + 0.32 * lip) + snow * 0.04;
+		scatter = (1.0 - snow) * (0.70 + 0.50 * depth_l);
+	}
+	else if (material == MAT_AGARTHA)
+	{
+		// ancient weathered slate-indigo basalt-ice with horizontal stone strata and sparse mineral crevice glints
+		vec3 rock = Fetch (3, 3, ivec2 (floor (uv)), lod);
+		float course = ValueNoise (vec3 (p.xy / 145.0, (p.z + 0.08 * p.x) / 24.0));
+		float al = clamp (0.35 * level + 0.30 * rock.r + 0.25 * course + 0.15 * lip - 0.24 * seam + 0.08, 0.0, 1.0);
+		al = floor (al * 19.0 + 0.5) / 19.0;
+		base = mix (vec3 (0.065, 0.075, 0.15), vec3 (0.24, 0.27, 0.42), al);
+		base = mix (base, vec3 (0.44, 0.49, 0.64), clamp (0.32 * lip + 0.30 * smoothstep (0.72, 1.0, al), 0.0, 1.0));
+		float pocket = (plates.g < 0.15 && chip.r > 0.68 && smoothstep (0.44, 0.74, mass) > 0.2) ? 1.0 : 0.0;
+		vec3 vein = mix (vec3 (0.18, 0.84, 0.78), vec3 (0.94, 0.72, 0.24), step (0.48, chip.b));
+		base = mix (base, vein * 0.65, pocket * 0.85);
+		emit = pocket * vein * 0.14 * (1.0 - snow);
+		gloss = (1.0 - snow) * (0.30 + 0.28 * lip) + snow * 0.04;
+		scatter = (1.0 - snow) * 0.20;
+	}
+	else if (material == MAT_SCARRED)
+	{
+		// excavated Workshop glacier: cold deep cuts against pale chalky frost-scarred ridges
+		base = mix (vec3 (0.035, 0.10, 0.19), vec3 (0.76, 0.88, 0.94), smoothstep (0.30, 0.80, level));
+		gloss = (1.0 - snow) * (0.42 + chip.r * 0.36 + 0.34 * lip) + snow * 0.04;
+		scatter = (1.0 - snow) * (0.35 + 0.46 * level + cloud * 0.4);
+	}
+	else
+	{
+		base = mix (vec3 (0.045,0.105,0.19), vec3 (0.22,0.52,0.64), level);
+		base = mix (base, vec3 (0.76,0.90,0.96), smoothstep (0.57, 1.0, level));
+		if (material == MAT_OLDICE)
+			base *= vec3 (0.66, 0.89, 1.04);
+		gloss = (1.0 - snow) * (0.42 + chip.r * 0.36 + 0.34 * lip) + snow * 0.04;
+		scatter = (1.0 - snow) * (0.45 + 0.46 * level + cloud * 0.5);
+	}
+	return mix (base, frost, snow);
 }
 
 void main ()
@@ -193,9 +258,10 @@ void main ()
 		vec3 albedo;
 		int finish = packed >> 7;
 		float gloss = 0.0, scatter = 0.0;
+		vec3  emit = vec3 (0.0);
 		if ((flags & FLAG_PLAIN) != 0u)
 			albedo = vec3 (0.5);
-		else if (material == 5u)
+		else if (material == MAT_LABMASON)
 		{
 			// Lab arrival structures. Staggered basalt courses, inset brass
 			// joints and small amber survey lamps on vertical faces.
@@ -234,7 +300,7 @@ void main ()
 				albedo = ((h >> 12) & 1u) != 0u ? vec3 (0.80, 0.12, 0.10) : vec3 (0.18, 0.55, 0.22);
 		}
 		else if (finish > 0)
-			albedo = IceSurface (p, uv, material, in_light.a, lod, gloss, scatter);
+			albedo = IceSurface (p, uv, material, in_light.a, lod, gloss, scatter, emit);
 		else
 		{
 			int tile = material == MAT_OLDICE ? 2 : 0;
@@ -246,7 +312,16 @@ void main ()
 			if (in_light.a > 0.04 + 0.66 * clump + 0.3 * grain)
 				tile = 1;
 			albedo = Fetch (tile, row, texel, lod);
-			if (style == 1 && tile != 1)
+			// the new bedrock and sub-biome materials keep their own palettes, snow or not
+			if (tile != 1 && material == MAT_BASALT)
+				albedo = vec3 (0.075, 0.085, 0.105) * (0.55 + 1.5 * albedo.g);
+			else if (tile != 1 && material == MAT_CREVASSE)
+				albedo = albedo * vec3 (0.42, 1.12, 1.30) + vec3 (0.0, 0.03, 0.06);
+			else if (tile != 1 && material == MAT_AGARTHA)
+				albedo = vec3 (0.12, 0.16, 0.25) * (0.5 + 1.1 * albedo.g);
+			else if (tile != 1 && material == MAT_SCARRED)
+				albedo = mix (albedo * vec3 (0.55, 0.85, 1.05), vec3 (0.78, 0.88, 0.94), smoothstep (0.45, 0.75, albedo.g));
+			if (style == 1 && tile != 1 && material < MAT_BASALT)
 			{
 				// Mineral seams run across tile boundaries. Cold lower ice, oxidised upper cliffs.
 				const float fold = p.z + 58.0 * sin (p.x * 0.004) + 37.0 * sin (p.y * 0.009);
@@ -278,8 +353,9 @@ void main ()
 			vec3 tint = (light + vec3 (0.06)) / (energy + 0.06);
 			color += scatter * vec3 (0.06,0.28,0.38) * sqrt (max (energy - 0.018, 0.0));
 			color += gloss * (0.35 + 0.65 * tint) * floor (in_glint * 16.0 + 0.5) / 16.0;
+			color += emit;
 		}
-		if (material == 5u && axis != 2u)
+		if (material == MAT_LABMASON && axis != 2u)
 		{
 			vec2 stud = abs (mod (uv, vec2 (192.0, 40.0)) - vec2 (96.0, 20.0));
 			color += vec3 (1.0, 0.50, 0.11) * (1.0 - smoothstep (4.0, 7.0, max (stud.x * 0.4, stud.y)));

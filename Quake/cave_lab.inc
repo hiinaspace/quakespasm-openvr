@@ -404,7 +404,7 @@ static void Lab_Draw (cb_context_t *cbx)
 		else
 		{
 			const terrain_plan_room_t *cur = Lab_CurrentRoom (plan, r_refdef.vieworg);
-			snprintf (top2, sizeof (top2), "IN: %.17s", cur ? cur->name : "TUNNEL");
+			snprintf (top2, sizeof (top2), "IN: %.19s", cur ? cur->name : "TUNNEL");
 			snprintf (top3, sizeof (top3), "N/P ROOM  T MODE  1 IN");
 		}
 		GL_SetCanvas (cbx, CANVAS_TOPLEFT);
