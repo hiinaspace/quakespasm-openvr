@@ -2,7 +2,7 @@
 // armorvalue the bank exposed by this swing, teleport_time the director deadline.
 // ideal_yaw counts counterattacks, each followed by a 20 degree step.
 // Service beacons store remaining repair time in health. All survive saves.
-enum { DUEL_READY, DUEL_SWING, DUEL_OPEN, DUEL_COUNTER, DUEL_STALL, DUEL_DOWN };
+enum { DUEL_READY, DUEL_SWING, DUEL_OPEN, DUEL_COUNTER, DUEL_STALL, DUEL_DOWN, DUEL_CALL, DUEL_DROP, DUEL_AIR };
 #define DUEL_TARGET "progs/titan/shutter.mdl"
 #define DUEL_SHARD "progs/titan/shard.mdl"
 #define DUEL_CROSS "progs/titan/repair.spr"
@@ -50,10 +50,13 @@ static void Duel_Burst (vec3_t p, qboolean debris)
 
 #include "titan_barrage.inc"
 
+static void Duel_Impact (float x, float y, float z);
+#include "titan_descent.inc"
+
 static void Duel_Init (void)
 {
 	SV_Precache_Model (DUEL_SANTA);
-	if (giant.numframes != 171 || sv.models[SV_ModelIndex (DUEL_SANTA)]->numframes != 68)
+	if (giant.numframes != 179 || sv.models[SV_ModelIndex (DUEL_SANTA)]->numframes != 88)
 		Host_Error ("Rebuild both duel models with tests/play-duel.sh");
 	Duel_InitBarrage ();
 	SV_Precache_Model (DUEL_CROSS);
@@ -96,6 +99,7 @@ static void Duel_Init (void)
 		e->v.health = e->v.max_health = WEAK_HEALTH + (i == 4 ? 48 : 24);
 	}
 	SV_Director_RigRaid (0);
+	Duel_Scenery ();
 }
 
 static int Duel_Bank (void)
@@ -119,6 +123,11 @@ static qboolean Duel_Objective (obj_snapshot_t *o)
 	o->phase = OBJ_PHASE_TITAN_RELAY;
 	o->count = faults;
 	o->total = 2;
+	if (stage == DUEL_CALL || stage == DUEL_DROP)
+	{
+		q_strlcpy (o->action, stage == DUEL_DROP ? "Incoming! Look up!" : "Titan shielded | Santa inbound", sizeof (o->action));
+		return true;
+	}
 	if (bank == 3)
 	{
 		o->phase = OBJ_PHASE_TITAN_FALLEN;
@@ -215,13 +224,8 @@ static void Duel_Animate (float now)
 		pose = 25;
 	else if (stage == DUEL_READY && left > 2.65f && boss->v.weapon >= 0)
 		pose = left > 3.55f ? 0 : 23 + CLAMP (0, (int)((3.55f-left)/.18f), 4);
-	if (s->v.frame != pose)
-	{
-		s->oldframe = s->v.frame;
-		s->oldthinktime = now;
-		s->v.frame = pose;
-		s->v.nextthink = now + (stepping ? .15f : pose >= 23 && pose < 28 ? .18f : .4f);
-	}
+	if (stage != DUEL_DROP)
+		Duel_PoseSanta (pose, stepping ? .15f : pose >= 23 && pose < 28 ? .18f : .4f);
 	// The lunge is baked into the upper body. Time the impact to full
 	// extension, after the charge has blended into the first strike.
 	if (frame == strike + 1 && giant.frame != frame)
@@ -302,12 +306,15 @@ static void Duel_Frame (void)
 	}
 	if (!players)
 		return;
-	if (!boss->v.ltime)
+	if (boss->v.frags == DUEL_AIR)
 	{
-		boss->v.ltime = now + 2.6f;
-		boss->v.teleport_time = now + 10;
-		Rig_Cue ("Santa: I'll crack the armour!\nShoot the rings after I swing.");
+		Duel_Freefall (now);
+		return;
 	}
+	if (!boss->v.ltime)
+		boss->v.ltime = now;
+	if (boss->v.frags == DUEL_CALL || boss->v.frags == DUEL_DROP)
+		Duel_Entrance (now);
 	if (Duel_Bank () == 3 && boss->v.frags != DUEL_DOWN)
 	{
 		boss->v.health = -1;
@@ -321,7 +328,7 @@ static void Duel_Frame (void)
 				ED_Free (m);
 		}
 	}
-	if (boss->v.frags != DUEL_DOWN && now >= boss->v.teleport_time)
+	if (boss->v.frags < DUEL_DOWN && now >= boss->v.teleport_time)
 	{
 		SV_Director_RigRaid (players);
 		boss->v.teleport_time = now + (players > 1 ? 10 : 14);
@@ -381,6 +388,8 @@ static void Duel_Frame (void)
 	if (now >= giant.warning_ping)
 		giant.warning_ping = now + .25;
 	Duel_Animate (now);
+	if (boss->v.frags == DUEL_DOWN)
+		Duel_Freefall (now);
 	if (now >= giant.next_pad_fx)
 		giant.next_pad_fx = now + .2;
 }

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 t=$(mktemp -d /tmp/duel-solo.XXXXXX)
 echo "Logs and screenshots in $t"
 mkdir "$t/id1"
-ln -s "$PWD"/run/id1/{pak0.pak,maps,progs} "$t/id1/"
+ln -s "$PWD"/run/id1/{pak0.pak,maps,progs,gfx} "$t/id1/"
 cat >"$t/play" <<EOF
 unset DISPLAY
 export SDL_VIDEODRIVER=wayland
@@ -33,8 +33,15 @@ shoot(){
     waitfor "socket $1 broken"
     send '-attack'
 }
-waitfor 'crack the armour'
+waitfor 'visual fire 0'
 send god
+send "developer 1;setpos 0 -2810 1350 0 270 0;noclip;impulse 71"
+send "+attack"
+waitfor "grapple hit world"
+send "-attack"
+sleep 1
+send 'developer 0'
+waitfor 'crack the armour'
 sleep 3
 send 'screenshot'
 sleep .62
@@ -61,11 +68,8 @@ waitfor 'exposed back'
 sleep 1
 shoot 4 -2550 -1980 2086
 waitfor 'Santa wins'
-send "developer 1;setpos 0 -2810 1350 0 270 0;noclip;impulse 71"
-send "+attack"
-waitfor "grapple hit world"
-send "-attack"
-sleep 2
+waitfor 'floor rupture'
+sleep 4
 send 'screenshot'
 send quit
 EOF

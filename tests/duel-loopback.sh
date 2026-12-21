@@ -6,7 +6,7 @@ echo "Logs and screenshots in $t"
 export t port=${1:-27978} engine=$PWD/build-drg/vkquake
 for who in server A B; do
     mkdir -p "$t/$who/id1"
-    ln -s "$PWD"/run/id1/{pak0.pak,maps,progs} "$t/$who/id1/"
+    ln -s "$PWD"/run/id1/{pak0.pak,maps,progs,gfx} "$t/$who/id1/"
 done
 mkfifo "$t/in"
 exec 3<>"$t/in"
@@ -57,6 +57,11 @@ waitfor server 'repaired 0'
 echo 'giant_defeat' > "$t/in"
 for who in A B; do
     waitfor "$who" 'Santa wins'
+done
+waitfor server 'floor rupture'
+sleep 5
+for who in A B; do
+    send "$who" screenshot
     send "$who" quit
 done
 touch "$t/pass"
@@ -66,4 +71,4 @@ env -u WAYLAND_DISPLAY -u DISPLAY WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=
 cat "$t/drive.log"
 grep -aE '^rig:|^duel:' "$t/server.log"
 [[ -f "$t/pass" ]]
-echo 'PASS: two real shooters, raid, shared repair and forced finale'
+echo 'PASS: two real shooters, raid, shared repair and forced finale into freefall'

@@ -15,9 +15,34 @@ def arena(parts, box, entity):
                   f"( 0 0 {top} ) ( 0 1 {top} ) ( 1 0 {top} )"]
         parts.append("{\n" + "".join(f"{f} {tex} 0 0 0 4 4\n" for f in faces) + "}")
 
-    box(-3968,-3968,-64,3968,3968,0,tex="ice",scale=4)
-    box(-3968,-3968,3904,3968,3968,3968,scale=4)
+    # The enclosing world stays sealed after all the staging is gone.
+    parts[0]+='\n"sky" "inners"\n"_skylight" "128"'
+    for side in (-1,1):
+        lo,hi=sorted((side*4032,side*4096))
+        box(lo,-4096,-4096,hi,4096,4096,tex="sky_inner")
+        box(-4032,lo,-4096,4032,hi,4096,tex="sky_inner")
+        box(-4032,-4032,lo,4032,4032,hi,tex="sky_inner")
+    def piece(tag):
+        parts.append('}\n{\n"classname" "func_wall"\n"targetname" "'+tag+'"')
+    for i in range(12):
+        piece(f"plate{i}")
+        x,y=-3968+(i%4)*1984,[-3968,-1328,1328][i//4]
+        box(x,y,-64,x+1984,[ -1328,1328,3968][i//4],0,tex="ice",scale=4)
+    for i in range(6):
+        piece(f"lid{i}")
+        x,y=(i%3)*960,(i//3-1)*1600
+        box(x,y,3904,x+960,y+1600,3968,scale=4)
+        box(x+12,y+12,3860,x+948,y+1588,3904,tex="ice",scale=4)
+        for dx in (36,864):
+            box(x+dx,y+16,3824,x+dx+60,y+1584,3860,tex="brass")
+    piece("ring0")
+    box(-3968,-3968,3904,0,3968,3968,scale=4)
+    box(2880,-3968,3904,3968,3968,3968,scale=4)
+    for y in (-3968,1600):
+        box(0,y,3904,2880,y+2368,3968,scale=4)
     for i in range(24):
+        if i%4==0:
+            piece(f"ring{1+i//4}")
         sector(i, 3830, 3968, -64, 3968, "ice" if i%3 else "steel")
         # Continuous lower racetrack. Alternate open bays and high nests.
         levels = [(2250, 576)]
@@ -38,6 +63,7 @@ def arena(parts, box, entity):
             box(x-90,y-90,576,x+90,y+90,738)
             box(x-100,y-100,738,x+100,y+100,762,tex="snow")
     for sign in (-1,1):
+        piece("ring7" if sign<0 else "ring8")
         # Stair access from the pit, two raised firing piers and service bays.
         for n in range(36):
             y = sign*(1400+24*n)
@@ -51,7 +77,7 @@ def arena(parts, box, entity):
             box(x-60,y-60,0,x+60,y+60,1240)
     parts.append("}")
     for i,x in enumerate((0,120,-120,240)):
-        entity("info_player_coop" if i else "info_player_start",x,-2810,1350,'"angles" "-4 90 0"')
+        entity("info_player_coop" if i else "info_player_start",x,-2810,1350,'"angles" "-11 90 0"')
     for y in (-1,1):
         entity("item_health",2400,y*1600,612)
         entity("item_health",-3100,y*420,1356)

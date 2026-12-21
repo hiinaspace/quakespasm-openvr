@@ -40,6 +40,10 @@ def entity(kind,x,y,z,extra=""):
 name = "giant_duel" if "--duel" in sys.argv else "giant_rig"
 if name == "giant_duel":
     parts[0] = parts[0].replace("Rig the Titan", "Clash at the North Pole")
+    from duel_sky import sky, fall_art
+    sky(game/"gfx/env")
+    fall_art(target.parent)
+    lumps.append(("sky_inner", miptex("sky_inner",256,128,bytes([84])*32768)))
     arena(parts, box, entity)
     duel_sprites(target.parent)
     from duel_models import titan, santa, shutters

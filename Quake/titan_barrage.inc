@@ -55,7 +55,7 @@ static duel_shot_t Duel_AimFrame (float now, int stage, int turns, int *frame)
 	// Keep the arm and back targets still for the entire exposure.
 	if (stage == DUEL_OPEN && boss->v.armorvalue == 0)
 		t += 7.35f;
-	else if (stage == DUEL_STALL)
+	else if (stage == DUEL_STALL || stage == DUEL_CALL)
 	{
 		cycle += (int)(t/6.5f);
 		t = fmodf (t, 6.5f);
@@ -64,7 +64,7 @@ static duel_shot_t Duel_AimFrame (float now, int stage, int turns, int *frame)
 		return shot;
 	if (t < 0 || t >= 6)
 		return shot;
-	const int tag = (stage == DUEL_STALL ? -1 : 1)*(cycle+1);
+	const int tag = (stage == DUEL_STALL || stage == DUEL_CALL ? -1 : 1)*(cycle+1);
 	if (boss->v.weapon != tag)
 	{
 		edict_t *player = NULL;

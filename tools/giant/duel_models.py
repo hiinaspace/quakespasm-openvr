@@ -7,6 +7,7 @@ import numpy as np
 from build_glacier_titan import unpack_model, skin_poses, mdltool, REPO
 from foundry import build
 from duel_glb import export
+from duel_sky import flight
 
 
 def mdl(path, poses, faces, uv, skin, flags=0):
@@ -110,6 +111,7 @@ def titan(folder):
     from duel_barrage import traverse, salvo_models
 
     clips = traverse(poses, parts)
+    clips.update(flight(poses, parts, False))
     salvo_models(folder, mdl)
     base = REPO / "Misc/vq_pak/progs/titan/glacier_titan.mdl"
     skin = np.frombuffer(
@@ -213,6 +215,7 @@ def santa(folder):
     Image.fromarray(light).save(folder / "santa.mdl_0_glow.png")
     poses, faces, uv, groups = build()
     stride = sidestep(poses, groups)
+    clips = flight(poses, groups, True)
     mdl(folder / "santa.mdl", poses, faces, uv, skin)
     export(
         folder / "santa.glb",
@@ -223,6 +226,7 @@ def santa(folder):
         {
             "Idle": ([*range(9), 0], 0.55),
             "Orbit_step": (stride, 0.15),
+            **clips,
             "Rising_cut": ([0, *range(28, 42), 0], 0.4),
             "Low_cut": ([0, *range(42, 56), 0], 0.4),
             "Double_cut": ([0, *range(9, 23), 0], 0.4),

@@ -829,8 +829,9 @@ static void R_SetupAliasLighting (entity_t *e, vec3_t *shadevector, vec3_t *ligh
 		(*lightcolor)[1] = 16 + near_lamp + accent * 0.8f;
 		(*lightcolor)[2] = 23 + near_lamp + accent * 0.35f;
 	}
-	else if (!R_LightPoint (e->origin, 0.f, &e->lightcache, lightcolor))
-		R_LightPoint (e->origin, e->model->maxs[2] * 0.5f, &e->lightcache, lightcolor);
+	else if (!R_LightPoint (e->origin, 0.f, &e->lightcache, lightcolor) &&
+			 !R_LightPoint (e->origin, e->model->maxs[2] * 0.5f, &e->lightcache, lightcolor) && e->lightcache.surfidx <= 0)
+		(*lightcolor)[0] = (*lightcolor)[1] = (*lightcolor)[2] = map_skylight; // only sky below
 
 	// add dlights
 	for (i = 0; i < MAX_DLIGHTS; i++)

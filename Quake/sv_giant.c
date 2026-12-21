@@ -94,6 +94,7 @@ static struct
 	qboolean rig, duel;
 	edict_t *santa, *repair[2], *shots[9];
 	int muzzle[4];
+	edict_t *sky[72];
 	edict_t *palm;
 	struct
 	{
@@ -958,6 +959,8 @@ void SV_Giant_PlaceEntities (void)
 	vec3_t	top = {giant.center[0], giant.center[1], mx[2] - 64}, bottom = {giant.center[0], giant.center[1], mn[2]};
 	trace_t tr = SV_Move (top, vec3_origin, vec3_origin, bottom, MOVE_NOMONSTERS, NULL);
 	giant.floor_z = tr.fraction < 1 ? tr.endpos[2] : 0;
+	if (giant.duel)
+		giant.floor_z = 0; // the trace starts above the breakaway roof and would stop on it
 
 	edict_t *e = ED_Alloc ();
 	e->v.classname = PR_SetEngineString (giant.finale ? "glacier_titan" : "giant");
@@ -1019,6 +1022,7 @@ void SV_Giant_RestoreFinale (void)
 	for (int i = 0; i < NUM_WEAK; ++i)
 		giant.weak[i].ent = NULL;
 	giant.santa = giant.repair[0] = giant.repair[1] = NULL;
+	memset (giant.sky, 0, sizeof (giant.sky));
 	memset (giant.shots, 0, sizeof (giant.shots));
 	if (!giant.rig && !giant.duel)
 		Titan_ReadDecks (true);
@@ -1030,6 +1034,8 @@ void SV_Giant_RestoreFinale (void)
 		const char *classname = PR_GetString (e->v.classname);
 		if (!strcmp (classname, "glacier_titan"))
 			giant.ent = e;
+		else if (giant.duel && !strcmp (classname, "duel_air") && e->v.impulse >= 0 && e->v.impulse < countof (giant.sky))
+			giant.sky[(int)e->v.impulse] = e;
 		else if (giant.duel && !strcmp (classname, "duel_preview") && e->v.impulse >= 0 && e->v.impulse < countof (giant.shots))
 			giant.shots[(int)e->v.impulse] = e;
 		else if (giant.duel && !strcmp (classname, "duel_santa"))
@@ -1242,6 +1248,8 @@ static void SV_Giant_Break_f (void)
 
 void SV_Giant_Init (void)
 {
+	Cvar_RegisterVariable (&duel_wait_beacons);
+	Cmd_AddCommand ("giant_summon", Duel_Summon);
 	Cmd_AddCommand ("giant_break", SV_Giant_Break_f);
 	Cvar_RegisterVariable (&giant_rate);
 	Cvar_RegisterVariable (&giant_circle);
