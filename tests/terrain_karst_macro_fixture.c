@@ -39,7 +39,7 @@ static unsigned PresetFeatures (const char *preset, int macro, bool tall, int32_
 	size[0] = size[1] = 10 + (growth + 1) / 2 > KARST_LAB_CHUNKS ? KARST_LAB_CHUNKS : 10 + (growth + 1) / 2;
 	size[2] = (hall > 7 || entry > 6 || arrival || macro) ? 6 : 5;
 	if (tall && macro) // lab_vertical 1: the 1:1 cube (sv_terrain.c)
-		size[0] = size[1] = !strcmp (preset, "sv") ? 11 : size[0] > 11 ? 11 : size[0], size[2] = 11; // the drgtall shell is 11 x 11 x 11
+		size[0] = size[1] = !strcmp (preset, "sv") ? 15 : size[0] > 11 ? 11 : size[0], size[2] = 11; // the drgtall shell is 15 x 15 x 11
 	return KARST_FULL_ALL | KARST_GLACIER_ATRIUM | ((unsigned)tube << KARST_LAB_TUBE) | ((unsigned)hall << KARST_LAB_HALL) | ((unsigned)entry << KARST_LAB_ENTRY) |
 		   ((unsigned)extra << KARST_LAB_EXTRA) | ((unsigned)arrival << KARST_LAB_ARRIVAL) | ((unsigned)bends << KARST_LAB_BENDS) | ((unsigned)macro << KARST_LAB_MACRO);
 }

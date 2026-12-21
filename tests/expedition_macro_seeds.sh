@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run under nix develop. Isolated dedicated-server loads of the macro Expedition (drgtall, terrain_macro 1, wire recipe 10), no players.
 #   tests/expedition_macro_seeds.sh [seed ...]    default 1..80, WORKERS (default 4) in parallel on ports EXPEDITION_PORT+worker
-# Per seed: 11x11x11 chunks, the .bsp kit stood (>= 10 modules), the pump and cache, the marks line; no Host_Error, no crash.
+# Per seed: 15x15x11 chunks, the .bsp kit stood (>= 10 modules), the pump and cache, the marks line; no Host_Error, no crash.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 t=$(mktemp -d /tmp/expedition-macro-seeds.XXXXXX)
@@ -20,7 +20,7 @@ one() { # <seed> <port>
     fi
     local mods
     mods=$(grep -a -o '^Terrain kit: spawned [0-9]* BSP modules' "$log" | grep -o '[0-9]*')
-    grep -aq "^terrain: seed $seed, 11x11x11" "$log" || { echo "FAIL: seed $seed (size)"; return 1; }
+    grep -aq "^terrain: seed $seed, 15x15x11" "$log" || { echo "FAIL: seed $seed (size)"; return 1; }
     [[ ${mods:-0} -ge 10 ]] || { echo "FAIL: seed $seed (kit modules ${mods:-0})"; return 1; }
     grep -aq "^mission: expedition pump .* cache " "$log" || { echo "FAIL: seed $seed (pump/cache)"; return 1; }
     grep -aq "^mission: marks start:.* target0:.* warded:.* beacon:" "$log" || { echo "FAIL: seed $seed (marks)"; return 1; }

@@ -58,6 +58,7 @@ typedef struct
 // draw progress while it waits; without one (the offline fixtures) they run in order here. Results never depend on which is used.
 typedef void (*terrain_slab_t) (int slab, void *ctx);
 extern void (*terrain_slab_runner) (terrain_slab_t fn, int count, void *ctx, float from, float to); // from, to: this pass's share of one try, 0 to 1
+void	   CL_Terrain_RunSlabs (terrain_slab_t fn, int count, void *ctx, float from, float to); // the engine's runner, dedicated servers included
 extern int terrain_generate_try; // retries so far for the cave being generated
 void	   Terrain_RunSlabs (terrain_slab_t fn, int count, void *ctx, float from, float to);
 
@@ -394,6 +395,9 @@ void Terrain_OpPack (const terrain_op_t *op, uint8_t out[TERRAIN_OP_BYTES]);
 void Terrain_OpUnpack (const uint8_t in[TERRAIN_OP_BYTES], terrain_op_t *op);
 
 terrain_t *SV_Terrain_TakeLabBase (const int32_t origin[3], const int32_t size[3], uint32_t seed, uint64_t hash);
+qboolean R_TerrainLightsModels (void);
+void	 R_TerrainLightTerms (float ambient[4], float lamp[4]);
+void	 R_TerrainLightAt (const vec3_t pos, const float *normal, float rgb[3]);
 extern terrain_t *terrain_active; // the server's region
 extern unsigned	  terrain_epoch; // changes whenever terrain_active is replaced or freed
 extern terrain_t *terrain_client;		// the client's copy, built from the server's seed and op log (cl_terrain.c); what is drawn

@@ -34,7 +34,7 @@ static void RunSlab (int slab, void *payload)
 
 // terrain_slab_runner: cave generation on the worker threads, with the main thread drawing the loading bar while it waits.
 // The generator does not know how many tries a seed takes, so each try fills 60% of what is left of the bar.
-static void CL_Terrain_RunSlabs (terrain_slab_t fn, int count, void *ctx, float from, float to)
+void CL_Terrain_RunSlabs (terrain_slab_t fn, int count, void *ctx, float from, float to)
 {
 	float left = 1.0f;
 	for (int i = 0; i < terrain_generate_try; ++i)
@@ -622,7 +622,6 @@ static void CL_Karst_Result_f (void)
 
 void CL_Terrain_Init (void)
 {
-	terrain_slab_runner = CL_Terrain_RunSlabs;
 	Cmd_AddCommand_ServerCommand ("terrain_init", CL_Terrain_Init_f);
 	Cmd_AddCommand_ServerCommand ("karst_result", CL_Karst_Result_f);
 	Cmd_AddCommand_ServerCommand ("terrain_ops", CL_Terrain_Ops_f);

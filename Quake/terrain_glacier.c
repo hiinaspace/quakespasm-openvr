@@ -915,6 +915,7 @@ typedef struct
 	int      hub_override, arrival;
 	bool	 big; // a region wider than drgbox's (the drgbig shell): one more gallery, larger and taller rooms
 	int		 layout_rank;	// tall caves: use the Nth best of the layout trials (a fallback when the best one's tunnels do not connect)
+	bool	 roomy;			// a tall macro cave in a region 14 chunks or wider (drgtall, 15 x 15 x 11): arena-size rooms, wider tunnels, standing cover
 	bool	 tall_vertical; // lab_vertical: a macro cave in a region about as tall as it is wide (11 chunks): stacked rooms and steep spiral connectors
 } gparams_t;
 
@@ -1246,7 +1247,11 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 		n->R = Rr (R, glacier_arch[n->arche].r0, glacier_arch[n->arche].r1);
 		n->ax = glacier_arch[n->arche].ax, n->ay = glacier_arch[n->arche].ay, n->H = glacier_arch[n->arche].H;
 		if (P->big && n->role == R_GALLERY)
+		{
 			n->R *= P->tall_vertical ? (n->macro_kind == MK_SHAFT ? 1.4 : 1.0) : 1.35 * P->gallery_scale, n->H *= 1.25 * P->gallery_scale; // tall caves: smaller footprints, so floors can stack
+			if (P->roomy) // three sizes, so the rooms of one cave differ
+				n->R *= 1.6 + 0.25 * (Hash32 (P->seed, 6100 + n->id) % 3);
+		}
 		if (n->role == R_ENTRANCE)
 		{
 			n->R *= P->entry_scale, n->H *= P->entry_scale;
@@ -1255,13 +1260,13 @@ static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 		}
 		// Expand the layout footprint before routing the portals and balcony.
 		if (P->wide_atrium && n->role == R_HUB)
-			n->R *= P->tall_vertical ? 1.5 : 1.9;
+			n->R *= P->roomy ? 1.7 : P->tall_vertical ? 1.5 : 1.9;
 		if (n->macro_kind)
 		{
 			// Footprint and height of the true silhouette, before the force layout sees it.
 			const int k = n->macro_kind;
 			n->ax = macro_arch[k].ax, n->ay = macro_arch[k].ay;
-			n->H = Mind (macro_arch[k].H * (P->big ? 1.25 * P->gallery_scale : 1), 2 * P->half[2] - 480);
+			n->H = Mind (macro_arch[k].H * (P->big ? 1.25 * P->gallery_scale : 1) * (P->roomy ? 1.2 : 1), 2 * P->half[2] - 480);
 		}
 		n->reff = n->R * Maxd (n->ax, n->ay);
 		n->z0 = -n->tier * tdz;
@@ -3811,7 +3816,11 @@ static void MacroShaft (groomctx_t *c, double (*to)[3])
 		const double a[3] = {n->x, n->y, zf}, b[3] = {n->x, n->y, zc};
 		SetNoisy (Cone (c->prims, 0, a, b, Rs, 0.92 * Rs), zf, 14 * rough, 6 * rough, 40);
 		const double a2[3] = {n->x, n->y, zc}, b2[3] = {n->x + 25, n->y - 20, z0 + 0.96 * H};
-		Noisy (Cone (c->prims, 0, a2, b2, 0.92 * Rs, 0.40 * Rs), 14 * rough, 0, 40, 1, 1);
+		gprim_t *flare = Cone (c->prims, 0, a2, b2, 0.92 * Rs, 0.40 * Rs);
+		if (c->P->roomy) // a wide shaft: the cone's round end would bulge out through the floor
+			SetNoisy (flare, zf, 14 * rough, 6 * rough, 40);
+		else
+			Noisy (flare, 14 * rough, 0, 40, 1, 1);
 	}
 	// the upper portal's heading fixes where the spiral lands
 	double land = n->theta + G_PI / 2;
@@ -6855,6 +6864,107 @@ static bool FormFree (const gformctx_t *c, double x, double y, double z, double 
 
 // Reads the room's floor and roof heights off the field and grows glacial formations where the topology calls for
 // them: icefalls over mounds, frozen pools in basins, icicle clusters under high roofs, hourglass columns in bays.
+// Standing cover for the arena-size rooms: piers and broken rib walls on the finished floor. Shambler and vore rooms in the id1,
+// mission pack and mod maps hide a quarter to a half of the floor within 512 units of the monster, and put a hidden spot about 140
+// units from any exposed one (utw-beta-audit/architecture-review.md). Gaps stay wide enough for a shambler, and walkways, portals,
+// decks and kit pieces stay clear; EvalExtra carves the walkways again afterwards.
+#define COVER_GAP 112
+#define COVER_MAX 26
+static double GridFloor (const ggrid_t *G, double x, double y, double zlo, double zhi, double *roof)
+{
+	const int gi = (int)GRound ((x - G->ox) / GCELL), gj = (int)GRound ((y - G->oy) / GCELL);
+	if (gi < 1 || gj < 1 || gi >= G->nx - 1 || gj >= G->ny - 1)
+		return -1e18;
+	const size_t sz = (size_t)G->nx * G->ny, col = gi + (size_t)G->nx * gj;
+	const int	 k0 = (int)Maxd (1, floor ((zlo - G->oz) / GCELL)), k1 = (int)Mind (G->nz - 1, ceil ((zhi - G->oz) / GCELL));
+	for (int k = k0; k <= k1; ++k)
+	{
+		const double a = G->f[col + sz * (k - 1)], c = G->f[col + sz * k];
+		if (a >= 0 || c < 0)
+			continue;
+		int top = k + 1;
+		while (top < G->nz - 1 && G->f[col + sz * top] >= 0)
+			++top;
+		if ((top - k) * GCELL < 130)
+			continue; // a crack or a low undercut, not a floor
+		*roof = G->oz + top * GCELL;
+		return G->oz + (k - 1) * GCELL + GCELL * (-a) / (c - a);
+	}
+	return -1e18;
+}
+
+static void RoomCover (const gnode_t *n, const groom_t *b, const ggrid_t *G, grng_t *R, gprims_t *out)
+{
+	const double rx = n->R * n->ax, ry = n->R * n->ay, zlo = n->z0 - 240, zhi = n->z0 + 330;
+	const int	 want = (int)Clampd (rx * ry / 26000.0, 6, COVER_MAX);
+	double		 put[COVER_MAX][3];
+	int			 nput = 0;
+	for (int t = 0; t < 1600 && nput < want; ++t)
+	{
+		const double a = Rf (R) * G_TAU, d = 0.1 + 0.8 * Rf (R), pick = Rf (R), size = Rf (R), turn = Rf (R) - 0.5;
+		double		 w[2], roof, roof2;
+		ToWorld (n, GCos (a) * d * rx, GSin (a) * d * ry, w);
+		const double z = GridFloor (G, w[0], w[1], zlo, zhi, &roof);
+		if (z < -1e17)
+			continue;
+		const bool	 pier = pick < 0.30, mound = !pier && pick < 0.58;
+		const double r = pier ? 48 + 32 * size : 90 + 60 * size; // half extent
+		bool		 ok = SpineClear (&b->spines, w[0], w[1], z, pier || mound ? r : r * 0.8) && PortalClear (n, w[0], w[1], r + 60);
+		for (int i = 0; ok && i < b->nplates; ++i)
+			ok = Hyp2 (w[0] - b->plates[i][0], w[1] - b->plates[i][1]) >= b->plates[i][2] + r;
+		for (int i = 0; ok && i < b->nsocks; ++i)
+			ok = Hyp2 (w[0] - b->socks[i].x, w[1] - b->socks[i].y) >= 190 + r;
+		for (int i = 0; ok && i < nput; ++i)
+			ok = Hyp2 (w[0] - put[i][0], w[1] - put[i][1]) >= put[i][2] + r + COVER_GAP;
+		for (int i = 0; ok && i < 8; ++i) // open floor all round, so nothing plugs a passage
+		{
+			const double q = i * G_TAU / 8, z2 = GridFloor (G, w[0] + GCos (q) * (r + 72), w[1] + GSin (q) * (r + 72), z - 90, z + 90, &roof2);
+			ok = z2 > -1e17;
+		}
+		if (!ok)
+			continue;
+		put[nput][0] = w[0], put[nput][1] = w[1], put[nput++][2] = r;
+		const int mat = SubMat (n); // the room's own rock, so cover belongs to the wall it broke from
+		if (pier)
+		{
+			const double h = roof - z;
+			const double p0[3] = {w[0], w[1], z - 40};
+			if (h < 480) // up to the roof, waisted
+			{
+				const double mid[3] = {w[0] + 30 * turn, w[1] - 30 * turn, z + h * 0.5}, p1[3] = {w[0], w[1], z + h + 40};
+				Clear (Cone (out, 1, p0, mid, r, r * 0.72), mat, 18, true);
+				Clear (Cone (out, 1, p1, mid, r * 1.15, r * 0.72), mat, 18, true);
+			}
+			else // a broken stump with a shoulder
+			{
+				const double p1[3] = {w[0] + 60 * turn, w[1] + 40 * turn, z + 180 + 110 * size}, p2[3] = {w[0] + r * 0.8, w[1] - r * 0.4, z + 96};
+				Clear (Cone (out, 1, p0, p1, r, r * 0.55), mat, 14, true);
+				Clear (Cone (out, 1, p0, p2, r * 0.9, r * 0.5), mat, 14, true);
+			}
+			continue;
+		}
+		if (mound) // boulders fallen together: one to stand behind, two to vault
+		{
+			const double yaw = turn * G_TAU, u = GCos (yaw), v = GSin (yaw), h = 104 + 56 * size;
+			Clear (Ell (out, 1, w[0], w[1], z + 0.30 * h, r * 0.62, r * 0.48, 0.70 * h, yaw), mat, 14, true);
+			Clear (Ell (out, 1, w[0] + u * r * 0.55, w[1] + v * r * 0.55, z + 12, r * 0.42, r * 0.50, 62 + 20 * size, yaw + 0.9), mat, 14, true);
+			Clear (Ell (out, 1, w[0] - v * r * 0.52, w[1] + u * r * 0.52, z + 6, r * 0.38, r * 0.34, 48, yaw - 0.6), mat, 14, true);
+			continue;
+		}
+		// a rib across the line to the middle of the room, broken into slabs of falling height
+		const double yaw = GAtan2 (w[1] - n->y, w[0] - n->x) + 1.5707963 + turn, u = GCos (yaw), v = GSin (yaw), end = turn < 0 ? -1 : 1;
+		for (int i = -1; i <= 1; ++i)
+		{
+			const double x = w[0] + u * i * r * 0.62, y = w[1] + v * i * r * 0.62, h = (i * end < 0 ? 88 : i ? 128 : 156) + 40 * size;
+			double		 zs = GridFloor (G, x, y, z - 90, z + 90, &roof2);
+			if (zs < -1e17)
+				zs = z;
+			gprim_t *q = Box (out, 1, x - v * i * 12, y + u * i * 12, zs + h / 2 - 20, r * (0.40 + 0.10 * i * turn), 24 + 12 * size + 8 * (i & 1), h / 2 + 20, yaw + 0.5 * i * turn, 0.10 * i, 0.30 * turn);
+			q->mat = (uint8_t)mat, q->k = 10, q->r = 5, q->decor = true;
+		}
+	}
+}
+
 static void Formations (const gnode_t *n, groom_t *b, const ggrid_t *G, const gparams_t *P, grng_t *R, gprims_t *out)
 {
 	if (n->arche == A_ENTRANCE || n->arche == A_EXTRACTION || n->arche == A_POCKET)
@@ -7164,7 +7274,8 @@ static void Params (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], un
 	{
 		P->tiers = P->galleries >= 5 ? 6 : 5; // four or five full tier drops, entrance to extraction
 		P->gallery_scale = Mind (P->gallery_scale, 1.1); // rooms short enough that floors three tiers apart can stack in plan
-		P->tunnel_scale = Mind (P->tunnel_scale, 1.5);	 // and tunnels narrow enough to coil between them
+		P->roomy = P->half[0] >= 3500.0 && P->half[1] >= 3500.0;
+		P->tunnel_scale = Mind (P->tunnel_scale, P->roomy ? 1.65 : 1.5); // and tunnels narrow enough to coil between them
 	}
 	if (P->turn & 1)
 	{
@@ -7910,6 +8021,8 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 		{
 			grng_t R = Rng (Hash32 (P->seed, 3000 + m->nodes[i].id));
 			Formations (&m->nodes[i], &rooms[i], &G, P, &R, &extra);
+			if (P->roomy && (m->nodes[i].role == R_GALLERY || m->nodes[i].role == R_HUB))
+				RoomCover (&m->nodes[i], &rooms[i], &G, &R, &extra);
 		}
 		EvalExtra (&G, &prims, &extra, &g);
 		free (extra.v);

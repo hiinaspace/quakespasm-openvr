@@ -284,7 +284,7 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 				// Macro expedition: a 1:1 macro cave (mixed families, cistern arrival, doglegs) in place of the Crew Viaduct, sent as wire recipe 10.
 				if (karst_macro.value > 0 && (!strcmp (sv.name, "drgtall") || !strcmp (sv.name, "drgbig")) && !(svs.maxclients == 1 && COM_CheckParm ("-cavelab")))
 				{
-					// The fixture's f2 settings (tests/terrain_karst_macro_fixture.c): all of seeds 1..80 connect with them in the 11 x 11 x 11 shell,
+					// The fixture's f2 settings (tests/terrain_karst_macro_fixture.c): all of seeds 1..80 connect with them (15 x 15 x 11 shell),
 					// the default scales leave about one seed in six cut off.
 					sv_karst_features |= KARST_GLACIER_ATRIUM | (7u << KARST_LAB_TUBE) | (8u << KARST_LAB_HALL) | (6u << KARST_LAB_ENTRY) | (2u << KARST_LAB_EXTRA) |
 										 (1u << KARST_LAB_ARRIVAL) | (1u << KARST_LAB_BENDS) | (1u << KARST_LAB_MACRO);
@@ -2425,10 +2425,15 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		else
 			for (int level = 0; level < 3 && !found; ++level)
 				found = KarstFullEncounterSpot (center, occupied, emitted, salt, level, spot);
+		if (!found && target) // the marked targets carry the mission, so they may stand in another gallery, and closer to the way in
+			for (int g = 0; g < 6 && !found; ++g) // a site it can walk from in any gallery first, then a ledge
+				found = KarstVaultEncounterSpot (sites[(room + g) % 3], site_counts[(room + g) % 3], occupied, emitted, salt, g >= 3, 3, spot);
 		if (!found)
 		{
 			Con_Printf ("Karst placement: no site for %s in gallery %d (%d sites)\n", kind, room, site_counts[room]);
-			return false;
+			if (target)
+				return false;
+			continue; // a cave one monster short beats no cave
 		}
 		if (!KarstAppendEntity (lump, size, kind, spot, ((int)(salt % 4) * 90 + turn) % 360, 1, target))
 			return false;
@@ -2476,8 +2481,10 @@ const char *SV_Terrain_MapEntities (const char *original)
 	q_strlcpy (lump, "{\"classname\" \"worldspawn\" \"message\" \"Under the Workshop: Karst Survey\"}\n", sizeof (lump));
 	if (sv_karst_version >= TERRAIN_KARST_FULL_VERSION)
 	{
+		const double began = Sys_DoubleTime ();
 		if (!KarstFullEntities (lump, sizeof (lump)))
 			Host_Error ("Karst galleries: failed to fit the encounter roster");
+		Con_DPrintf ("Karst galleries: placed in %.0f ms\n", (Sys_DoubleTime () - began) * 1000.0);
 		return lump;
 	}
 	const karst_spawn_t *roster = karst_roster;
@@ -3808,6 +3815,7 @@ void SV_Terrain_CrawlerForget (edict_t *ent)
 
 void SV_Terrain_Init (void)
 {
+	terrain_slab_runner = CL_Terrain_RunSlabs;
 	Cvar_RegisterVariable (&terrain_seed);
 	Cvar_RegisterVariable (&terrain_escape);
 	Cvar_RegisterVariable (&terrain_karst);
