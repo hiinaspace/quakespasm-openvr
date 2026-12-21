@@ -6341,7 +6341,9 @@ typedef struct // fracture planes by Voronoi cell id
 	int		 cap, n;
 } gplanes_t;
 
-static double *PlaneSlot (gplanes_t *h, uint32_t key, bool *fresh)
+// Two cells can share a 32-bit id. exact also matches the cell's seed point (the first three numbers of its plane); without it the
+// first cell visited wins, which the older recipes keep because their saved hashes depend on it.
+static double *PlaneSlot (gplanes_t *h, const gvor_t *cell, bool exact, bool *fresh)
 {
 	if ((h->n + 1) * 2 > h->cap)
 	{
@@ -6365,8 +6367,9 @@ static double *PlaneSlot (gplanes_t *h, uint32_t key, bool *fresh)
 		free (h->used);
 		*h = g;
 	}
-	uint32_t s = (key * 2654435761u) & (uint32_t)(h->cap - 1);
-	while (h->used[s] && h->keys[s] != key)
+	const uint32_t key = cell->id;
+	uint32_t	   s = (key * 2654435761u) & (uint32_t)(h->cap - 1);
+	while (h->used[s] && (h->keys[s] != key || (exact && (h->planes[s][0] != cell->sx || h->planes[s][1] != cell->sy || h->planes[s][2] != cell->sz))))
 		s = (s + 1) & (uint32_t)(h->cap - 1);
 	*fresh = !h->used[s];
 	if (*fresh)
@@ -6393,25 +6396,32 @@ static double GridAt (const ggrid_t *G, const float *v0, double x, double y, dou
 // B: fracture facets: each anisotropic Voronoi cell replaces the surface by a jittered tangent plane, with the change
 //    clamped, so walls break into flat panels with sharp creases that dual contouring keeps.
 // C: meltwater scallops on walls and ceilings (Voronoi F1 dimples, cusped ridges), then stages 1-4 on top.
-static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, const gnoise_t *g)
+// Every pass writes only the samples of its own slab (GBS layers) and reads nothing another slab of the same pass writes, so the
+// slabs run in any order on any number of threads with the same result (Terrain_RunSlabs).
+typedef struct
 {
-	const bool	 noise = P->rough > 0;
-	const double warp_amp = noise ? 30 * P->warp : 0;
-	const bool	 facet_on = noise && P->facet > 0, scal_on = noise && P->scallop > 0;
-	double		 max_amp = 0;
-	for (int i = 0; i < prims->n; ++i)
-		if (prims->v[i].noisy)
-			max_amp = Maxd (max_amp, prims->v[i].amp + prims->v[i].famp);
-	const double macro_warp = noise && P->macro_mode > 0 ? 155.0 * P->warp : 0;	 // round 8: coarse second octave (760 u), cranked so rooms stop reading as primitives
-	const double macro_bend = noise && P->macro_mode > 0 ? 45.0 * P->warp : 0;	 // round 8: broad 1300 u slow-bend sway on top: caverns twist at cavern scale
-	gblocks_t	 L;
-	BlockLists (G, prims, warp_amp + macro_warp + macro_bend, &L);
-	const double margin = max_amp + warp_amp + macro_warp + macro_bend + 64;
-	const size_t N = (size_t)G->nx * G->ny * G->nz;
-	uint8_t		*floor_bit = (uint8_t *)calloc (N, 1), *facw = (uint8_t *)calloc (N, 1), *scw = (uint8_t *)calloc (N, 1);
+	ggrid_t			*G;
+	const gprims_t	*prims;
+	const gparams_t *P;
+	const gnoise_t	*g;
+	gblocks_t		 L;
+	bool			 noise, scal_on;
+	double			 warp_amp, macro_warp, macro_bend, margin;
+	const float		*v0; // pass B's input, a copy of pass A's output
+	uint8_t			*floor_bit, *facw, *scw;
+} gfield_t;
 
-	// pass A
-	for (int BK = 0; BK < G->bz; ++BK)
+static void FieldAir (int BK, void *ctx)
+{
+	const gfield_t	*const F = (const gfield_t *)ctx;
+	ggrid_t			*const G = F->G;
+	const gparams_t *const P = F->P;
+	const gnoise_t	*const g = F->g;
+	const gprims_t	*const prims = F->prims;
+	const gblocks_t	 L = F->L;
+	const bool		 noise = F->noise;
+	const double	 warp_amp = F->warp_amp, macro_warp = F->macro_warp, macro_bend = F->macro_bend, margin = F->margin;
+	uint8_t			*const floor_bit = F->floor_bit, *const facw = F->facw, *const scw = F->scw;
 		for (int BJ = 0; BJ < G->by; ++BJ)
 			for (int BI = 0; BI < G->bx; ++BI)
 			{
@@ -6525,95 +6535,107 @@ static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, co
 							G->mat[idx] = (uint8_t)m;
 						}
 			}
+}
 
-	// pass B: fracture facets
-	if (facet_on)
-	{
-		float		*v0 = (float *)malloc (N * sizeof (float));
-		const size_t sx = 1, sy = (size_t)G->nx, sz = (size_t)G->nx * G->ny;
-		const bool	 macro = P->macro_mode > 0;
-		const double A0 = (macro ? 28 : 15) * P->facet;
-		gplanes_t	 planes = {0}, planes2 = {0};
-		memcpy (v0, G->f, N * sizeof (float));
-		for (int k = 1; k < G->nz - 1; ++k)
-			for (int j = 1; j < G->ny - 1; ++j)
-				for (int i = 1; i < G->nx - 1; ++i)
+static void FieldFacets (int slab, void *ctx)
+{
+	const gfield_t	*const F = (const gfield_t *)ctx;
+	ggrid_t			*const G = F->G;
+	const gparams_t *const P = F->P;
+	const gnoise_t	*const g = F->g;
+	const float		*const v0 = F->v0;
+	const uint8_t	*const floor_bit = F->floor_bit, *const facw = F->facw;
+	const size_t	 sx = 1, sy = (size_t)G->nx, sz = (size_t)G->nx * G->ny;
+	const bool		 macro = P->macro_mode > 0;
+	const double	 A0 = (macro ? 28 : 15) * P->facet;
+	gplanes_t		 planes = {0}, planes2 = {0}; // a slab keeps its own: a plane depends only on its cell and v0
+	const int		 last = macro && slab * GBS + GBS < G->nz - 1 ? slab * GBS + GBS : G->nz - 1; // older recipes: slab 0 does it all, in the old order
+	for (int k = slab ? slab * GBS : 1; k < last; ++k)
+		for (int j = 1; j < G->ny - 1; ++j)
+			for (int i = 1; i < G->nx - 1; ++i)
+			{
+				const size_t idx = i + sy * (j + (size_t)G->ny * k);
+				const double v = v0[idx];
+				if (v > 30 || v < -30 || !facw[idx] || floor_bit[idx])
+					continue;
+				const double gx = v0[idx + sx] - v0[idx - sx], gy = v0[idx + sy] - v0[idx - sy], gz = v0[idx + sz] - v0[idx - sz];
+				const double gl = Hyp3 (gx, gy, gz) ? Hyp3 (gx, gy, gz) : 1, up = gz / gl;
+				double		 w = facw[idx] / 127.0;
+				const bool	 lo = up > 0.25; // near floors facets may only add ice, never cut trenches
+				if (up > 0.25)
+					w *= Clampd ((0.8 - up) / 0.55, 0, 1);
+				if (w <= 0.01)
+					continue;
+				const double x = G->ox + i * GCELL, y = G->oy + j * GCELL, z = G->oz + k * GCELL;
+				gvor_t		 vr;
+				Voronoi (g, x, y, z, 132, 132, 84, 911, &vr);
+				bool	fresh;
+				double *pl = PlaneSlot (&planes, &vr, macro, &fresh);
+				if (fresh)
 				{
-					const size_t idx = i + sy * (j + (size_t)G->ny * k);
-					const double v = v0[idx];
-					if (v > 30 || v < -30 || !facw[idx] || floor_bit[idx])
-						continue;
-					const double gx = v0[idx + sx] - v0[idx - sx], gy = v0[idx + sy] - v0[idx - sy], gz = v0[idx + sz] - v0[idx - sz];
-					const double gl = Hyp3 (gx, gy, gz) ? Hyp3 (gx, gy, gz) : 1, up = gz / gl;
-					double		 w = facw[idx] / 127.0;
-					const bool	 lo = up > 0.25; // near floors facets may only add ice, never cut trenches
-					if (up > 0.25)
-						w *= Clampd ((0.8 - up) / 0.55, 0, 1);
-					if (w <= 0.01)
-						continue;
-					const double x = G->ox + i * GCELL, y = G->oy + j * GCELL, z = G->oz + k * GCELL;
-					gvor_t		 vr;
-					Voronoi (g, x, y, z, 132, 132, 84, 911, &vr);
-					bool	fresh;
-					double *pl = PlaneSlot (&planes, vr.id, &fresh);
-					if (fresh)
+					const double   s0 = vr.sx, s1 = vr.sy, s2 = vr.sz, h = 10;
+					double		   nX = GridAt (G, v0, s0 + h, s1, s2) - GridAt (G, v0, s0 - h, s1, s2);
+					double		   nY = GridAt (G, v0, s0, s1 + h, s2) - GridAt (G, v0, s0, s1 - h, s2);
+					double		   nZ = GridAt (G, v0, s0, s1, s2 + h) - GridAt (G, v0, s0, s1, s2 - h);
+					const uint32_t hh = vr.id;
+					const double   jx = ((hh & 255) / 255.0 - 0.5) * 0.7, jy = (((hh >> 8) & 255) / 255.0 - 0.5) * 0.7,
+								 jz = (((hh >> 16) & 255) / 255.0 - 0.5) * 0.5;
+					double nl = Hyp3 (nX, nY, nZ) ? Hyp3 (nX, nY, nZ) : 1;
+					nX = nX / nl + jx, nY = nY / nl + jy, nZ = nZ / nl + jz;
+					nl = Hyp3 (nX, nY, nZ) ? Hyp3 (nX, nY, nZ) : 1;
+					const double plane[7] = {s0, s1, s2, nX / nl, nY / nl, nZ / nl, GridAt (G, v0, s0, s1, s2) + ((hh >> 24) / 255.0 - 0.5) * 10};
+					memcpy (pl, plane, sizeof (plane));
+				}
+				const double pv = pl[6] + (x - pl[0]) * pl[3] + (y - pl[1]) * pl[4] + (z - pl[2]) * pl[5];
+				const double A = A0 * w;
+				double nv = v + Clampd (pv - v, -A, lo ? 0 : A);
+				if (macro && up < 0.35 && v >= -28 && v <= 28)
+				{
+					// secondary chipped cleavage: smaller panels step the broad planes (never a trench on a floor-ish face)
+					gvor_t vr2;
+					Voronoi (g, x, y, z, 64, 64, 46, 977, &vr2);
+					bool	fresh2;
+					double *p2 = PlaneSlot (&planes2, &vr2, macro, &fresh2);
+					if (fresh2)
 					{
-						const double   s0 = vr.sx, s1 = vr.sy, s2 = vr.sz, h = 10;
+						const double   s0 = vr2.sx, s1 = vr2.sy, s2 = vr2.sz, h = 6;
 						double		   nX = GridAt (G, v0, s0 + h, s1, s2) - GridAt (G, v0, s0 - h, s1, s2);
 						double		   nY = GridAt (G, v0, s0, s1 + h, s2) - GridAt (G, v0, s0, s1 - h, s2);
 						double		   nZ = GridAt (G, v0, s0, s1, s2 + h) - GridAt (G, v0, s0, s1, s2 - h);
-						const uint32_t hh = vr.id;
-						const double   jx = ((hh & 255) / 255.0 - 0.5) * 0.7, jy = (((hh >> 8) & 255) / 255.0 - 0.5) * 0.7,
-									 jz = (((hh >> 16) & 255) / 255.0 - 0.5) * 0.5;
+						const uint32_t hh = vr2.id;
+						const double   jx = ((hh & 255) / 255.0 - 0.5) * 0.9, jy = (((hh >> 8) & 255) / 255.0 - 0.5) * 0.9,
+									 jz = (((hh >> 16) & 255) / 255.0 - 0.5) * 0.6;
 						double nl = Hyp3 (nX, nY, nZ) ? Hyp3 (nX, nY, nZ) : 1;
 						nX = nX / nl + jx, nY = nY / nl + jy, nZ = nZ / nl + jz;
 						nl = Hyp3 (nX, nY, nZ) ? Hyp3 (nX, nY, nZ) : 1;
-						const double plane[7] = {s0, s1, s2, nX / nl, nY / nl, nZ / nl, GridAt (G, v0, s0, s1, s2) + ((hh >> 24) / 255.0 - 0.5) * 10};
-						memcpy (pl, plane, sizeof (plane));
+						const double plane[7] = {s0, s1, s2, nX / nl, nY / nl, nZ / nl, GridAt (G, v0, s0, s1, s2) + ((hh >> 24) / 255.0 - 0.5) * 8};
+						memcpy (p2, plane, sizeof (plane));
 					}
-					const double pv = pl[6] + (x - pl[0]) * pl[3] + (y - pl[1]) * pl[4] + (z - pl[2]) * pl[5];
-					const double A = A0 * w;
-					double nv = v + Clampd (pv - v, -A, lo ? 0 : A);
-					if (macro && up < 0.35 && v >= -28 && v <= 28)
-					{
-						// secondary chipped cleavage: smaller panels step the broad planes (never a trench on a floor-ish face)
-						gvor_t vr2;
-						Voronoi (g, x, y, z, 64, 64, 46, 977, &vr2);
-						bool	fresh2;
-						double *p2 = PlaneSlot (&planes2, vr2.id, &fresh2);
-						if (fresh2)
-						{
-							const double   s0 = vr2.sx, s1 = vr2.sy, s2 = vr2.sz, h = 6;
-							double		   nX = GridAt (G, v0, s0 + h, s1, s2) - GridAt (G, v0, s0 - h, s1, s2);
-							double		   nY = GridAt (G, v0, s0, s1 + h, s2) - GridAt (G, v0, s0, s1 - h, s2);
-							double		   nZ = GridAt (G, v0, s0, s1, s2 + h) - GridAt (G, v0, s0, s1, s2 - h);
-							const uint32_t hh = vr2.id;
-							const double   jx = ((hh & 255) / 255.0 - 0.5) * 0.9, jy = (((hh >> 8) & 255) / 255.0 - 0.5) * 0.9,
-										 jz = (((hh >> 16) & 255) / 255.0 - 0.5) * 0.6;
-							double nl = Hyp3 (nX, nY, nZ) ? Hyp3 (nX, nY, nZ) : 1;
-							nX = nX / nl + jx, nY = nY / nl + jy, nZ = nZ / nl + jz;
-							nl = Hyp3 (nX, nY, nZ) ? Hyp3 (nX, nY, nZ) : 1;
-							const double plane[7] = {s0, s1, s2, nX / nl, nY / nl, nZ / nl, GridAt (G, v0, s0, s1, s2) + ((hh >> 24) / 255.0 - 0.5) * 8};
-							memcpy (p2, plane, sizeof (plane));
-						}
-						const double pv2 = p2[6] + (x - p2[0]) * p2[3] + (y - p2[1]) * p2[4] + (z - p2[2]) * p2[5];
-						const double B = 9 * w;
-						nv += Clampd (pv2 - nv, -B, lo ? 0 : B);
-					}
-					G->f[idx] = (float)nv;
+					const double pv2 = p2[6] + (x - p2[0]) * p2[3] + (y - p2[1]) * p2[4] + (z - p2[2]) * p2[5];
+					const double B = 9 * w;
+					nv += Clampd (pv2 - nv, -B, lo ? 0 : B);
 				}
-		free (v0);
-		free (planes2.keys);
-		free (planes2.planes);
-		free (planes2.used);
-		free (planes.keys);
-		free (planes.planes);
-		free (planes.used);
-	}
+				G->f[idx] = (float)nv;
+			}
+	free (planes2.keys);
+	free (planes2.planes);
+	free (planes2.used);
+	free (planes.keys);
+	free (planes.planes);
+	free (planes.used);
+}
 
-	// pass C: scallops, then stages 1-4
-	const double sc_a = 9 * P->scallop;
-	for (int BK = 0; BK < G->bz; ++BK)
+static void FieldStages (int BK, void *ctx)
+{
+	const gfield_t	*const F = (const gfield_t *)ctx;
+	ggrid_t			*const G = F->G;
+	const gparams_t *const P = F->P;
+	const gnoise_t	*const g = F->g;
+	const gprims_t	*const prims = F->prims;
+	const gblocks_t	 L = F->L;
+	const bool		 scal_on = F->scal_on;
+	const double	 sc_a = 9 * P->scallop;
+	const uint8_t	*const floor_bit = F->floor_bit, *const scw = F->scw;
 		for (int BJ = 0; BJ < G->by; ++BJ)
 			for (int BI = 0; BI < G->bx; ++BI)
 			{
@@ -6665,10 +6687,40 @@ static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, co
 							G->mat[idx] = (uint8_t)m;
 						}
 			}
-	free (floor_bit);
-	free (facw);
-	free (scw);
-	BlocksFree (&L);
+}
+
+static void EvalField (ggrid_t *G, const gprims_t *prims, const gparams_t *P, const gnoise_t *g)
+{
+	gfield_t	 F = {0};
+	const size_t N = (size_t)G->nx * G->ny * G->nz;
+	double		 max_amp = 0;
+	F.G = G, F.prims = prims, F.P = P, F.g = g;
+	F.noise = P->rough > 0;
+	F.scal_on = F.noise && P->scallop > 0;
+	F.warp_amp = F.noise ? 30 * P->warp : 0;
+	for (int i = 0; i < prims->n; ++i)
+		if (prims->v[i].noisy)
+			max_amp = Maxd (max_amp, prims->v[i].amp + prims->v[i].famp);
+	F.macro_warp = F.noise && P->macro_mode > 0 ? 155.0 * P->warp : 0; // round 8: coarse second octave (760 u), cranked so rooms stop reading as primitives
+	F.macro_bend = F.noise && P->macro_mode > 0 ? 45.0 * P->warp : 0;  // round 8: broad 1300 u slow-bend sway on top: caverns twist at cavern scale
+	BlockLists (G, prims, F.warp_amp + F.macro_warp + F.macro_bend, &F.L);
+	F.margin = max_amp + F.warp_amp + F.macro_warp + F.macro_bend + 64;
+	F.floor_bit = (uint8_t *)calloc (N, 1), F.facw = (uint8_t *)calloc (N, 1), F.scw = (uint8_t *)calloc (N, 1);
+
+	Terrain_RunSlabs (FieldAir, G->bz, &F, 0.0f, 0.55f);
+	if (F.noise && P->facet > 0)
+	{
+		float *v0 = (float *)malloc (N * sizeof (float));
+		memcpy (v0, G->f, N * sizeof (float));
+		F.v0 = v0;
+		Terrain_RunSlabs (FieldFacets, P->macro_mode > 0 ? G->bz : 1, &F, 0.55f, 0.75f);
+		free (v0);
+	}
+	Terrain_RunSlabs (FieldStages, G->bz, &F, 0.75f, 0.95f);
+	free (F.floor_bit);
+	free (F.facw);
+	free (F.scw);
+	BlocksFree (&F.L);
 }
 
 // Formation prims go on top of the finished field: decor ice and pools, then the late air and walkways again so
@@ -7967,6 +8019,7 @@ void Terrain_GenerateKarstGlacier (terrain_t *t, const int relief[RELIEF_PARAM_C
 			if (attempt || rank)
 				ResetTerrain (t);
 			c->P.attempt = attempt;
+			terrain_generate_try = rank * 3 + (int)attempt;
 			BuildAttempt (t, c);
 			if (crew)
 				crew (t, c, plan);

@@ -39,6 +39,7 @@ void SCR_CenterPrintClear (void);
 void SCR_CenterPrint (const char *str);
 
 void SCR_BeginLoadingPlaque (void);
+void SCR_LoadingProgress (const char *what, float done); // redraw the loading screen with a bar during a long load step; done is 0 to 1
 void SCR_EndStartupLoadingPlaque (void);
 void SCR_EndLoadingPlaque (void);
 

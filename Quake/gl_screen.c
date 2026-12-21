@@ -180,6 +180,8 @@ vrect_t scr_vrect;
 
 qboolean		scr_disabled_for_loading;
 qboolean		scr_drawloading;
+static const char *scr_loading_what; // SCR_LoadingProgress: the step a long load is in, or NULL
+static float	scr_loading_done;
 static qboolean scr_drawstartuploading = true;
 float			scr_disabled_time;
 
@@ -1543,6 +1545,16 @@ static void SCR_DrawMenuLoading (cb_context_t *cbx, qboolean startup)
 		SCR_DrawStartupSplashPic (cbx);
 	else
 		SCR_DrawLoadingPic (cbx);
+
+	if (scr_loading_what)
+	{
+		const int width = 200, x = (320 - width) / 2, y = 112;
+		GL_SetCanvas (cbx, CANVAS_MENU);
+		Draw_Fill (cbx, x - 1, y - 1, width + 2, 10, 0, 1.0f);
+		Draw_Fill (cbx, x, y, width, 8, 4, 1.0f);
+		Draw_Fill (cbx, x, y, (int)(width * scr_loading_done), 8, 244, 1.0f);
+		Draw_String (cbx, (320 - 8 * (int)strlen (scr_loading_what)) / 2, y + 16, scr_loading_what);
+	}
 }
 
 /*
@@ -1669,6 +1681,38 @@ void SCR_BeginLoadingPlaque (void)
 
 	scr_disabled_for_loading = true;
 	scr_disabled_time = realtime;
+}
+
+/*
+===============
+SCR_LoadingProgress
+
+A load step that takes seconds calls this from the main thread now and then: it answers the window system, so the desktop does not
+call the game frozen, and redraws the loading screen with a bar. Harmless before the video is up and on a dedicated server.
+================
+*/
+void SCR_LoadingProgress (const char *what, float done)
+{
+	static double last;
+	const double  now = Sys_DoubleTime ();
+	if (cls.state == ca_dedicated || !scr_initialized || in_update_screen || Tasks_IsWorker () || (now - last < 0.05 && now >= last))
+		return;
+	last = now;
+
+	const qboolean old_disabled = scr_disabled_for_loading, old_drawloading = scr_drawloading;
+	qcvm_t *const  old_vm = qcvm; // a server spawning a level has its own VM current
+	PR_SwitchQCVM (NULL);
+	SDL_PumpEvents ();
+	scr_loading_what = what;
+	scr_loading_done = CLAMP (0.0f, done, 1.0f);
+	scr_disabled_for_loading = false;
+	scr_drawloading = true;
+	SCR_UpdateScreen (false);
+	scr_drawloading = old_drawloading;
+	scr_disabled_for_loading = old_disabled;
+	scr_disabled_time = realtime;
+	scr_loading_what = NULL;
+	PR_SwitchQCVM (old_vm);
 }
 
 /*

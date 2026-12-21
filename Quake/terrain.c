@@ -127,6 +127,18 @@ terrain_chunk_t *Terrain_Chunk (const terrain_t *t, int cx, int cy, int cz)
 	return &t->chunks[(cz * t->size[1] + cy) * t->size[0] + cx];
 }
 
+void (*terrain_slab_runner) (terrain_slab_t fn, int count, void *ctx, float from, float to);
+int terrain_generate_try;
+
+void Terrain_RunSlabs (terrain_slab_t fn, int count, void *ctx, float from, float to)
+{
+	if (terrain_slab_runner)
+		terrain_slab_runner (fn, count, ctx, from, to);
+	else
+		for (int i = 0; i < count; ++i)
+			fn (i, ctx);
+}
+
 terrain_t *Terrain_Create (const int32_t origin[3], const int32_t size_chunks[3], uint32_t seed)
 {
 	terrain_t *t = (terrain_t *)calloc (1, sizeof (*t));

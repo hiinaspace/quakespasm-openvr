@@ -8,6 +8,8 @@
 #include "quakedef.h"
 #include "terrain.h"
 #include "objective.h"
+#include "tasks.h"
+#include "atomics.h"
 #include <errno.h>
 
 static qboolean scanner_held;
@@ -15,6 +17,46 @@ static unsigned lab_features;
 static int cl_terrain_ops_applied;
 static cvar_t cl_terrain_probe = {"cl_terrain_probe", "0", CVAR_NONE}; // test aid: print the map and cave hash once a second
 static cvar_t cl_test_cmdfile = {"cl_test_cmdfile", "", CVAR_NONE};	  // test aid: run each line appended to this file as a console command
+
+typedef struct
+{
+	terrain_slab_t	 fn;
+	void			*ctx;
+	atomic_uint32_t *finished;
+} slab_job_t;
+
+static void RunSlab (int slab, void *payload)
+{
+	const slab_job_t *job = (const slab_job_t *)payload;
+	job->fn (slab, job->ctx);
+	Atomic_AddUInt32 (job->finished, 1);
+}
+
+// terrain_slab_runner: cave generation on the worker threads, with the main thread drawing the loading bar while it waits.
+// The generator does not know how many tries a seed takes, so each try fills 60% of what is left of the bar.
+static void CL_Terrain_RunSlabs (terrain_slab_t fn, int count, void *ctx, float from, float to)
+{
+	float left = 1.0f;
+	for (int i = 0; i < terrain_generate_try; ++i)
+		left *= 0.4f;
+	const char *what = terrain_generate_try ? "Carving another way down" : "Carving the cave";
+	if (Tasks_IsWorker () || Tasks_NumWorkers () < 2 || count < 2)
+	{
+		for (int i = 0; i < count; ++i)
+		{
+			fn (i, ctx);
+			if (!Tasks_IsWorker ())
+				SCR_LoadingProgress (what, 1.0f - left + left * 0.6f * (from + (to - from) * (i + 1) / count));
+		}
+		return;
+	}
+	atomic_uint32_t finished;
+	Atomic_StoreUInt32 (&finished, 0);
+	slab_job_t			job = {fn, ctx, &finished};
+	const task_handle_t task = Task_AllocateAssignIndexedFuncAndSubmit (RunSlab, (uint32_t)count, &job, sizeof (job));
+	while (!Task_Join (task, 30))
+		SCR_LoadingProgress (what, 1.0f - left + left * 0.6f * (from + (to - from) * Atomic_LoadUInt32 (&finished) / count));
+}
 
 static void CL_Terrain_Free (void)
 {
@@ -56,7 +98,7 @@ static void CL_Terrain_Init_f (void)
 	{
 		origin[a] = atoi (Cmd_Argv (2 + a));
 		size[a] = atoi (Cmd_Argv (5 + a));
-		if (size[a] < 1 || size[a] > ((a < 2 && sv.active && svs.maxclients == 1 && COM_CheckParm ("-cavelab")) ? KARST_LAB_CHUNKS : 12) || abs (origin[a]) > 65536)
+		if (size[a] < 1 || size[a] > ((a < 2 && sv.active && svs.maxclients == 1 && COM_CheckParm ("-cavelab")) ? KARST_LAB_CHUNKS : TERRAIN_WIRE_CHUNKS) || abs (origin[a]) > 65536)
 		{
 			Con_Warning ("terrain_init: bad region size from server\n");
 			return;
@@ -126,13 +168,14 @@ static void CL_Terrain_Init_f (void)
 			vault_options[i] = (int)value;
 		}
 	const qboolean local_lab = wide && sv.active && svs.maxclients == 1 && COM_CheckParm ("-cavelab");
-	terrain_t *base = local_lab ? SV_Terrain_TakeLabBase (origin, size, seed, strtoull (Cmd_Argv (11), NULL, 16)) : NULL;
+	// a listen server has just built this very cave: take its untouched copy instead of carving it a second time
+	terrain_t *base = (local_lab || (macro && sv.active)) ? SV_Terrain_TakeLabBase (origin, size, seed, strtoull (Cmd_Argv (11), NULL, 16)) : NULL;
 	terrain_t *t = base ? base : Terrain_Create (origin, size, seed);
-	if ((local_lab && !base) || macro)
+	if ((local_lab || macro) && !base)
 		t->plan = calloc (1, sizeof (*t->plan)); // the room list: props and sub-biome materials read it (every macro client, not only the lab)
 	const int arena_floor = argc == 11 ? atoi (Cmd_Argv (10)) : -1;
 	if (base)
-		Con_Printf ("Lab: reusing local pre-edit field\n");
+		Con_Printf ("terrain: reusing the local server's cave\n");
 	else if (arena_floor >= 0 && arena_floor <= size[2] * TERRAIN_CHUNK)
 		Terrain_GenerateFlat (t, arena_floor); // a debug arena's flat floor
 	else if (recipe == TERRAIN_KARST_GLACIER_VERSION)
@@ -579,6 +622,7 @@ static void CL_Karst_Result_f (void)
 
 void CL_Terrain_Init (void)
 {
+	terrain_slab_runner = CL_Terrain_RunSlabs;
 	Cmd_AddCommand_ServerCommand ("terrain_init", CL_Terrain_Init_f);
 	Cmd_AddCommand_ServerCommand ("karst_result", CL_Karst_Result_f);
 	Cmd_AddCommand_ServerCommand ("terrain_ops", CL_Terrain_Ops_f);

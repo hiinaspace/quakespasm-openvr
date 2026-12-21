@@ -153,7 +153,7 @@ static float	sv_terrain_sniff_pos[3];
 #define DRG_SIZE_X 6
 #define DRG_SIZE_Y 6
 #define DRG_SIZE_Z 3
-#define DRG_SIZE_MAX 12 // chunks per axis at most (6144 units): keeps the walking grid and its fields a few MB
+#define DRG_SIZE_MAX TERRAIN_WIRE_CHUNKS // chunks per axis at most (7680 units): a 15 x 15 x 11 cave has about 10 million walking cells
 
 static unsigned KarstFeatureMask (void)
 {
@@ -197,8 +197,8 @@ static void LabSnapshot (terrain_t *t)
 		memcpy (dst->sdf, src->sdf, TERRAIN_CHUNK_CELLS);
 		memcpy (dst->mat, src->mat, TERRAIN_CHUNK_CELLS);
 	}
-	base->plan = t->plan;
-	t->plan = NULL;
+	if (t->plan && (base->plan = (terrain_plan_t *)malloc (sizeof (*base->plan))) != NULL)
+		memcpy (base->plan, t->plan, sizeof (*base->plan)); // both keep the room list
 	if (t->sockets && t->num_sockets > 0) // the base owns its own copy, so it frees cleanly in Terrain_Free
 	{
 		base->sockets = (terrain_socket_t *)malloc ((size_t)t->num_sockets * sizeof (*base->sockets));
@@ -295,6 +295,8 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 					sv_karst_features |= LabFeatures ();
 					t->plan = calloc (1, sizeof (*t->plan));
 				}
+				if (!t->plan && ((sv_karst_features >> KARST_LAB_MACRO) & 7) && cls.state != ca_dedicated)
+					t->plan = calloc (1, sizeof (*t->plan)); // the listen client takes a copy of this cave with its room list
 				Terrain_GenerateKarstGlacier (t, sv_relief, sv_karst_features);
 				if (sv_karst_features & KARST_GLACIER_ROOMS)
 				{

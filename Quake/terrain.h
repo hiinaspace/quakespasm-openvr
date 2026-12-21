@@ -54,6 +54,14 @@ typedef struct
 	uint8_t	 dirty;
 } terrain_chunk_t;
 
+// Generation work split into independent slabs. The engine installs terrain_slab_runner to spread them over its worker threads and to
+// draw progress while it waits; without one (the offline fixtures) they run in order here. Results never depend on which is used.
+typedef void (*terrain_slab_t) (int slab, void *ctx);
+extern void (*terrain_slab_runner) (terrain_slab_t fn, int count, void *ctx, float from, float to); // from, to: this pass's share of one try, 0 to 1
+extern int terrain_generate_try; // retries so far for the cave being generated
+void	   Terrain_RunSlabs (terrain_slab_t fn, int count, void *ctx, float from, float to);
+
+#define TERRAIN_WIRE_CHUNKS 15 // chunks per axis at most: what a server may build (DRG_SIZE_MAX) and a client accepts
 #define TERRAIN_PLAN_LINES 8192
 #define TERRAIN_PLAN_ROOMS 16
 typedef struct
