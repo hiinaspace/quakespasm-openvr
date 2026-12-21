@@ -147,12 +147,13 @@ vertices linearly between keys, so a fast rotation can still compress a
 part between two rigid poses. The original Glacier and rig models are separate.
 
 * `tools/giant/foundry.py` builds Santa from 14 independent pieces with
-  fixed boots. Nine idle, fourteen saw and five hit keys preserve the duel
-  timing. The ogre sound remains. No ogre mesh or pose data is used.
+  planted boots during attacks. Three fourteen-key saw passes (double cut,
+  rising cut and low sweep) share nine idle and five hit keys. The ogre sound
+  remains. No ogre mesh or pose data is used.
 * `tools/giant/rigid_titan.py` separates the original Titan by face, caps
-  cut edges and fits rigid transforms to nine sections. The greaves pivot
-  about the ankles and the feet stay fixed. The shoulder and hand sections
-  follow the source rig's punch and hit tracks.
+  each connected cut rim separately and fits rigid transforms to nine
+  sections. The greaves pivot about the ankles during attacks. The shoulder
+  and hand sections follow the source rig's punch and hit tracks.
 * `tools/giant/duel_models.py` writes the MDLs and textures. The damageable
   sockets have separate closed and open shutter poses and throw off the
   same individual plates on breakage. Whole limbs stay attached.
@@ -162,8 +163,14 @@ part between two rigid poses. The original Glacier and rig models are separate.
   Save edits elsewhere. The Python bake remains the source of truth.
   Each bake checks the fitted rigid transforms against the key poses.
 
-The four upper-arm and forearm direction tracks in tools/giant/duel_motion.json
-come from UnarmedAttackR2 and UnarmedGetHitF1 in Explosive LLC's
+After each counter, the server rotates both roots 20 degrees around the
+arena over 1.8 seconds. The twelve sidestep keys compensate for the
+1440-unit radius so the supporting boot stays planted. The GLBs contain
+the local step only. A stall delays the step until repair. Exposure windows
+stay stationary. The attack cycle advances independently of socket damage.
+
+The upper-arm and forearm direction tracks in tools/giant/duel_motion.json
+come from UnarmedAttackR1, UnarmedAttackR2, UnarmedAttackR3 and UnarmedGetHitF1 in Explosive LLC's
 [RPG Animations GLB FREE](https://store.godotengine.org/asset/explosive-llc/rpg-character-animations-pack-free/).
 Include [the MIT notice](../tools/giant/duel_motion.LICENSE) with derived builds.
 To resample from the original Unarmed.glb, use

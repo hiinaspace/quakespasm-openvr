@@ -76,6 +76,8 @@ if __name__ == "__main__":
     result = {}
     for clip, groups in [
         ("UnarmedAttackR2", {"charge": [2, 5, 8], "strike": [10, 12, 16]}),
+        ("UnarmedAttackR1", {"rise": [2, 5, 8, 9, 10, 14]}),
+        ("UnarmedAttackR3", {"sweep": [2, 5, 7, 9, 12, 16]}),
         ("UnarmedGetHitF1", {"recoil": [6, 12, 18]}),
     ]:
         frames = list(sample(raw, clip))

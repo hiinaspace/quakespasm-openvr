@@ -1,5 +1,6 @@
 // Standalone BSP duel. The Titan's frags/ltime hold the exchange and deadline,
 // armorvalue the bank exposed by this swing, teleport_time the director deadline.
+// ideal_yaw counts counterattacks, each followed by a 20 degree step.
 // Service beacons store remaining repair time in health. All survive saves.
 enum { DUEL_READY, DUEL_SWING, DUEL_OPEN, DUEL_COUNTER, DUEL_STALL, DUEL_DOWN };
 #define DUEL_TARGET "progs/titan/shutter.mdl"
@@ -32,13 +33,16 @@ static void Duel_Burst (vec3_t p, qboolean debris)
 		e->v.angles[2] = 90 * i;
 		e->v.movetype = MOVETYPE_TOSS;
 		VectorCopy (p, e->v.origin);
-		e->v.velocity[0] = i & 1 ? 310 : -310;
-		e->v.velocity[1] = i & 2 ? 410 : -410;
-		e->v.velocity[2] = 270 + 90*i;
-		e->v.avelocity[0] = 275;
-		e->v.avelocity[1] = 135 + 70*i;
+		e->v.velocity[0] = i & 1 ? 220 : -220;
+		e->v.velocity[1] = i & 2 ? 290 : -290;
+		e->v.velocity[2] = 400 + 45*i;
+		e->v.avelocity[0] = 115;
+		e->v.avelocity[1] = 95 + 26*i;
 		e->v.think = remove - qcvm->functions;
-		e->v.nextthink = qcvm->time + 1.4f;
+		e->v.nextthink = qcvm->time + 2.6f;
+		eval_t *gravity = GetEdictFieldValue (e, ED_FindFieldOffset ("gravity"));
+		if (gravity)
+			gravity->_float = .44f;
 		SV_LinkEdict (e, false);
 	}
 }
@@ -46,6 +50,8 @@ static void Duel_Burst (vec3_t p, qboolean debris)
 static void Duel_Init (void)
 {
 	SV_Precache_Model (DUEL_SANTA);
+	if (giant.numframes != 41 || sv.models[SV_ModelIndex (DUEL_SANTA)]->numframes != 68)
+		Host_Error ("Rebuild both duel models with tests/play-duel.sh");
 	SV_Precache_Model (DUEL_CROSS);
 	SV_Precache_Model (DUEL_TARGET);
 	SV_Precache_Model (DUEL_SHARD);
@@ -143,6 +149,13 @@ static qboolean Duel_Objective (obj_snapshot_t *o)
 	return true;
 }
 
+static void Duel_Impact (float x, float y, float z)
+{
+	const float angle = giant.ent->v.angles[1] * M_PI / 180;
+	vec3_t impact = {x*cosf (angle)-y*sinf (angle), x*sinf (angle)+y*cosf (angle), z};
+	Duel_Burst (impact, false);
+}
+
 static void Duel_Animate (float now)
 {
 	edict_t *boss = giant.ent, *s = giant.santa;
@@ -150,21 +163,48 @@ static void Duel_Animate (float now)
 	const float left = boss->v.ltime - now;
 	int frame = giant.titan_frames[0] + (int)(now/.65f)%4;
 	int pose = (int)(now/.55f)%9;
-	// Foundry double cut. The two passes share the original swing timing.
-	if (stage == DUEL_SWING)
-		pose = 9 + CLAMP (0, (int)((2.f-left)/.4f), 4);
+	// Both rigs are baked with a twelve-key sidestep. Rotate their roots
+	// together during recovery, never while the sockets are exposed.
+	const int turns = (int)boss->v.ideal_yaw;
+	const qboolean recovery = turns && stage == DUEL_READY;
+	const qboolean stalled = stage == DUEL_STALL || (recovery && Duel_Faults () == 2);
+	float progress = stalled ? 0 : recovery ? CLAMP (0.f, (2.f-left)/1.8f, 1.f) : 1;
+	const float yaw = 20.f * (turns-1+progress);
+	const float angle = yaw * M_PI / 180;
+	boss->v.angles[1] = yaw;
+	s->v.angles[1] = yaw + 180;
+	boss->v.origin[0] = -1440 * cosf (angle);
+	boss->v.origin[1] = -1440 * sinf (angle);
+	s->v.origin[0] = -boss->v.origin[0];
+	s->v.origin[1] = -boss->v.origin[1];
+	SV_LinkEdict (boss, false);
+	SV_LinkEdict (s, false);
+
+	const int variant = (turns - (recovery || stalled)) % 3;
+	const int swing = variant ? 28 + (variant-1)*14 : 9;
+	const int windup = variant ? 17 + (variant-1)*6 : giant.titan_frames[1];
+	const int strike = windup+3;
+	const qboolean stepping = recovery && !stalled && left <= 2.f && left > .2f;
+	if (stepping)
+	{
+		int key = CLAMP (0, (int)(progress*12), 11);
+		frame = 29 + key;
+		pose = 56 + key;
+	}
+	else if (stage == DUEL_SWING)
+		pose = swing + CLAMP (0, (int)((2.f-left)/.4f), 4);
 	else if (stage == DUEL_OPEN)
 	{
 		float elapsed = 9.f - left;
 		if (elapsed < 3.6f)
-			pose = 14 + CLAMP (0, (int)(elapsed/.4f), 8);
+			pose = swing + 5 + CLAMP (0, (int)(elapsed/.4f), 8);
 		if (elapsed < 1.35f)
 			frame = giant.titan_frames[3] + 4 + CLAMP (0, (int)(elapsed/.45f), 2);
 	}
 	else if (stage == DUEL_COUNTER)
-		frame = giant.titan_frames[1] + CLAMP (0, (int)((2.f-left)/.66f), 2);
+		frame = windup + CLAMP (0, (int)((2.f-left)/.66f), 2);
 	else if (stage == DUEL_READY && left > 2.65f)
-		frame = giant.titan_frames[2] + CLAMP (0, (int)((4.f-left)/.45f), 2);
+		frame = strike + CLAMP (0, (int)((4.f-left)/.45f), 2);
 	else if (stage == DUEL_DOWN)
 		frame = giant.titan_frames[3] + CLAMP (0, (int)(-left/.45f), 3);
 	if (stage == DUEL_STALL)
@@ -176,14 +216,13 @@ static void Duel_Animate (float now)
 		s->oldframe = s->v.frame;
 		s->oldthinktime = now;
 		s->v.frame = pose;
-		s->v.nextthink = now + (pose >= 23 ? .18f : .4f);
+		s->v.nextthink = now + (stepping ? .15f : pose >= 23 && pose < 28 ? .18f : .4f);
 	}
 	// The lunge is baked into the upper body. Time the impact to full
 	// extension, after the charge has blended into the first strike.
-	if (frame == giant.titan_frames[2] + 1 && giant.frame != frame)
+	if (frame == strike + 1 && giant.frame != frame)
 	{
-		vec3_t impact = {780, -470, 1960};
-		Duel_Burst (impact, false);
+		Duel_Impact (580, -535, variant == 1 ? 1780 : variant == 2 ? 1320 : 1630);
 		SV_StartSound (boss, NULL, 0, "titan/strike.wav", 255, 0);
 	}
 	if (frame != giant.frame)
@@ -208,7 +247,10 @@ static void Duel_Animate (float now)
 		e->v.takedamage = open;
 		e->v.effects = open ? EF_BRIGHTLIGHT : 0;
 		VectorCopy (giant.world[giant.weak[i].vert], e->v.origin);
-		e->v.origin[i == 4 ? 0 : 1] += i%2 ? 65 : -65;
+		e->v.angles[1] = yaw + (i == 4 ? 180 : i%2 ? 90 : 270);
+		float normal = e->v.angles[1] * M_PI / 180;
+		e->v.origin[0] += 65*cosf (normal);
+		e->v.origin[1] += 65*sinf (normal);
 		if (open && now >= giant.next_pad_fx)
 			Titan_PulseRing (e->v.origin, 245, 4);
 		SV_LinkEdict (e, false);
@@ -283,10 +325,8 @@ static void Duel_Frame (void)
 			boss->v.frags = DUEL_OPEN;
 			boss->v.armorvalue = Duel_Bank ();
 			boss->v.ltime = now + 9;
-			{
-				vec3_t impact = {-970, -420, 1890};
-				Duel_Burst (impact, false);
-			}
+			Duel_Impact (-1240, -390, (int)boss->v.ideal_yaw % 3 == 1 ? 2300 : (int)boss->v.ideal_yaw % 3 == 2 ? 740 : 1350);
+			Con_Printf ("duel: orbit %.0f variant %d\n", boss->v.angles[1], (int)boss->v.ideal_yaw % 3);
 			Con_Printf ("duel: exposed %s\n", duel_banks[(int)boss->v.armorvalue]);
 			SV_StartSound (boss, NULL, 0, "titan/strike.wav", 255, 0);
 			break;
@@ -296,6 +336,7 @@ static void Duel_Frame (void)
 			SV_StartSound (boss, NULL, 0, "titan/charge.wav", 255, 0);
 			break;
 		case DUEL_COUNTER:
+			boss->v.ideal_yaw += 1;
 			giant.repair[giant.repair[0]->v.health > 0 ? 1 : 0]->v.health = 2;
 			boss->v.frags = DUEL_READY;
 			boss->v.ltime = now + 4;

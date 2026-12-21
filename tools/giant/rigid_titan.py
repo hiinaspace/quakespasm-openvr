@@ -47,24 +47,58 @@ def castings(poses, faces, uv, rig):
         welded = np.unique(p.round(2), axis=0, return_inverse=True)[1].ravel()
         _, freq = np.unique(np.sort(welded[edges], axis=1), axis=0, return_inverse=True)
         boundary = edges[np.bincount(freq.ravel())[freq.ravel()] == 1]
+        # Close each cut locally. A single fan to the part centroid made
+        # long spikes between disjoint ankle cuts. Keep the cap UVs local
+        # as well, so a cut cannot sample a stripe across the whole atlas.
+        labels = np.arange(len(p))
+        a, b = welded[boundary].T
+        while True:
+            before = labels.copy()
+            np.minimum.at(labels, a, labels[b])
+            np.minimum.at(labels, b, labels[a])
+            labels = labels[labels]
+            if np.array_equal(before, labels):
+                break
+        _, loops = np.unique(labels[a], return_inverse=True)
+        loops = loops.ravel()
+        edge_points = p[boundary].mean(axis=1)
+        centres = np.zeros((loops.max() + 1, 3))
+        np.add.at(centres, loops, edge_points)
+        centres /= np.bincount(loops)[:, None]
         rim, local = np.unique(boundary, return_inverse=True)
-        a, b = boundary.T
-        c, d = local.reshape(-1, 2).T + len(p)
-        shell = np.vstack([p, p[rim] * 0.62 + p.mean(0) * 0.38, p.mean(0)])
+        local = local.reshape(-1, 2)
+        inset = (
+            p[rim] * 0.74
+            + centres[loops[np.unique(boundary.ravel(), return_index=True)[1] // 2]]
+            * 0.26
+        )
+        shell = np.vstack([p, p[rim], inset, centres])
+        a, b = local.T + len(p)
+        c, d = a + len(rim), b + len(rim)
         tri = np.vstack(
             [
                 tris,
                 np.column_stack([b, a, c]),
                 np.column_stack([b, c, d]),
-                np.column_stack([d, c, np.full(len(d), len(shell) - 1)]),
+                np.column_stack([d, c, len(p) + 2 * len(rim) + loops]),
             ]
         )
-        st = np.vstack([uv[ids], uv[ids[rim]], uv[ids[0]]])
+        st = np.vstack([uv[ids], np.tile([0.03, 0.03], (len(shell) - len(p), 1))])
         parts.append((ids, shell, tri, st))
     result = []
     for name, guide in poses:
         # Rock over the ankle bearings. The feet remain fixed throughout.
         pitch = {
+            "rise2": 4,
+            "rise3": 10,
+            "rise4": 35,
+            "rise5": 31,
+            "rise6": 9,
+            "sweep2": -3,
+            "sweep3": -6,
+            "sweep4": 32,
+            "sweep5": 22,
+            "sweep6": 6,
             "charge2": -3,
             "charge3": -5,
             "strike1": 23,

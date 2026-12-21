@@ -61,6 +61,42 @@ def mdl(path, poses, faces, uv, skin):
     path.write_bytes(data)
 
 
+def sidestep(poses, parts):
+    """Twelve 150 ms poses. Counter-rotate each planted foot against the
+    server's 20 degree orbit. Keys are relative to the turning root."""
+    from rigid_titan import rotation
+
+    start = len(poses)
+    rest = poses[0][1]
+    pivot = np.array([1440.0, 0.0, 0.0])
+    names = list(parts)
+    for k in range(1, 13):
+        phase = k / 12
+        xyz = rest.copy()
+        for name, i, j in zip(
+            names, parts.values(), [*list(parts.values())[1:], len(rest)]
+        ):
+            if name in (
+                "boot-1",
+                "boot1",
+                "Left_boot",
+                "Right_boot",
+                "Right_greave",
+                "Left_greave",
+            ):
+                u = np.clip(
+                    2 * phase - (name in ("boot1", "Left_boot", "Left_greave")), 0, 1
+                )
+                turn = 20 * (u * u * (3 - 2 * u) - phase)
+                xyz[i:j] = (rest[i:j] - pivot) @ rotation(2, turn).T + pivot
+                xyz[i:j, 2] += 133 * np.sin(np.pi * u) ** 2
+            else:
+                xyz[i:j, 2] += 47 * np.sin(phase * 2 * np.pi) ** 2
+                xyz[i:j, 1] += 60 * np.sin(phase * 2 * np.pi)
+        poses.append((f"step{k}", xyz))
+    return [0, *range(start, start + 12)]
+
+
 def titan(folder):
     pos, uv, faces, _, *rig = unpack_model(
         REPO / "Misc/titan_assets/agarthan-titan.glb"
@@ -70,6 +106,7 @@ def titan(folder):
     from rigid_titan import castings
 
     parts, poses, faces, uv = castings(poses, faces, uv, rig)
+    stride = sidestep(poses, parts)
     base = REPO / "Misc/vq_pak/progs/titan/glacier_titan.mdl"
     skin = np.frombuffer(
         base.read_bytes(), offset=88, count=512 * 512, dtype="u1"
@@ -87,6 +124,9 @@ def titan(folder):
         parts,
         {
             "Idle": ([0, 1, 2, 3, 0], 0.65),
+            "Orbit_step": (stride, 0.15),
+            "Uppercut": ([0, *range(17, 23), 0], 0.45),
+            "Low_hook": ([0, *range(23, 29), 0], 0.45),
             "Counter": ([0, 4, 5, 6, 7, 8, 9, 0], 0.45),
             "Collapse": ([0, 10, 11, 12, 13], 0.45),
             "Hit": ([0, 14, 15, 16, 0], 0.45),
@@ -167,6 +207,7 @@ def santa(folder):
     Image.fromarray(rgb).save(folder / "santa.mdl_0.png")
     Image.fromarray(light).save(folder / "santa.mdl_0_glow.png")
     poses, faces, uv, groups = build()
+    stride = sidestep(poses, groups)
     mdl(folder / "santa.mdl", poses, faces, uv, skin)
     export(
         folder / "santa.glb",
@@ -176,6 +217,9 @@ def santa(folder):
         groups,
         {
             "Idle": ([*range(9), 0], 0.55),
+            "Orbit_step": (stride, 0.15),
+            "Rising_cut": ([0, *range(28, 42), 0], 0.4),
+            "Low_cut": ([0, *range(42, 56), 0], 0.4),
             "Double_cut": ([0, *range(9, 23), 0], 0.4),
             "Hit": ([0, *range(23, 28)], 0.18),
         },
@@ -241,7 +285,7 @@ def shutters(folder):
             if i == 0 and not k:
                 mdl(
                     folder / "shard.mdl",
-                    [("shard", np.array(mesh.points) - [0, 57, 0])],
+                    [("shard", 1.65 * (np.array(mesh.points) - [0, 57, 0]))],
                     np.array(mesh.faces),
                     mesh.uv,
                     skin,

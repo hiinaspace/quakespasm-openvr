@@ -410,7 +410,7 @@ static void Giant_StartFrame (int frame)
 	giant.prev_frame = giant.frame;
 	giant.frame = frame;
 	giant.change_time = qcvm->time;
-	giant.duration = giant.finale ? 0.45 : 1.0 / q_max (0.05f, giant_rate.value);
+	giant.duration = giant.duel && frame >= 29 ? .15 : giant.finale ? 0.45 : 1.0 / q_max (0.05f, giant_rate.value);
 	edict_t *e = giant.ent;
 	// what SV_RunThink would leave for a progs monster, so the frame goes out with its duration
 	e->oldframe = e->v.frame;

@@ -443,7 +443,8 @@ void R_ParticleExplosion (vec3_t org)
 	int			i, j;
 	particle_t *p;
 
-	for (i = 0; i < 1024; i++)
+	const qboolean duel = !strcmp (cl.mapname, "giant_duel");
+	for (i = 0; i < (duel ? 240 : 1024); i++)
 	{
 		if (!free_particles)
 			return;
@@ -460,7 +461,7 @@ void R_ParticleExplosion (vec3_t org)
 			p->type = pt_explode;
 			for (j = 0; j < 3; j++)
 			{
-				p->org[j] = org[j] + ((COM_Rand () % 32) - 16);
+				p->org[j] = org[j] + ((COM_Rand () % 32) - 16) * (duel ? 6 : 1);
 				p->vel[j] = (COM_Rand () % 512) - 256;
 			}
 		}
@@ -469,7 +470,7 @@ void R_ParticleExplosion (vec3_t org)
 			p->type = pt_explode2;
 			for (j = 0; j < 3; j++)
 			{
-				p->org[j] = org[j] + ((COM_Rand () % 32) - 16);
+				p->org[j] = org[j] + ((COM_Rand () % 32) - 16) * (duel ? 6 : 1);
 				p->vel[j] = (COM_Rand () % 512) - 256;
 			}
 		}
@@ -819,6 +820,7 @@ void CL_RunParticles (void)
 	extern cvar_t sv_gravity;
 
 	frametime = q_max (0.0, cl.time - cl.oldtime);
+	const qboolean duel = !strcmp (cl.mapname, "giant_duel");
 	time3 = frametime * 15;
 	time2 = frametime * 10;
 	time1 = frametime * 5;
@@ -871,18 +873,18 @@ void CL_RunParticles (void)
 			break;
 
 		case pt_explode:
-			p->ramp += time2;
+			p->ramp += duel ? time2*.45f : time2;
 			if (p->ramp >= 8)
 				p->die = -1;
 			else
 				p->color = ramp1[(int)p->ramp];
 			for (i = 0; i < 3; i++)
-				p->vel[i] += p->vel[i] * dvel;
+				p->vel[i] += p->vel[i] * dvel * (duel ? .16f : 1.f);
 			p->vel[2] -= grav;
 			break;
 
 		case pt_explode2:
-			p->ramp += time3;
+			p->ramp += duel ? time3*.4f : time3;
 			if (p->ramp >= 8)
 				p->die = -1;
 			else
@@ -959,6 +961,7 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 	else
 		vertices = (basicvertex_t *)R_VertexAllocate (num_particles * 3 * sizeof (basicvertex_t), &vertex_buffer, &vertex_buffer_offset);
 
+	const qboolean duel = !strcmp (cl.mapname, "giant_duel");
 	int current_vertex = 0;
 	for (p = active_particles; p; p = p->next)
 	{
@@ -969,6 +972,8 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 		else
 			scale = 1 + scale * 0.004;
 
+		if (duel && (p->type == pt_explode || p->type == pt_explode2))
+			scale *= 5.f - .38f * p->ramp;
 		scale *= texturescalefactor; // johnfitz -- compensate for apparent size of different particle textures
 
 		byte *c = (byte *)&d_8to24table[(int)p->color];

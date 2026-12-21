@@ -364,7 +364,7 @@ class Forge:
 
 
 # Pitch forward, turn, upper arm, lower arm, sweep, blade lift, guard, chin.
-IDLE = (4, 0, 13, 53, -12, -35, 18, 0)
+IDLE = (4, 0, 13, 53, -12, -14, 18, 0)
 SWING = [
     (0, -9, 2, 46, -23, -22, 30, 1),
     (-4, -18, 8, 63, -35, 8, 38, 3),
@@ -384,8 +384,8 @@ SWING = [
 HIT = [
     (-9, -12, 23, 57, -28, -24, 44, -12),
     (-21, -18, 28, 64, -33, -20, 57, -20),
-    (-14, -16, 18, 39, -28, -44, 28, 16),
-    (-5, -8, 8, 36, -20, -46, 23, 13),
+    (-14, -16, 18, 49, -28, -23, 28, 16),
+    (-5, -8, 8, 50, -20, -14, 23, 13),
     IDLE,
 ]
 
@@ -397,12 +397,25 @@ def build():
         for i in range(9)
     ]
     poses = []
-    for i, key in enumerate(idle + SWING + HIT):
+    # Two variations of the same cut. Wind the blade low
+    # then carry through overhead, or bring it down into the knee line.
+    variants = []
+    for direction in (1, -1):
+        for j, key in enumerate(SWING):
+            v = np.array(key, dtype=float)
+            lift = [1, -13, -20, -13, 19, 26, 29, 25, 16, 9, 3, -12, -8, -3][
+                j
+            ] * (1 if direction == 1 else -0.4)
+            v[[2, 3, 5]] += lift * np.array([0.52, 0.68, 1.25])
+            v[0] -= lift * 0.18
+            variants.append(v)
+    for i, key in enumerate(idle + SWING + HIT + variants):
         mesh = Forge().build(key)
         points = np.array(mesh.points)
         if not i:
             scale = 3200 / points[:, 2].max()
             groups = mesh.parts
         assert groups == mesh.parts
+        assert points[groups["saw"] : groups["pauldron1"], 2].min() * scale > 20, i
         poses.append((f"servo{i}", points * scale - [0, 0, 1056]))
     return poses, np.array(mesh.faces), mesh.uv, groups

@@ -132,6 +132,10 @@ def skin_poses(positions, nodes, joints, joint_ids, weights, inverse_bind, duel=
     }
     if duel:
         sequences["recoil"] = [(-14,-11,0,0,-12,-.02),(-9,-7,0,0,-7,-.03),(-3,0,0,0,-2,0)]
+        sequences["rise"] = [(3,3,4,17,-2,0),(9,5,10,27,2,-.015),(14,8,15,34,6,-.035),
+                             (2,-6,27,10,-8,0),(-7,-9,20,5,-12,0),(-3,-4,10,4,-4,0)]
+        sequences["sweep"] = [(-3,5,8,13,0,0),(-5,9,14,21,-4,0),(-4,13,19,29,1,0),
+                              (17,-9,34,5,12,-.03),(14,-12,19,7,8,-.025),(5,-6,10,5,4,0)]
     for prefix, keys in sequences.items():
         for frame, (pitch, yaw, swing, elbow, chin, drop) in enumerate(keys, start=1):
             local = [m.copy() for m in rest_local]
@@ -174,8 +178,9 @@ def skin_poses(positions, nodes, joints, joint_ids, weights, inverse_bind, duel=
 
     # Measure the evaluated rig so the height in the final MDL, including
     # its tallest pose, stays at the authored size.
-    floor = min(points[:, 2].min() for _, points in poses)
-    ceiling = max(points[:, 2].max() for _, points in poses)
+    reference = poses[:17] if duel else poses
+    floor = min(points[:, 2].min() for _, points in reference)
+    ceiling = max(points[:, 2].max() for _, points in reference)
     scale = HEIGHT / (ceiling - floor)
     for name, points in poses:
         points[:, 2] -= floor
