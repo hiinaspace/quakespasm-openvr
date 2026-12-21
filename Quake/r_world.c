@@ -1248,11 +1248,9 @@ static void R_FlushBatch (
 		// changing the shared world push-constant layout.
 		uint32_t instance_flags = use_zbias ? 0x80000000u : 0u;
 		// Direct chains use no instance buffer. Mark unbaked cave geometry for
-		// cool ambient + a short eye light, retaining emissive texture masks.
-		extern cvar_t r_terrain_model_light;
-		if (terrain_client && r_terrain_model_light.value > 0 && cl.worldmodel && !cl.worldmodel->lightdata &&
-			r_fullbright_cheatsafe && !r_fullbright.value && !r_lightmap.value && !CL_CaveLabFullbright ())
-			instance_flags |= 0x40000000u;
+		// the cave's own light (world_common.inc), retaining emissive texture masks.
+		if (r_fullbright_cheatsafe && R_TerrainLightsModels ())
+			instance_flags |= cbx->brush_pickup ? 0x60000000u : 0x40000000u;
 		R_PushConstants (cbx, VK_SHADER_STAGE_ALL_GRAPHICS, 21 * sizeof (float), sizeof (instance_flags), &instance_flags);
 
 		if (!r_fullbright_cheatsafe)
@@ -1506,7 +1504,9 @@ void R_DrawTextureChains (cb_context_t *cbx, qmodel_t *model, entity_t *ent, tex
 
 	if (!r_gpulightmapupdate.value)
 		R_UploadLightmaps ();
+	cbx->brush_pickup = !strncmp (model->name, "maps/b_", 7);
 	R_DrawTextureChains_Multitexture (cbx, model, ent, chain, entalpha, 0, model->texofs[TEXTYPE_SKY], R_WORLD_DRAW_ALL);
+	cbx->brush_pickup = false;
 }
 
 /*

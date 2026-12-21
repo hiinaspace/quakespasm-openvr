@@ -68,6 +68,7 @@ static double		   terrain_last_remesh_ms;
 static int			   terrain_last_remesh_chunks;
 
 static cvar_t r_terrain = {"r_terrain", "1", CVAR_NONE};
+extern cvar_t r_terrain_model_light, r_fullbright, r_lightmap, r_gpulightmapupdate;
 static cvar_t r_terrain_lamp = {"r_terrain_lamp", "205", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off (450 before 2026-12-12)
 // the eye lamp's strength straight on (0.85 before 2026-12-12: it lit everything in view, so a flare hardly showed)
 static cvar_t r_terrain_lamp_strength = {"r_terrain_lamp_strength", "0.18", CVAR_NONE};
@@ -490,7 +491,6 @@ void R_Terrain_Init (void)
 	Cvar_RegisterVariable (&r_terrain_ambient);
 	Cvar_RegisterVariable (&r_terrain_biome);
 	Cvar_RegisterVariable (&r_terrain_dlights);
-	extern cvar_t r_terrain_model_light;
 	Cvar_RegisterVariable (&r_terrain_model_light);
 	Cvar_RegisterVariable (&r_terrain_style);
 	Cvar_RegisterVariable (&r_terrain_props);
@@ -532,6 +532,76 @@ static float Terrain_DlightFall (float dist, float radius)
 	if (r_terrain_dlight_falloff.value == 0.0f)
 		return (1.0f - d) * (1.0f - d);
 	return CLAMP (0.0f, (1.0f - d) * 2.0f / (1.0f + d * d), 1.0f);
+}
+
+// The live dynamic lights with the colour the cave shows them in. Plain white ones are warmed so fire reads against the ice.
+static int Terrain_GatherLights (const dlight_t *lights[MAX_DLIGHTS], float light_rgb[MAX_DLIGHTS][3])
+{
+	int n = 0;
+	if (r_terrain_dlights.value <= 0.0f)
+		return 0;
+	for (int i = 0; i < MAX_DLIGHTS; ++i)
+	{
+		const dlight_t *dl = &cl_dlights[i];
+		if (dl->die < cl.time || dl->radius <= 0.0f)
+			continue;
+		const qboolean white = fabsf (dl->color[0] - dl->color[1]) < 0.05f && fabsf (dl->color[1] - dl->color[2]) < 0.05f;
+		const float	   level = white ? (dl->color[0] > 0.0f ? dl->color[0] : 1.0f) : 1.0f;
+		light_rgb[n][0] = (white ? level : dl->color[0]) * r_terrain_dlights.value;
+		light_rgb[n][1] = (white ? level * 0.74f : dl->color[1]) * r_terrain_dlights.value;
+		light_rgb[n][2] = (white ? level * 0.42f : dl->color[2]) * r_terrain_dlights.value;
+		lights[n++] = dl;
+	}
+	return n;
+}
+
+// True when everything that is not terrain (monsters, items, kit pieces, props) takes the cave's light instead of the full
+// brightness the engine falls back to in a map without baked light.
+qboolean R_TerrainLightsModels (void)
+{
+	return terrain_client && r_terrain.value && cl.worldmodel && !cl.worldmodel->lightdata && r_terrain_model_light.value > 0.0f && !r_fullbright.value &&
+		   !r_lightmap.value && r_gpulightmapupdate.value && !CL_CaveLabFullbright (); // CPU lightmap frames publish no clustered lights
+}
+
+// The ambient and eye-lamp terms of the cave for the brush shader: rgb and dynamic light strength, rgb and lamp falloff.
+void R_TerrainLightTerms (float ambient[4], float lamp[4])
+{
+	const terrain_style_t *st = R_TerrainStyle_Current () > 0 ? R_TerrainStyle_Get () : NULL;
+	const float			   reach = r_terrain_lamp.value * (st ? st->lamp_reach : 1.0f);
+	for (int c = 0; c < 3; ++c)
+	{
+		ambient[c] = (st ? st->ambient[c] : 1.0f) * r_terrain_ambient.value;
+		lamp[c] = reach > 0.0f ? (st ? st->lamp[c] : 1.0f) * r_terrain_lamp_strength.value : 0.0f;
+	}
+	ambient[3] = r_terrain_dlights.value;
+	lamp[3] = reach > 0.0f ? 1.0f / (reach * reach * 0.08f) : 0.0f;
+}
+
+// The light the cave would show at a point: ambient, the eye lamp and every dynamic light, with the terrain's own curves.
+// 1 is the surface's full colour. Without a normal (a whole model) the facing term is an average one.
+void R_TerrainLightAt (const vec3_t pos, const float *normal, float rgb[3])
+{
+	const dlight_t *lights[MAX_DLIGHTS];
+	float			light_rgb[MAX_DLIGHTS][3], ambient[4], lamp[4];
+	const int		num = Terrain_GatherLights (lights, light_rgb);
+	vec3_t			to;
+	R_TerrainLightTerms (ambient, lamp);
+	VectorSubtract (r_origin, pos, to);
+	float dist2 = DotProduct (to, to);
+	float facing = normal ? q_max (0.0f, DotProduct (to, normal) / sqrtf (dist2 + 1.0f)) : 0.7f;
+	for (int c = 0; c < 3; ++c)
+		rgb[c] = ambient[c] * (normal ? 0.75f + 0.25f * normal[2] : 0.9f) + lamp[c] * facing / (1.0f + dist2 * lamp[3]);
+	for (int n = 0; n < num; ++n)
+	{
+		VectorSubtract (lights[n]->origin, pos, to);
+		dist2 = DotProduct (to, to);
+		if (dist2 >= lights[n]->radius * lights[n]->radius)
+			continue;
+		const float dist = sqrtf (dist2);
+		facing = normal ? (DotProduct (to, normal) / (dist + 1.0f) + 0.45f) / 1.45f : 0.7f;
+		if (facing > 0.0f)
+			VectorMA (rgb, Terrain_DlightFall (dist, lights[n]->radius) * facing, light_rgb[n], rgb);
+	}
 }
 
 static void R_Terrain_Remesh_cb (cvar_t *var)
@@ -628,24 +698,10 @@ void R_DrawTerrain (cb_context_t *cbx)
 	const float ambient = r_terrain_ambient.value;
 	const int	ice = r_terrain_biome.value != 0.0f;
 
-	// The engine's dynamic lights (rocket glow, explosions, muzzle flashes, flares). Plain white
-	// ones are warmed so fire reads against the ice.
+	// The engine's dynamic lights (rocket glow, explosions, muzzle flashes, flares).
 	const dlight_t *lights[MAX_DLIGHTS];
 	float			light_rgb[MAX_DLIGHTS][3];
-	int				num_lights = 0;
-	if (r_terrain_dlights.value > 0.0f)
-		for (int i = 0; i < MAX_DLIGHTS; ++i)
-		{
-			const dlight_t *dl = &cl_dlights[i];
-			if (dl->die < cl.time || dl->radius <= 0.0f)
-				continue;
-			const qboolean white = fabsf (dl->color[0] - dl->color[1]) < 0.05f && fabsf (dl->color[1] - dl->color[2]) < 0.05f;
-			const float	   level = white ? (dl->color[0] > 0.0f ? dl->color[0] : 1.0f) : 1.0f;
-			light_rgb[num_lights][0] = (white ? level : dl->color[0]) * r_terrain_dlights.value;
-			light_rgb[num_lights][1] = (white ? level * 0.74f : dl->color[1]) * r_terrain_dlights.value;
-			light_rgb[num_lights][2] = (white ? level * 0.42f : dl->color[2]) * r_terrain_dlights.value;
-			lights[num_lights++] = dl;
-		}
+	const int		num_lights = Terrain_GatherLights (lights, light_rgb);
 	for (int i = 0; i < terrain_draw_count + terrain_ice_count; ++i)
 	{
 		terrain_draw_t *draw = i < terrain_draw_count ? &terrain_draws[i] : &terrain_ice_draws[i - terrain_draw_count];
@@ -760,20 +816,7 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 
 	const dlight_t *lights[MAX_DLIGHTS];
 	float			light_rgb[MAX_DLIGHTS][3];
-	int				num_lights = 0;
-	if (r_terrain_dlights.value > 0.0f)
-		for (int i = 0; i < MAX_DLIGHTS; ++i)
-		{
-			const dlight_t *dl = &cl_dlights[i];
-			if (dl->die < cl.time || dl->radius <= 0.0f)
-				continue;
-			const qboolean white = fabsf (dl->color[0] - dl->color[1]) < 0.05f && fabsf (dl->color[1] - dl->color[2]) < 0.05f;
-			const float	   level = white ? (dl->color[0] > 0.0f ? dl->color[0] : 1.0f) : 1.0f;
-			light_rgb[num_lights][0] = (white ? level : dl->color[0]) * r_terrain_dlights.value;
-			light_rgb[num_lights][1] = (white ? level * 0.74f : dl->color[1]) * r_terrain_dlights.value;
-			light_rgb[num_lights][2] = (white ? level * 0.42f : dl->color[2]) * r_terrain_dlights.value;
-			lights[num_lights++] = dl;
-		}
+	const int		num_lights = Terrain_GatherLights (lights, light_rgb);
 
 	for (int i = 0; i < terrain_draw_count + terrain_ice_count; ++i)
 	{

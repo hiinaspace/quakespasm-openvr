@@ -4,8 +4,9 @@ vec4 WorldFragmentColor ()
 	/* Both derivative users must run before a cutout discard so neighboring
 	 * lanes retain valid finite differences. */
 	cluster_surface_t cluster_surface;
+	const bool cave = (in_instance_flags & 0x40000000u) != 0u;
 	const bool clustered = ClusteredLightingActive ();
-	if (clustered)
+	if (clustered || cave)
 		cluster_surface = ClusterPrepareSurface (in_instance_flags, in_eye_index);
 	const float dither_fade = SurfaceDitherFade (in_texcoords.zw);
 #if !HIDDEN_AREA_OPAQUE
@@ -24,12 +25,9 @@ vec4 WorldFragmentColor ()
 	}
 	else
 		light = texture (lightmap_tex, in_texcoords.zw).rgb * lm_multiplier;
-	if ((in_instance_flags & 0x40000000u) != 0u)
-	{
-		float reach = max (1.0 - in_fog_frag_coord / 205.0, 0.0);
-		light = vec3 (0.11, 0.14, 0.20) + vec3 (0.36, 0.33, 0.29) * reach;
-	}
-	if (clustered)
+	if (cave) // 0x20000000: a pickup, a little easier to find in the dark
+		light = min (max (CaveLight (cluster_surface), cluster_data.cave_ambient.rgb * 2.5f) + ((in_instance_flags & 0x20000000u) != 0u ? vec3 (0.12f, 0.10f, 0.05f) : vec3 (0.0f)), vec3 (lm_multiplier));
+	else if (clustered)
 	{
 		/* Native update_lightmap.inc stores unscaled dynamic units for 8-bit,
 		 * and multiplies by .25 for 10-bit. World then multiplies by 2/8:

@@ -999,7 +999,7 @@ void CL_Festive_Light (const entity_t *e, float light[3])
 	if (Festive_IsModel (e->model, SEAL_VIEWMODEL))
 		glow = 0.75f;
 	else if (Festive_IsModel (e->model, "progs/hyperborea/statue_iceseal.mdl"))
-		glow = 0.6f;
+		glow = R_TerrainLightsModels () ? 0.16f : 0.6f; // a faint glow of its own in a lit cave
 	for (int c = 0; c < 3; ++c)
 		light[c] = q_max (light[c], glow);
 }

@@ -1394,11 +1394,24 @@ static int PushBulb (terrain_gpuvert_t *out, const vec3_t c, float r, const byte
 	return n;
 }
 
+// Vertices are pushed every frame with their final colour, so cloth, cord and iron take the cave's light here. glow: the share of
+// the colour that shows without any light.
+static void LitColor (const vec3_t at, const byte rgb[3], float glow, byte out[3])
+{
+	float light[3] = {1.0f, 1.0f, 1.0f};
+	if (R_TerrainLightsModels ())
+		R_TerrainLightAt (at, NULL, light);
+	for (int c = 0; c < 3; ++c)
+		out[c] = (byte)q_min (255.0f, rgb[c] * q_min (1.4f, R_TerrainLightsModels () ? glow + light[c] : 1.0f));
+}
+
 static int PushCord (terrain_gpuvert_t *out, const vec3_t a, const vec3_t b)
 {
-	static const byte cord[3] = {14, 30, 16};
+	static const byte cord_color[3] = {14, 30, 16};
+	byte			  cord[3];
 	const vec3_t	  offs[2] = {{0.8f, 0.0f, 0.0f}, {0.0f, 0.8f, 0.0f}};
 	int				  n = 0;
+	LitColor (a, cord_color, 0.0f, cord);
 	for (int s = 0; s < 2; ++s)
 	{
 		vec3_t q[4];
@@ -1507,10 +1520,12 @@ static int PushCrystal (terrain_gpuvert_t *out, const terrain_crystal_t *cr)
 			const int k2 = (k + 1) % 6;
 			byte	  rgb[3];
 			FacetColor (ring0[k], ring0[k2], ring1[k2], col, cr->dark ? 0.0f : 0.05f, rgb);
+			LitColor (cr->origin, rgb, cr->dark ? 0.0f : 0.35f, rgb); // ice crystals keep a third of their colour as a glow
 			PushTri (out + n, ring0[k], ring0[k2], ring1[k2], rgb);
 			PushTri (out + n + 3, ring0[k], ring1[k2], ring1[k], rgb);
 			n += 6;
 			FacetColor (ring1[k], ring1[k2], tip, col, cr->dark ? 0.0f : 0.22f, rgb);
+			LitColor (cr->origin, rgb, cr->dark ? 0.0f : 0.35f, rgb); // ice crystals keep a third of their colour as a glow
 			PushTri (out + n, ring1[k], ring1[k2], tip, rgb);
 			n += 3;
 		}
@@ -1520,9 +1535,11 @@ static int PushCrystal (terrain_gpuvert_t *out, const terrain_crystal_t *cr)
 
 static int PushCable (terrain_gpuvert_t *out, const vec3_t a, const vec3_t b)
 {
-	static const byte iron[3] = {20, 21, 24};
+	static const byte iron_color[3] = {60, 63, 72}; // unlit it was a third of this
+	byte			  iron[3];
 	const vec3_t	  offs[2] = {{1.9f, 0.0f, 0.0f}, {0.0f, 1.9f, 0.0f}};
 	int				  n = 0;
+	LitColor (a, iron_color, 0.0f, iron);
 	for (int s = 0; s < 2; ++s)
 	{
 		vec3_t q[4];
@@ -1611,7 +1628,8 @@ void R_TerrainProps_Draw (cb_context_t *cbx)
 				// a pennant: 8 wide along the cord, 10 long, its tip stirring in a draught
 				const float	 sway = 1.6f * sinf (time * 1.7f + (float)i * 0.9f + (float)s);
 				const byte	*fc = prayer_flag_colors[str->colors[i] & 3];
-				const byte	 rgb[3] = {(byte)(fc[0] >> 1), (byte)(fc[1] >> 1), (byte)(fc[2] >> 1)};
+				byte		 rgb[3] = {(byte)(fc[0] >> 1), (byte)(fc[1] >> 1), (byte)(fc[2] >> 1)};
+				LitColor (knot, rgb, 0.0f, rgb);
 				vec3_t		 l = {knot[0] - along[0] * 4.0f, knot[1] - along[1] * 4.0f, knot[2]}, r = {knot[0] + along[0] * 4.0f, knot[1] + along[1] * 4.0f, knot[2]};
 				vec3_t		 tip = {knot[0] - along[1] * sway, knot[1] + along[0] * sway, knot[2] - 10.0f};
 				PushTri (out + n, l, r, tip, rgb);

@@ -50,16 +50,14 @@ float r_avertexnormals[NUMVERTEXNORMALS][3] = {
 #define SHADEDOT_QUANT 16
 
 cvar_t r_aliasbatch = {"r_aliasbatch", "1", CVAR_ARCHIVE};
-// Opt-in: on terrain maps (no baked light) light alias models by the dark ambient + dlights
-// instead of the unlit fullbright fallback.
-cvar_t r_terrain_model_light = {"r_terrain_model_light", "0", CVAR_NONE};
+// On terrain maps (no baked light) models, kit pieces and props take the cave's own light. 0 is the unlit fullbright fallback.
+cvar_t r_terrain_model_light = {"r_terrain_model_light", "1", CVAR_NONE};
 
 /* True when the cheat-safe fullbright fallback (forced by a world without lightdata) should be
  * ignored for alias models. Explicit r_fullbright / r_lightmap debug still wins. */
 static qboolean R_AliasTerrainModelLight (void)
 {
-	return terrain_client && cl.worldmodel && !cl.worldmodel->lightdata && r_terrain_model_light.value > 0.0f &&
-		   !r_fullbright.value && !r_lightmap.value && !CL_CaveLabFullbright ();
+	return R_TerrainLightsModels ();
 }
 
 static qboolean R_AliasFullbrightFallback (void)
@@ -816,9 +814,21 @@ static void R_SetupAliasLighting (entity_t *e, vec3_t *shadevector, vec3_t *ligh
 	// if the initial trace is completely black, try again from above
 	// this helps with models whose origin is slightly below ground level
 	// (e.g. some of the candles in the DOTM start map)
-	// With r_terrain_model_light, the other terrain styles (no baked light either) get the same dark base.
-	const qboolean workshop = terrain_client && (R_TerrainStyle_Current () == 1 || (R_AliasTerrainModelLight () && !cl.worldmodel->lightdata));
-	if (workshop)
+	const qboolean cave = R_AliasTerrainModelLight ();
+	const qboolean workshop = !cave && terrain_client && R_TerrainStyle_Current () == 1;
+	if (cave)
+	{
+		// The same light as the ice around it, with a low floor so a monster in the dark is a shape and not a hole, and a little
+		// more on spinning pickups.
+		float		 rgb[3], ambient[4], lamp[4];
+		const vec3_t mid = {e->origin[0], e->origin[1], e->origin[2] + 0.5f * (e->model->mins[2] + e->model->maxs[2])};
+		const float	 accent = (e->model->flags & EF_ROTATE) ? 0.12f : 0.0f;
+		R_TerrainLightAt (mid, NULL, rgb);
+		R_TerrainLightTerms (ambient, lamp);
+		for (i = 0; i < 3; ++i)
+			(*lightcolor)[i] = 100.0f * (q_max (rgb[i], ambient[i] * 2.5f) + accent * (i == 0 ? 1.0f : i == 1 ? 0.8f : 0.4f));
+	}
+	else if (workshop)
 	{
 		// The empty BSP shell has no baked light for cave models. Its usual fallback is
 		// full white, which makes unlit props visible across an entire dark chamber.
@@ -833,7 +843,7 @@ static void R_SetupAliasLighting (entity_t *e, vec3_t *shadevector, vec3_t *ligh
 		R_LightPoint (e->origin, e->model->maxs[2] * 0.5f, &e->lightcache, lightcolor);
 
 	// add dlights
-	for (i = 0; i < MAX_DLIGHTS; i++)
+	for (i = 0; i < MAX_DLIGHTS && !cave; i++) // the cave light has them already
 	{
 		if (r_dynamic.value && cl_dlights[i].die >= cl.time)
 		{

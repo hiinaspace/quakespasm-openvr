@@ -19,7 +19,8 @@ struct cluster_light_t
 
 /* C ABI offsets: inverse VP 0, eye origin 128, eye forward 160, viewport
  * 192, params 208, counts 224, lights 240/stride48, masks 3312/stride8.
- * Each eye mask array spans 131072 bytes; frame slot spans 265456 bytes. */
+ * Each eye mask array spans 131072 bytes; cave terms follow at
+ * 265456 and 265472; frame slot spans 265488 bytes. */
 layout (std430, set = 4, binding = 2) buffer clustered_lighting_buffer
 {
 	mat4 inverse_view_projection[2];
@@ -30,6 +31,8 @@ layout (std430, set = 4, binding = 2) buffer clustered_lighting_buffer
 	uvec4 counts; // fragment light count, eye count, conservative x/y padding
 	cluster_light_t lights[MAX_CLUSTER_LIGHTS];
 	uvec2 masks[2][CLUSTER_LIGHT_COUNT];
+	vec4 cave_ambient; // rgb, dynamic light strength
+	vec4 cave_lamp;	   // rgb, falloff
 }
 cluster_data;
 
@@ -134,6 +137,41 @@ vec3 ClusterDynamicLight (const cluster_surface_t surface)
 		}
 	}
 	return accumulated;
+}
+
+/* Brush pieces standing in a cave: the terrain's own light (R_TerrainLightAt in r_terrain.c), so a
+ * gantry and the ice behind it darken together and answer the same flares. */
+vec3 CaveLight (const cluster_surface_t surface)
+{
+	const vec3 to_eye = cluster_data.eye_origin[surface.eye].xyz - surface.world_pos;
+	const float eye2 = dot (to_eye, to_eye);
+	vec3 light = cluster_data.cave_ambient.rgb * (0.75f + 0.25f * surface.normal.z);
+	light += cluster_data.cave_lamp.rgb * max (dot (to_eye, surface.normal), 0.0f) / sqrt (eye2 + 1.0f) / (1.0f + eye2 * cluster_data.cave_lamp.w);
+	if (!ClusteredLightingActive ())
+		return light;
+	const uvec2 mask_words = cluster_data.masks[surface.eye][ClusterIndex (surface)];
+	for (uint word = 0u; word < 2u; ++word)
+	{
+		uint mask = mask_words[word];
+		while (mask != 0u)
+		{
+			const uint bit = uint (findLSB (mask));
+			mask &= ~(1u << bit);
+			const uint index = word * 32u + bit;
+			if (index >= cluster_data.counts.x)
+				continue;
+			const cluster_light_t l = cluster_data.lights[index];
+			const vec3 to_light = l.origin - surface.world_pos;
+			const float dist = length (to_light), d = dist / max (l.radius, 1.0f);
+			if (d >= 1.0f)
+				continue;
+			const float facing = (dot (to_light, surface.normal) / (dist + 1.0f) + 0.45f) / 1.45f;
+			const bool white = abs (l.color.r - l.color.g) < 0.05f && abs (l.color.g - l.color.b) < 0.05f;
+			const vec3 color = white ? vec3 (1.0f, 0.74f, 0.42f) * (l.color.r > 0.0f ? l.color.r : 1.0f) : l.color;
+			light += color * (cluster_data.cave_ambient.w * max (facing, 0.0f) * clamp ((1.0f - d) * 2.0f / (1.0f + d * d), 0.0f, 1.0f));
+		}
+	}
+	return light;
 }
 #endif
 

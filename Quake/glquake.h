@@ -384,6 +384,7 @@ typedef struct cb_context_s
 	main_render_pass_variant_t pipeline_variant;
 	qboolean				   depth_only;
 	qboolean				   hidden_area_masked_world;
+	qboolean				   brush_pickup; // drawing an ammo or health box: a dark cave still shows it faintly
 	VkDescriptorSet		   scene_descriptor_override;
 	uint32_t			   scene_uniform_offset_override;
 	int						   subpass;

@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_brush.c: brush model rendering. renamed from r_surf.c
 
 #include "quakedef.h"
+#include "terrain.h"
 #include "r_vrik_render.h"
 
 #include <limits.h>
@@ -415,10 +416,13 @@ typedef struct cluster_lighting_frame_s
 	uint32_t	 counts[4]; /* fragment lights, eye count, VRS x/y padding */
 	lm_compute_light_t lights[MAX_DLIGHTS];
 	uint32_t	 masks[2][CLUSTER_LIGHT_COUNT][2];
+	float		 cave_ambient[4]; /* rgb, dynamic light strength; see R_TerrainLightTerms */
+	float		 cave_lamp[4];	  /* rgb, falloff */
 } cluster_lighting_frame_t;
 /* Binding 2 std430 ABI: matrices 0, origins 128, forwards 160, viewport
  * 192, params 208, counts 224, lights 240 (stride 48), masks 3312
- * (uvec2 stride 8, eye stride 131072), payload size 265456. Descriptor
+ * (uvec2 stride 8, eye stride 131072), cave terms 265456
+ * and 265472, payload size 265488. Descriptor
  * frame-slot stride is separately aligned to the device's storage limit. */
 COMPILE_TIME_ASSERT (cluster_forward_offset, offsetof (cluster_lighting_frame_t, eye_forward) == 160);
 COMPILE_TIME_ASSERT (cluster_viewport_offset, offsetof (cluster_lighting_frame_t, viewport) == 192);
@@ -426,7 +430,8 @@ COMPILE_TIME_ASSERT (cluster_params_offset, offsetof (cluster_lighting_frame_t, 
 COMPILE_TIME_ASSERT (cluster_counts_offset, offsetof (cluster_lighting_frame_t, counts) == 224);
 COMPILE_TIME_ASSERT (cluster_lights_offset, offsetof (cluster_lighting_frame_t, lights) == 240);
 COMPILE_TIME_ASSERT (cluster_masks_offset, offsetof (cluster_lighting_frame_t, masks) == 3312);
-COMPILE_TIME_ASSERT (cluster_frame_size, sizeof (cluster_lighting_frame_t) == 265456);
+COMPILE_TIME_ASSERT (cluster_cave_offset, offsetof (cluster_lighting_frame_t, cave_ambient) == 265456);
+COMPILE_TIME_ASSERT (cluster_frame_size, sizeof (cluster_lighting_frame_t) == 265488);
 
 #define WORKGROUP_BOUNDS_BUFFER_SIZE ((LMBLOCK_WIDTH / 8) * (LMBLOCK_HEIGHT / 8) * sizeof (lm_compute_workgroup_bounds_t))
 
@@ -4107,6 +4112,9 @@ static qboolean R_InvertMatrix4x4 (const float in[16], float out[16])
 
 static cluster_lighting_status_t R_EvaluateClusteredLighting (void)
 {
+	// Kit pieces in a cave have no lightmaps to update, so their lights always come through here, whatever r_clustered_lights says.
+	if (R_TerrainLightsModels () && vulkan_globals.cluster_lights_pipeline.handle != VK_NULL_HANDLE && r_dynamic.value != 0.0f)
+		return CLUSTER_STATUS_ACTIVE;
 	if (r_clustered_lights.value == 0.0f)
 		return CLUSTER_STATUS_OFF;
 	if (r_rtshadows.value > 0.0f)
@@ -4195,6 +4203,7 @@ static qboolean R_PublishClusteredLightingFrame (cb_context_t *cbx, int num_frag
 	frame->params[1] = q_max (gl_farclip.value, frame->params[0] + 1.0f);
 	frame->params[2] = q_max (0.0f, r_surface_dither.value);
 	frame->params[3] = effective ? 1.0f : 0.0f;
+	R_TerrainLightTerms (frame->cave_ambient, frame->cave_lamp);
 	frame->counts[0] = effective ? (uint32_t)num_fragment_lights : 0;
 	frame->counts[1] = eye_count;
 	frame->counts[2] = q_max (density_pad_x, rate_pad_x);
