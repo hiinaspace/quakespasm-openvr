@@ -86,9 +86,34 @@ typedef struct
 	terrain_line_t lines[TERRAIN_PLAN_LINES];
 } terrain_plan_t;
 
+// Deterministic mount points for the prebuilt .bsp kit modules (sv_kit.c). Only macro lab caves emit them.
+typedef enum
+{
+	TERRAIN_KIT_PIER_COLLAR,
+	TERRAIN_KIT_BRIDGE_SPAN,
+	TERRAIN_KIT_GANTRY_DECK,
+	TERRAIN_KIT_BULKHEAD_ARCH,
+	TERRAIN_KIT_HEADFRAME,
+	TERRAIN_KIT_AGARTHA_PLINTH,
+	TERRAIN_KIT_AGARTHA_GATE,
+	TERRAIN_KIT_AGARTHA_SHRINE,
+	TERRAIN_KIT_KIND_COUNT
+} terrain_kit_kind_t;
+
+#define TERRAIN_MAX_SOCKETS 64
+typedef struct
+{
+	float pos[3]; // world coords: base contact plane z = 0 of the .bsp module
+	float yaw;	  // degrees: +X local axis rotated around Z
+	int	  kind;	  // terrain_kit_kind_t
+	int	  room;	  // room index (for diagnostics)
+} terrain_socket_t;
+
 typedef struct
 {
 	terrain_plan_t *plan; // optional generation trace, local lab client only
+	terrain_socket_t *sockets; // kit mount points (macro caves only), or NULL
+	int				 num_sockets;
 	int32_t			 origin[3]; // world position of sample (0,0,0), Quake units
 	int32_t			 size[3];	// chunks per axis
 	uint32_t		 seed;
@@ -447,6 +472,11 @@ int	 SV_Ruins_Place (const float start[3]);		// after the map's things are place
 int	 SV_Ruins_PointSolid (const float p[3]);	// inside a building's player hull
 int	 SV_Ruins_BoxOverlaps (const float origin[3], const float mins[3], const float maxs[3]);
 void SV_Ruins_Report (void);					// terrain_ents
+void SV_Kit_Init (void);					// terrain_kit
+void SV_Kit_Clear (void);					// frees the kit pieces of an earlier build
+void SV_Kit_Precache (void);				// while a drg* map loads
+int	 SV_Kit_Spawn (const terrain_t *t);		// a .bsp piece at every socket the cave emitted; how many stood
+int	 SV_Kit_PointSolid (const float p[3]);	// inside a kit piece's player hull
 void SV_Ruins_LoadingSave (void);				// a saved game is being loaded over this map
 void SV_Ruins_Frame (void);						// once a server frame
 void SV_Terrain_InvalidateNav (void);			// solids changed outside the op log

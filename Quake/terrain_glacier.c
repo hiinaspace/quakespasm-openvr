@@ -910,6 +910,7 @@ typedef struct
 	double   tunnel_scale, gallery_scale, entry_scale;
 	int      hub_override, arrival;
 	bool	 big; // a region wider than drgbox's (the drgbig shell): one more gallery, larger and taller rooms
+	bool	 tall_vertical; // lab_vertical: a macro cave in a region about as tall as it is wide (11 chunks): stacked rooms and steep spiral connectors
 } gparams_t;
 
 static int AddNode (gmission_t *m, int role, int arche, int tier)
@@ -1150,10 +1151,12 @@ static double TierDz (const gparams_t *P)
 {
 	if (P->macro_mode == 0)
 		return TIER_DZ;
+	if (P->tall_vertical)
+		return 580.0;
 	return P->half[2] >= 1500.0 ? 264.0 : 208.0;
 }
 
-static double RestLen (const gmission_t *m, const gedge_t *e)
+static double RestLen (const gmission_t *m, const gedge_t *e, const gparams_t *P)
 {
 	const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
 	double		   dz = fabs (a->z0 + EdgeLevel (m, a, e) - b->z0 - EdgeLevel (m, b, e));
@@ -1164,11 +1167,19 @@ static double RestLen (const gmission_t *m, const gedge_t *e)
 		dz += stagger ? 160 : 40;
 	}
 	const double   min_run = e->kind == E_DROP ? 160 : dz * 2.1 + 120; // ~25 degree tunnels
-	return a->reff + b->reff + Maxd (e->kind == E_LOOP ? 380 : 200, min_run);
+	const double rest = a->reff + b->reff + Maxd (e->kind == E_LOOP ? 380 : 200, min_run);
+	// Steep stacked rooms stay close in plan: the connector coils down between them (HelixPlan/SpiralPlan) instead of stretching out
+	return P->tall_vertical ? Mind (rest, a->reff + b->reff + 750 + 0.3 * dz) : rest;
 }
 
 // Force layout. The rooms also keep inside the region: half[] is the region's half size in this frame.
-static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
+static void NodeZ (const gnode_t *n, double *lo, double *hi)
+{
+	*lo = n->z0 - macro_arch[n->macro_kind].low;
+	*hi = n->z0 + n->H + (n->role == R_ENTRANCE ? 420 : 0);
+}
+// trial > 0 (tall caves) draws its starting arrangement from a private stream: same room sizes, a different shuffle.
+static void LayoutOnce (gmission_t *m, grng_t *R, const gparams_t *P, int trial)
 {
 	const double tdz = TierDz (P);
 	int hub = -1;
@@ -1178,7 +1189,7 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		n->R = Rr (R, glacier_arch[n->arche].r0, glacier_arch[n->arche].r1);
 		n->ax = glacier_arch[n->arche].ax, n->ay = glacier_arch[n->arche].ay, n->H = glacier_arch[n->arche].H;
 		if (P->big && n->role == R_GALLERY)
-			n->R *= 1.35 * P->gallery_scale, n->H *= 1.25 * P->gallery_scale;
+			n->R *= P->tall_vertical ? (n->macro_kind == MK_SHAFT ? 1.4 : 1.0) : 1.35 * P->gallery_scale, n->H *= 1.25 * P->gallery_scale; // tall caves: smaller footprints, so floors can stack
 		if (n->role == R_ENTRANCE)
 		{
 			n->R *= P->entry_scale, n->H *= P->entry_scale;
@@ -1187,7 +1198,7 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		}
 		// Expand the layout footprint before routing the portals and balcony.
 		if (P->wide_atrium && n->role == R_HUB)
-			n->R *= 1.9;
+			n->R *= P->tall_vertical ? 1.5 : 1.9;
 		if (n->macro_kind)
 		{
 			// Footprint and height of the true silhouette, before the force layout sees it.
@@ -1201,10 +1212,13 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		{
 			hub = i;
 			n->balc = (n->tier - n->top_tier) * tdz;
+			if (P->tall_vertical)
+				n->balc = Mind (n->balc, 420.0); // keep the atrium's helix gentle
 			n->H = (P->wide_atrium ? 600 : glacier_arch[n->arche].H) + n->balc + (n->balc > 0 && P->terraces ? 170 : 0);
 		}
 	}
-	double	 ang = Rf (R) * G_TAU, x = 0, y = 0;
+	grng_t	 TR = Rng (Hash32 (P->seed, 0x4c415900u + (uint32_t)trial)), *PR = trial ? &TR : R;
+	double	 ang = Rf (PR) * G_TAU, x = 0, y = 0;
 	gnode_t *prev = NULL;
 	for (int i = 0; i < m->nroute; ++i)
 	{
@@ -1216,7 +1230,7 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		}
 		if (prev)
 		{
-			ang = prev->id == hub && i > 2 ? ang + G_PI * Rr (R, 0.5, 0.9) : ang + Rr (R, -0.9, 0.9);
+			ang = prev->id == hub && i > 2 ? ang + G_PI * Rr (PR, 0.5, 0.9) : ang + Rr (PR, -0.9, 0.9);
 			const double L = prev->reff + n->reff + 300;
 			x = prev->x + GCos (ang) * L, y = prev->y + GSin (ang) * L;
 		}
@@ -1232,13 +1246,25 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		for (int k = 0; k < m->nedges && !p; ++k)
 			if (m->edges[k].a == i || m->edges[k].b == i)
 				p = &m->nodes[m->edges[k].a == i ? m->edges[k].b : m->edges[k].a];
-		const double a = Rf (R) * G_TAU;
+		const double a = Rf (PR) * G_TAU;
 		n->x = p->x + GCos (a) * (p->reff + n->reff + 250), n->y = p->y + GSin (a) * (p->reff + n->reff + 250), n->placed = true;
 	}
 	const int N = m->nnodes;
+	// tall caves are laid out in 3D: rooms whose vertical extents (plus a rock cushion) are disjoint may stack in plan
+	double vlo[GMAX_NODES], vhi[GMAX_NODES];
+	for (int i = 0; i < N; ++i)
+	{
+		const gnode_t *n = &m->nodes[i];
+		vlo[i] = n->z0 - macro_arch[n->macro_kind].low;
+		vhi[i] = n->z0 + n->H + (n->role == R_ENTRANCE ? 420 : 0);
+	}
+	// Tall caves are tight: run the solver again, with firmer tunnel clearance, until no tunnel crosses a room that shares its height.
+	const int passes = P->tall_vertical ? 6 : 1;
+	for (int pass = 0; pass < passes; ++pass)
+	{
 	for (int it = 0; it < 500; ++it)
 	{
-		const double cool = 1 - it / 600.0;
+		const double cool = pass ? 0.4 * (1 - it / 500.0) : 1 - it / 600.0;
 		double		 fx[GMAX_NODES] = {0}, fy[GMAX_NODES] = {0};
 		for (int k = 0; k < m->nedges; ++k)
 		{
@@ -1246,7 +1272,7 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 			if (e->kind == E_DROP)
 				continue;
 			const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
-			const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, r = RestLen (m, e);
+			const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, r = RestLen (m, e, P);
 			double		   f = 0;
 			if (d < r)
 				f = (d - r) * 0.5;
@@ -1258,6 +1284,8 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 			for (int j = i + 1; j < N; ++j)
 			{
 				const gnode_t *a = &m->nodes[i], *b = &m->nodes[j];
+				if (P->tall_vertical && (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240))
+					continue;
 				const double   dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, md = a->reff + b->reff + 180;
 				if (d < md)
 				{
@@ -1274,13 +1302,19 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 			{
 				if (i == e->a || i == e->b)
 					continue;
+				if (P->tall_vertical)
+				{
+					const double za = a->z0 + EdgeLevel (m, a, e), zb = b->z0 + EdgeLevel (m, b, e);
+					if (vlo[i] > Maxd (za, zb) + 380 || vhi[i] < Mind (za, zb) - 200) // a tunnel's own height, portal levels of up to +-176 and rock overhead
+						continue;
+				}
 				const gnode_t *n = &m->nodes[i];
 				const double   dx = b->x - a->x, dy = b->y - a->y, l2 = dx * dx + dy * dy;
 				const double   t = Clampd (((n->x - a->x) * dx + (n->y - a->y) * dy) / l2, 0, 1);
-				const double   qx = n->x - (a->x + dx * t), qy = n->y - (a->y + dy * t), d = Hyp2 (qx, qy) + 1e-6, md = n->reff * (n->macro_kind ? 1.15 : 1.0) + 150 + (P->macro_mode > 0 ? 0.45 * P->tunnel_scale * 84 : 0); // macro caves: room for the tunnel's own width
+				const double   qx = n->x - (a->x + dx * t), qy = n->y - (a->y + dy * t), d = Hyp2 (qx, qy) + 1e-6, md = n->reff * (n->macro_kind ? 1.15 : 1.0) + 150 + (P->macro_mode > 0 ? 0.45 * P->tunnel_scale * 84 : 0) + pass * 60.0; // macro caves: room for the tunnel's own width
 				if (d < md)
 				{
-					const double f = (md - d) * 0.35;
+					const double f = (md - d) * 0.35 * (1 + 0.8 * pass);
 					fx[i] += f * qx / d, fy[i] += f * qy / d;
 					fx[e->a] -= f * qx / d * 0.5, fy[e->a] -= f * qy / d * 0.5, fx[e->b] -= f * qx / d * 0.5, fy[e->b] -= f * qy / d * 0.5;
 				}
@@ -1292,10 +1326,10 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 				const gnode_t *n = &m->nodes[i], *h = &m->nodes[hub];
 				if (i == hub || n->role == R_POCKET)
 					continue;
-				const double dx = h->x - n->x, dy = h->y - n->y, d = Hyp2 (dx, dy) + 1e-6, r = h->reff + n->reff + 420;
+				const double dx = h->x - n->x, dy = h->y - n->y, d = Hyp2 (dx, dy) + 1e-6, r = P->tall_vertical ? 400.0 : h->reff + n->reff + 420;
 				if (d > r)
 				{
-					const double f = (d - r) * 0.06;
+					const double f = (d - r) * (P->tall_vertical ? 0.12 : 0.06);
 					fx[i] += f * dx / d, fy[i] += f * dy / d;
 				}
 			}
@@ -1311,7 +1345,9 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		for (int i = 0; i < N; ++i)
 		{
 			gnode_t		*n = &m->nodes[i];
-			const double ex = P->half[0] - 200 - n->reff, ey = P->half[1] - 200 - n->reff;
+			double ex = P->half[0] - 200 - n->reff, ey = P->half[1] - 200 - n->reff;
+			if (P->tall_vertical) // a compact column: the footprint stays near 3200-4200 across while the floors drop 2500+
+				ex = Maxd (0.0, Mind (P->half[0] - 200, 1850.0) - n->reff), ey = Maxd (0.0, Mind (P->half[1] - 200, 1850.0) - n->reff);
 			n->x -= cx, n->y -= cy;
 			if (n->x > ex)
 				fx[i] -= (n->x - ex) * 0.6;
@@ -1328,6 +1364,58 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 			const double fl = Hyp2 (fx[i], fy[i]), mv = Mind (80, fl) * cool, l = fl + 1e-9;
 			n->x += fx[i] / l * mv, n->y += fy[i] / l * mv;
 		}
+		if (P->tall_vertical && it >= 120)
+			// Hard limits, projected after each step: a steep connector needs plan distance to coil in, and rooms that share height must not overlap.
+			for (int sweep = 0; sweep < 2; ++sweep)
+			{
+				for (int k = 0; k < m->nedges; ++k)
+				{
+					const gedge_t *e = &m->edges[k];
+					gnode_t		  *a = &m->nodes[e->a], *b = &m->nodes[e->b];
+					const double   dz = fabs (a->z0 + EdgeLevel (m, a, e) - b->z0 - EdgeLevel (m, b, e));
+					if (e->kind == E_DROP || dz <= 130)
+						continue;
+					const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, dmin = a->reff + b->reff + 450 + 0.4 * dz;
+					if (d < dmin)
+					{
+						const double f = (dmin - d) * 0.5;
+						a->x -= f * dx / d, a->y -= f * dy / d, b->x += f * dx / d, b->y += f * dy / d;
+					}
+				}
+				for (int i = 0; i < N; ++i)
+					for (int j = i + 1; j < N; ++j)
+					{
+						if (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240)
+							continue;
+						gnode_t		*a = &m->nodes[i], *b = &m->nodes[j];
+						const double dx = b->x - a->x, dy = b->y - a->y, d = Hyp2 (dx, dy) + 1e-6, dmin = a->reff + b->reff + 180;
+						if (d < dmin)
+						{
+							const double f = (dmin - d) * 0.5;
+							a->x -= f * dx / d, a->y -= f * dy / d, b->x += f * dx / d, b->y += f * dy / d;
+						}
+					}
+			}
+	}
+	if (pass + 1 < passes)
+	{
+		bool crossing = false;
+		for (int k = 0; k < m->nedges && !crossing; ++k)
+		{
+			const gedge_t *e = &m->edges[k];
+			const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
+			const double   za = a->z0 + EdgeLevel (m, a, e), zb = b->z0 + EdgeLevel (m, b, e);
+			for (int i = 0; i < N && !crossing; ++i)
+			{
+				const gnode_t *n = &m->nodes[i];
+				if (i == e->a || i == e->b || vlo[i] > Maxd (za, zb) + 380 || vhi[i] < Mind (za, zb) - 200)
+					continue;
+				crossing = SegDist2D (n->x, n->y, a->x, a->y, b->x, b->y) < n->reff * (n->macro_kind ? 1.1 : 1.0) + 100;
+			}
+		}
+		if (!crossing)
+			break;
+	}
 	}
 	if (P->macro_mode > 0)
 		// the springs can win against the soft region force: a hall must never end up outside the grid
@@ -1385,6 +1473,73 @@ static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
 		shift = -P->half[2] + 48 - zlo;
 	for (int i = 0; i < N; ++i)
 		m->nodes[i].z0 += shift;
+}
+
+// How badly a tall layout would hurt its tunnels: rooms overlapping in plan while sharing height, tunnels running through rooms
+// that share their height, connectors with too little plan distance for their drop, and the footprint's width.
+static double LayoutPenalty (const gmission_t *m, const gparams_t *P)
+{
+	const int N = m->nnodes;
+	double	  vlo[GMAX_NODES], vhi[GMAX_NODES], pen = 0, lo[2] = {1e18, 1e18}, hi[2] = {-1e18, -1e18};
+	for (int i = 0; i < N; ++i)
+	{
+		const gnode_t *n = &m->nodes[i];
+		NodeZ (n, &vlo[i], &vhi[i]);
+		lo[0] = Mind (lo[0], n->x - n->reff), hi[0] = Maxd (hi[0], n->x + n->reff);
+		lo[1] = Mind (lo[1], n->y - n->reff), hi[1] = Maxd (hi[1], n->y + n->reff);
+	}
+	for (int i = 0; i < N; ++i)
+		for (int j = i + 1; j < N; ++j)
+		{
+			if (vlo[i] > vhi[j] + 240 || vlo[j] > vhi[i] + 240)
+				continue;
+			const double d = Hyp2 (m->nodes[i].x - m->nodes[j].x, m->nodes[i].y - m->nodes[j].y), md = m->nodes[i].reff + m->nodes[j].reff + 180;
+			pen += d < md ? 1000 + (md - d) : 0;
+		}
+	for (int k = 0; k < m->nedges; ++k)
+	{
+		const gedge_t *e = &m->edges[k];
+		const gnode_t *a = &m->nodes[e->a], *b = &m->nodes[e->b];
+		const double   za = a->z0 + EdgeLevel (m, a, e), zb = b->z0 + EdgeLevel (m, b, e), D = Hyp2 (b->x - a->x, b->y - a->y) - a->reff - b->reff;
+		if (e->kind != E_DROP && fabs (zb - za) > 130 && D < 450 + 0.5 * fabs (zb - za))
+			pen += (e->kind == E_MAIN ? 400 : 100) + (450 + 0.5 * fabs (zb - za) - D);
+		for (int i = 0; i < N; ++i)
+		{
+			const gnode_t *n = &m->nodes[i];
+			if (i == e->a || i == e->b || vlo[i] > Maxd (za, zb) + 380 || vhi[i] < Mind (za, zb) - 200)
+				continue;
+			const double d = SegDist2D (n->x, n->y, a->x, a->y, b->x, b->y), md = n->reff * (n->macro_kind ? 1.1 : 1.0) + 200;
+			pen += d < md ? (e->kind == E_MAIN ? 1500 : 300) + (md - d) : 0;
+		}
+	}
+	return pen + 0.3 * Maxd (hi[0] - lo[0], hi[1] - lo[1]) + 0.0 * P->half[0];
+}
+
+static void Layout (gmission_t *m, grng_t *R, const gparams_t *P)
+{
+	if (!P->tall_vertical)
+	{
+		LayoutOnce (m, R, P, 0);
+		return;
+	}
+	// Best of several arrangements: a tight 3D layout is much more likely to hold together if the starting shuffle is chosen well.
+	const gmission_t base = *m;
+	const grng_t	 R0 = *R;
+	LayoutOnce (m, R, P, 0);
+	const grng_t Rend = *R;
+	double		 best = LayoutPenalty (m, P);
+	gmission_t	 keep = *m;
+	for (int trial = 1; trial < 32 && best > 0; ++trial)
+	{
+		gmission_t t = base;
+		grng_t	   RR = R0;
+		LayoutOnce (&t, &RR, P, trial);
+		const double pen = LayoutPenalty (&t, P);
+		if (pen < best)
+			best = pen, keep = t;
+	}
+	*m = keep;
+	*R = Rend;
 }
 
 static void MakePortals (gmission_t *m)
@@ -1544,6 +1699,13 @@ typedef struct
 	double side, top, v_in, v_out, lu0, lu1, hw, ramp_base[3], ramp_top[3];
 } gledge_t;
 
+// A kit mount point in the layout frame; EmitSockets turns them into world sockets once the cave is stamped.
+typedef struct
+{
+	double x, y, z, yaw; // yaw in radians
+	int	   kind, room;
+} gsock_t;
+
 typedef struct
 {
 	gsegs_t	   spines;
@@ -1557,6 +1719,8 @@ typedef struct
 	bool	   has_balcony, has_mound;
 	double	   balc_rin, balc_a0, balc_span, balc_z, mound[4]; // mound: x, y, r, top
 	int		   gallery_side;								   // rift: the long wall the gallery runs behind
+	gsock_t	   socks[6];									   // kit mount points this room asks for (macro caves only), layout frame
+	int		   nsocks;
 } groom_t;
 
 typedef struct
@@ -1585,6 +1749,13 @@ static bool SpineClear (const gsegs_t *spines, double x, double y, double z, dou
 			return false;
 	}
 	return true;
+}
+static void AddSock (groomctx_t *c, int kind, double x, double y, double z, double yaw)
+{
+	groom_t *b = c->b;
+	if (b->nsocks >= 6)
+		return;
+	b->socks[b->nsocks++] = (gsock_t){x, y, z, yaw, kind, c->n->id};
 }
 static bool InsideRoom (const groomctx_t *c, double x, double y, double f)
 {
@@ -1862,8 +2033,24 @@ static void LabArrival (groomctx_t *c)
 		const double x = n->x + u * r * .42, y = n->y + v * r * .42;
 		const double a[3] = {x, y, z - 52}, b[3] = {x, y, z + c->H + 80};
 		Clear (Cone (l, 2, a, b, .16*r, .09*r), M_CLEARICE, 8, false);
-		for (int i = 0; i < 3; ++i)
-			Clear (Cyl (l, 2, x, y, z + 32 + 152*i, r * (.20 - .012*i), 21), M_ARCHITECTURE, 4, false);
+		if (c->P->macro_mode == 0) // macro caves wear the riveted .bsp collar instead of these crude cylinders
+			for (int i = 0; i < 3; ++i)
+				Clear (Cyl (l, 2, x, y, z + 32 + 152*i, r * (.20 - .012*i), 21), M_ARCHITECTURE, 4, false);
+		else
+		{
+			AddSock (c, TERRAIN_KIT_PIER_COLLAR, x, y, z + 150, theta);
+			// a headframe off to one side, clear of the spawn, the pier and the shelf (which spans theta + .32 .. 2.45 and its stair beyond)
+			for (int i = 0; i < 6; ++i)
+			{
+				const double ang = theta - 0.9 - 0.35 * i, d = r * (0.38 + 0.1 * (i & 1)), hx = n->x + GCos (ang) * d, hy = n->y + GSin (ang) * d;
+				if (Hyp2 (hx - x, hy - y) > 0.3 * r && Hyp2 (hx - n->x, hy - n->y) > 0.2 * r && InsideRoom (c, hx, hy, 0.8) && SpineClear (&c->b->spines, hx, hy, z, 150) &&
+					PortalClear (n, hx, hy, 150))
+				{
+					AddSock (c, TERRAIN_KIT_HEADFRAME, hx, hy, z, ang);
+					break;
+				}
+			}
+		}
 		Clear (Arc (l, 2, n->x, n->y, r*.61, r*.94, theta + .32, 2.45, z+182, z+182, z+130, z+130), M_ARCHITECTURE, 6, false);
 		// Continue the shelf down to floor level. Low curb lights mark
 		// only its inner edge so the outer lane stays clear.
@@ -1887,6 +2074,8 @@ static void LabArrival (groomctx_t *c)
 		// Split. The low road passes under a diagonal bridge. Ramps ascend
 		// in opposite directions, leaving the centre clear to circle through.
 		const double yaw = theta + 1.14, dx = GCos (yaw), dy = GSin (yaw);
+		if (c->P->macro_mode > 0)
+			AddSock (c, TERRAIN_KIT_BRIDGE_SPAN, n->x, n->y, z + 204, yaw);
 		Clear (Box (l, 2, n->x, n->y, z+180, .86*r, 96, 24, yaw, 0, 0), M_ARCHITECTURE, 4, false);
 		for (int side = -1; side <= 1; side += 2)
 		{
@@ -2544,6 +2733,75 @@ static bool MFree (const groomctx_t *c, double x, double y, double z, double r)
 {
 	return SpineClear (&c->b->spines, x, y, z, r) && PortalClear (c->n, x, y, r);
 }
+// First free floor spot (radius r at height z) among local candidates (u, v as fractions of rx, ry); the socket is added there.
+static bool SockAtFree (groomctx_t *c, int kind, const double (*uv)[2], int n, double z, double r, double yaw_local, double zoff)
+{
+	for (int i = 0; i < n; ++i)
+	{
+		double w[3];
+		MW (c, uv[i][0] * c->rx, uv[i][1] * c->ry, 0, w);
+		if (MFree (c, w[0], w[1], z, r) && MFree (c, w[0], w[1], z + 96, r))
+		{
+			AddSock (c, kind, w[0], w[1], z + zoff, c->n->theta + yaw_local);
+			return true;
+		}
+	}
+	return false;
+}
+static void MacroSockets (groomctx_t *c)
+{
+	const gnode_t *n = c->n;
+	const double   rx = c->rx, ry = c->ry, z0 = c->z0;
+	const bool	   agartha = n->subbiome == SB_AGARTHA;
+	static const double rim[8][2] = {{0.0, 0.62}, {0.0, -0.62}, {0.45, 0.6}, {-0.45, -0.6}, {-0.45, 0.6}, {0.45, -0.6}, {0.62, 0.0}, {-0.62, 0.0}};
+	static const double inner[6][2] = {{0.3, 0.0}, {-0.3, 0.0}, {0.0, 0.3}, {0.0, -0.3}, {0.2, 0.25}, {-0.2, -0.25}};
+	switch (n->macro_kind)
+	{
+	case MK_CHASM:
+	{
+		// the steel truss rides the natural bridge's deck (the basalt belly below stays as its support)
+		const double ut = 0.27 * rx, ba = GAtan2 (0.44 * ry, 2 * (ut + 56));
+		AddSock (c, TERRAIN_KIT_BRIDGE_SPAN, n->x, n->y, z0 + 60, n->theta + ba);
+		break;
+	}
+	case MK_CATHEDRAL:
+		if (!SockAtFree (c, agartha ? TERRAIN_KIT_AGARTHA_PLINTH : TERRAIN_KIT_GANTRY_DECK, rim, 8, z0, 130, G_PI * 0.5, 0))
+			SockAtFree (c, agartha ? TERRAIN_KIT_AGARTHA_PLINTH : TERRAIN_KIT_GANTRY_DECK, inner, 6, z0, 130, 0, 0);
+		break;
+	case MK_WELL:
+		if (!SockAtFree (c, agartha ? TERRAIN_KIT_AGARTHA_SHRINE : TERRAIN_KIT_HEADFRAME, rim, 8, z0, 120, 0, 0))
+			SockAtFree (c, agartha ? TERRAIN_KIT_AGARTHA_SHRINE : TERRAIN_KIT_HEADFRAME, inner, 6, z0, 120, 0, 0);
+		break;
+	case MK_TERRACE:
+	{
+		static const double mid[4][2] = {{0.0, 0.5}, {0.0, -0.5}, {0.04, 0.3}, {0.04, -0.3}}, upper[4][2] = {{0.56, 0.5}, {0.56, -0.5}, {0.5, 0.0}, {0.62, 0.3}};
+		SockAtFree (c, TERRAIN_KIT_GANTRY_DECK, mid, 4, z0, 130, -G_PI * 0.5, 0);
+		SockAtFree (c, TERRAIN_KIT_HEADFRAME, upper, 4, z0 + 120, 110, 0, 0);
+		break;
+	}
+	case MK_SHAFT:
+	{
+		// a riveted collar clamped on one half of the split spire
+		const double d = Maxd (0.24 * 0.9 * Mind (rx, ry), 165), zf = z0 - 80;
+		double		 w[3];
+		MW (c, d, 0, 0, w);
+		AddSock (c, TERRAIN_KIT_PIER_COLLAR, w[0], w[1], zf + 48, n->theta);
+		break;
+	}
+	default:
+		break;
+	}
+	if (agartha) // every Agartha hall gets some cyclopean brushwork, whatever its archetype
+	{
+		static const double any[10][2] = {{0.0, 0.6}, {0.0, -0.6}, {0.5, 0.45}, {-0.5, -0.45}, {-0.5, 0.45}, {0.5, -0.45}, {0.3, 0.0}, {-0.3, 0.0}, {0.0, 0.25}, {0.0, -0.25}};
+		bool		   have = false;
+		for (int i = 0; i < c->b->nsocks; ++i)
+			have |= c->b->socks[i].kind == TERRAIN_KIT_AGARTHA_PLINTH || c->b->socks[i].kind == TERRAIN_KIT_AGARTHA_SHRINE;
+		if (!have)
+			SockAtFree (c, n->macro_kind == MK_WELL ? TERRAIN_KIT_AGARTHA_SHRINE : TERRAIN_KIT_AGARTHA_PLINTH, any, 10, z0, 120, 0, 0);
+	}
+}
+
 static void MCore (groomctx_t *c, double u, double v, double z)
 {
 	MW (c, u, v, z, c->b->core);
@@ -3269,6 +3527,8 @@ static void BuildMacroRoom (groomctx_t *c)
 	default:
 		MacroShaft (c, to);
 	}
+	if (c->P->macro_mode > 0)
+		MacroSockets (c);
 	MacroSubBiomeDress (c);
 	// sub-biome walls: the room's own stage-0 air carries the sub-biome material (portal tubes stay glacier ice)
 	for (int i = first; i < c->prims->n; ++i)
@@ -3950,9 +4210,215 @@ static bool PlanClear (const gmission_t *m, const gedge_t *e, const gtaken_t *ta
 	return true;
 }
 
+// ---- tall caves (lab_vertical): rooms and tunnels stack in plan, so every clearance test also asks about height ----
+#define GPLAN 40 // plan points per tunnel: a coil of two turns needs many
+// A room blocks a connector point at height z (the tunnel is ~170 tall) only where their heights meet.
+static bool InOtherRoomZ (const gmission_t *m, int a, int b, double x, double y, double z, double pad)
+{
+	for (int i = 0; i < m->nnodes; ++i)
+	{
+		if (i == a || i == b || Hyp2 (x - m->nodes[i].x, y - m->nodes[i].y) >= m->nodes[i].reff + pad)
+			continue;
+		double lo, hi;
+		NodeZ (&m->nodes[i], &lo, &hi);
+		if (z + 290 > lo && z - 120 < hi)
+			return true;
+	}
+	return false;
+}
+static bool NearTakenZ (const gtaken_t *t, double x, double y, double z, double d)
+{
+	for (int k = 0; k < t->n; ++k)
+		for (int i = 0; i + 1 < t->v[k].n; ++i)
+		{
+			const double *A = t->v[k].p[i], *B = t->v[k].p[i + 1], dx = B[0] - A[0], dy = B[1] - A[1], l2 = dx * dx + dy * dy;
+			const double  f = l2 > 0 ? Clampd (((x - A[0]) * dx + (y - A[1]) * dy) / l2, 0, 1) : 0;
+			if (Hyp2 (A[0] + dx * f - x, A[1] + dy * f - y) < d && fabs (A[2] + (B[2] - A[2]) * f - z) < 240)
+				return true;
+		}
+	return false;
+}
+// PlanClear with heights: the plan's floor is estimated as a straight ramp from za to zb over the polyline's length.
+// `relax` (the retry number) trades clearance for success: the layout is shared by all retries, so only the tunnels can change.
+static bool PlanClearZ (const gmission_t *m, const gedge_t *e, const gtaken_t *taken, const double (*plan)[2], int np, double r, double za, double zb, int relax)
+{
+	const double apart = relax > 1 ? 1.3 : relax ? 1.65 : 2.0, over = relax > 1 ? 200 : relax ? 240 : 290;
+	double cum[GPLAN] = {0};
+	for (int i = 1; i < np; ++i)
+		cum[i] = cum[i - 1] + Hyp2 (plan[i][0] - plan[i - 1][0], plan[i][1] - plan[i - 1][1]);
+	const double tot = cum[np - 1] + cum[1]; // the stub into t0 mirrors the one out of s0
+	// a coil's floor is one even slope from 70 in to 70 short of the end (TunnelPrims)
+	#define PLANZ(d) (za + (zb - za) * Clampd (((d) - 70) / Maxd (1.0, tot - 140), 0, 1))
+	// the coil must not run over itself without a floor's height between the passes
+	for (int i = 0; i + 1 < np; ++i)
+		for (int j = i + 2; j + 1 < np; ++j)
+		{
+			const double zi = PLANZ ((cum[i] + cum[i + 1]) * 0.5), zj = PLANZ ((cum[j] + cum[j + 1]) * 0.5);
+			if (cum[j] - cum[i + 1] < 5 * r) // passes close along the tube itself are one bend, not a crossing
+				continue;
+			if (fabs (zi - zj) < 2.6 * r && SegSegDist2D (plan[i], plan[i + 1], plan[j], plan[j + 1]) < 2.2 * r)
+			{
+				return false;
+			}
+		}
+	for (int i = 0; i + 1 < np; ++i)
+	{
+		const double z0 = PLANZ (cum[i]), z1 = PLANZ (cum[i + 1]);
+		if (i > 0 && NearTakenZ (taken, plan[i][0], plan[i][1], apart * r, z0))
+		{
+			return false;
+		}
+		for (int k = 0; k < m->nnodes; ++k)
+		{
+			if (k == e->a || k == e->b || i == 0) // segment 0 is the stub inside the tunnel's own room
+				continue;
+			double lo, hi;
+			NodeZ (&m->nodes[k], &lo, &hi);
+			if (Maxd (z0, z1) + over > lo && Mind (z0, z1) - 120 < hi &&
+				SegDist2D (m->nodes[k].x, m->nodes[k].y, plan[i][0], plan[i][1], plan[i + 1][0], plan[i + 1][1]) < m->nodes[k].reff + r + 60)
+			{
+				return false;
+			}
+		}
+	}
+	#undef PLANZ
+	return true;
+}
+static double PlanLen (const double (*plan)[2], int np, const double *t1, const double *t0)
+{
+	double len = Hyp2 (t0[0] - t1[0], t0[1] - t1[1]);
+	for (int i = 0; i + 1 < np; ++i)
+		len += Hyp2 (plan[i + 1][0] - plan[i][0], plan[i + 1][1] - plan[i][1]);
+	return len + (np ? Hyp2 (t1[0] - plan[np - 1][0], t1[1] - plan[np - 1][1]) : 0);
+}
+// Is the plan point clear of the two rooms the tunnel joins (an ellipse test), so a coil never cuts through its own rooms' floors?
+static bool OutsideOwnRooms (const gmission_t *m, const gedge_t *e, double x, double y, double pad)
+{
+	for (int k = 0; k < 2; ++k)
+	{
+		const gnode_t *n = &m->nodes[k ? e->b : e->a];
+		double		   u, v;
+		ToLocal (n, x, y, &u, &v);
+		if (Sq (u / (n->R * n->ax + pad)) + Sq (v / (n->R * n->ay + pad)) < 1)
+			return false;
+	}
+	return true;
+}
+
+// Every leg of a plan (from s1 on) stays out of the two rooms it joins, sampled along its length; near the plan's ends, which sit
+// just outside the doorways, only the room itself is excluded.
+static bool LegsOutsideOwnRooms (const gmission_t *m, const gedge_t *e, const double (*cand)[2], int n, double pad)
+{
+	double total = 0;
+	for (int i = 1; i + 1 < n; ++i)
+		total += Hyp2 (cand[i + 1][0] - cand[i][0], cand[i + 1][1] - cand[i][1]);
+	double walked = 0;
+	for (int i = 1; i + 1 < n; ++i)
+	{
+		const double L = Hyp2 (cand[i + 1][0] - cand[i][0], cand[i + 1][1] - cand[i][1]);
+		const int	 k = (int)ceil (L / 40.0);
+		for (int j = 0; j <= k; ++j)
+		{
+			const double f = k ? (double)j / k : 0, d = walked + L * f;
+			if (!OutsideOwnRooms (m, e, cand[i][0] + (cand[i + 1][0] - cand[i][0]) * f, cand[i][1] + (cand[i + 1][1] - cand[i][1]) * f, d < 80 || total - d < 80 ? 0.0 : pad))
+				return false;
+		}
+		walked += L;
+	}
+	return true;
+}
+
+// Coil: a tangent run from s1 onto a circle, one to three turns round it (the floor keeps falling), a tangent run off to t1.
+// Used where a steep drop between stacked rooms leaves too little plan distance for a straight climb of at most 26 degrees.
+static bool SpiralPlan (const gmission_t *m, const gedge_t *e, const gparams_t *P, grng_t *R, const gtaken_t *taken, double r, double za, double zb,
+						double need, const double *s1o, const double *t1o, const double *outa, const double *outb, double (*plan)[2], int *np)
+{
+	const double stub0 = Hyp2 (plan[1][0] - plan[0][0], plan[1][1] - plan[0][1]);
+	// The coil starts and ends on each doorway's own axis, a little way out of its room, so no leg cuts across the rooms.
+	const double lax = Maxd (1.6 * r, 200.0), sa[2] = {s1o[0] + outa[0] * lax, s1o[1] + outa[1] * lax}, ta[2] = {t1o[0] + outb[0] * lax, t1o[1] + outb[1] * lax};
+	const double *s1 = sa, *t1 = ta;
+	const double Dx = t1[0] - s1[0], Dy = t1[1] - s1[1], D = Hyp2 (Dx, Dy) > 1e-6 ? Hyp2 (Dx, Dy) : 1e-6, lx = -Dy / D, ly = Dx / D;
+	const double mx = (s1[0] + t1[0]) * 0.5, my = (s1[1] + t1[1]) * 0.5, sg0 = Rsign (R);
+	static const double rho_tab[4] = {250, 200, 320, 170}, off_tab[7] = {0.0, 1.1, -1.1, 0.6, -0.6, 1.7, -1.7}, slide_tab[3] = {0.0, 0.5, -0.5};
+	const double		rho_min = 2.0 * r;
+	for (int attempt = 0; attempt < 4 * 2 * 3 * 7; ++attempt)
+	{
+		const double sense = attempt & 1 ? -sg0 : sg0, rho = Maxd (rho_tab[(attempt >> 1) & 3], rho_min), off = off_tab[(attempt >> 3) % 7] * rho;
+		const double slide = slide_tab[(attempt >> 3) / 7] * D * 0.5;
+		const double cx = mx + lx * off + (Dx / D) * slide, cy = my + ly * off + (Dy / D) * slide;
+		const double d1 = Hyp2 (s1[0] - cx, s1[1] - cy), d2 = Hyp2 (t1[0] - cx, t1[1] - cy);
+		if (d1 < rho * 1.08 || d2 < rho * 1.08)
+		{
+			continue;
+		}
+		const double a1 = GAtan2 (s1[1] - cy, s1[0] - cx), a2 = GAtan2 (t1[1] - cy, t1[0] - cx);
+		const double l1 = sqrt (d1 * d1 - rho * rho), l2 = sqrt (d2 * d2 - rho * rho);
+		const double ph1 = a1 + sense * GAtan2 (l1, rho), ph2 = a2 - sense * GAtan2 (l2, rho);
+		double		 arc = sense * (ph2 - ph1);
+		while (arc < 0)
+			arc += G_TAU;
+		while (arc >= G_TAU)
+			arc -= G_TAU;
+		double turns = 0, len = l1 + l2 + rho * arc;
+		while (len + 2 * lax < need && turns < 3)
+			turns += 1, len += G_TAU * rho;
+		if (len + 2 * lax < need)
+		{
+			continue;
+		}
+		arc += turns * G_TAU;
+		const int N = (int)ceil (arc * rho / 130.0);
+		if (N < 2 || 1 + 2 + N > GPLAN - 4)
+		{
+			continue;
+		}
+		double cand[GPLAN][2];
+		int	   n = 0;
+		cand[n][0] = plan[0][0], cand[n][1] = plan[0][1], n++;
+		cand[n][0] = plan[1][0], cand[n][1] = plan[1][1], n++;
+		cand[n][0] = sa[0], cand[n][1] = sa[1], n++;
+		bool ok = true;
+		for (int i = 0; i <= N && ok; ++i)
+		{
+			const double ph = ph1 + sense * arc * i / N, x = cx + GCos (ph) * rho, y = cy + GSin (ph) * rho;
+			ok = fabs (x) + r + 96 <= P->half[0] && fabs (y) + r + 96 <= P->half[1] && OutsideOwnRooms (m, e, x, y, (P->attempt > 1 ? 0.0 : P->attempt ? 0.15 : 0.35) * r);
+			cand[n][0] = x, cand[n][1] = y, n++;
+		}
+		cand[n][0] = ta[0], cand[n][1] = ta[1], n++;
+		cand[n][0] = t1o[0], cand[n][1] = t1o[1], n++;
+		if (ok)
+			ok = LegsOutsideOwnRooms (m, e, (const double (*)[2])cand, n, (P->attempt > 1 ? 0.0 : P->attempt ? 0.15 : 0.35) * r);
+		if (!ok)
+		{
+			continue;
+		}
+		if (!PlanClearZ (m, e, taken, (const double (*)[2])cand, n, r, za, zb, (int)P->attempt))
+		{
+			continue;
+		}
+		// z-aware room test on the points themselves (the segments above only sample the ramp estimate)
+		for (int i = 3; i < n - 2 && ok; ++i)
+		{
+			double len_i = 0;
+			for (int k = 1; k <= i; ++k)
+				len_i += Hyp2 (cand[k][0] - cand[k - 1][0], cand[k][1] - cand[k - 1][1]);
+			ok = !InOtherRoomZ (m, e->a, e->b, cand[i][0], cand[i][1], za + (zb - za) * Clampd ((len_i - 70) / Maxd (1.0, len + 2 * lax + 2 * stub0 - 140), 0, 1), r + 64);
+		}
+		if (!ok)
+		{
+			continue;
+		}
+		for (int i = 2; i < n - 1; ++i)
+			plan[i][0] = cand[i][0], plan[i][1] = cand[i][1];
+		*np = n - 1;
+		return true;
+	}
+	return false;
+}
+
 // Corkscrew: waypoints bow the route out sideways, 0.38 to 0.52 of the run, so a big climb has room for gentle grade.
 static bool HelixPlan (const gmission_t *m, const gedge_t *e, const gparams_t *P, grng_t *R, const gtaken_t *taken, double r, double D, const double *s1,
-					   const double *t1, double lx, double ly, double (*plan)[2], int *np, int *bends, int *nbends)
+					   const double *t1, double lx, double ly, double (*plan)[2], int *np, int *bends, int *nbends, double za, double zb)
 {
 	const int	 nw = D > 1200 ? 4 : 3;
 	const double bow = Rr (R, 0.38, 0.52), sg0 = Rsign (R);
@@ -3968,11 +4434,14 @@ static bool HelixPlan (const gmission_t *m, const gedge_t *e, const gparams_t *P
 		{
 			const double f = (i + 1.0) / (nw + 1), off = mag * GSin (G_PI * f) * sg;
 			const double x = s1[0] + (t1[0] - s1[0]) * f + lx * off, y = s1[1] + (t1[1] - s1[1]) * f + ly * off;
-			ok = fabs (x) + r + 96 <= P->half[0] && fabs (y) + r + 96 <= P->half[1] && !InOtherRoom (m, e->a, e->b, x, y, r + 64);
+			ok = fabs (x) + r + 96 <= P->half[0] && fabs (y) + r + 96 <= P->half[1] &&
+				 !(P->tall_vertical ? InOtherRoomZ (m, e->a, e->b, x, y, za + (zb - za) * f, r + 64) : InOtherRoom (m, e->a, e->b, x, y, r + 64));
 			cand[n][0] = x, cand[n][1] = y, n++;
 		}
 		cand[n][0] = t1[0], cand[n][1] = t1[1], n++;
-		if (!ok || !PlanClear (m, e, taken, (const double (*)[2])cand, n, r))
+		if (ok && P->tall_vertical)
+			ok = LegsOutsideOwnRooms (m, e, (const double (*)[2])cand, n, 0.2 * r);
+		if (!ok || !(P->tall_vertical ? PlanClearZ (m, e, taken, (const double (*)[2])cand, n, r, za, zb, (int)P->attempt) : PlanClear (m, e, taken, (const double (*)[2])cand, n, r)))
 			continue;
 		for (int i = 2; i < n - 1; ++i)
 		{
@@ -4137,12 +4606,31 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 
 	// plan: stubs straight out of each portal, then a zigzag
 	const double s1[2] = {s0[0] - pa->dir[0] * stub, s0[1] - pa->dir[1] * stub}, t1[2] = {t0[0] - pb->dir[0] * stub, t0[1] - pb->dir[1] * stub};
-	double		 plan[8][2] = {{s0[0], s0[1]}, {s1[0], s1[1]}};
-	int			 np = 2, bends[4], nbends = 0;
+	double		 plan[GPLAN][2] = {{s0[0], s0[1]}, {s1[0], s1[1]}};
+	int			 np = 2, bends[16], nbends = 0;
 	bool		 helix = false;
-	if (P->macro_mode > 0 && e->kind != E_DROP && fabs (zb - za) > 130 && D > 420)
+	if (P->tall_vertical && e->kind != E_DROP && fabs (zb - za) > 130 && D > 160)
 	{
-		helix = HelixPlan (m, e, P, R, taken, r, D, s1, t1, lx, ly, plan, &np, bends, &nbends);
+		// Steep: the floor needs about |dz| / tan 26 of path (and the profile below keeps 70 level at each end). A bowed helix if it is
+		// long enough, else a coil of one to three turns.
+		const double need = fabs (zb - za) / TAN26 * 1.06 + 200;
+		if (D > 420 && HelixPlan (m, e, P, R, taken, r, D, s1, t1, lx, ly, plan, &np, bends, &nbends, za, zb))
+		{
+			const double t1b[2] = {t1[0], t1[1]}, t0b[2] = {t0[0], t0[1]};
+			helix = PlanLen ((const double (*)[2])plan, np, t1b, t0b) + 0 >= need + 40;
+			if (!helix)
+				np = 2, nbends = 0;
+		}
+		if (!helix)
+			{
+			const double oa[2] = {-pa->dir[0], -pa->dir[1]}, ob[2] = {-pb->dir[0], -pb->dir[1]};
+			helix = SpiralPlan (m, e, P, R, taken, r, za, zb, need, s1, t1, oa, ob, plan, &np);
+		}
+		tn->helix = helix;
+	}
+	else if (P->macro_mode > 0 && e->kind != E_DROP && fabs (zb - za) > 130 && D > 420)
+	{
+		helix = HelixPlan (m, e, P, R, taken, r, D, s1, t1, lx, ly, plan, &np, bends, &nbends, za, zb);
 		tn->helix = helix;
 	}
 	const bool detour = P->doglegs && shape && D > 460;
@@ -4173,7 +4661,7 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 	}
 	plan[np][0] = t1[0], plan[np][1] = t1[1], np++;
 	plan[np][0] = t0[0], plan[np][1] = t0[1], np++;
-	double cum[8] = {0};
+	double cum[GPLAN] = {0};
 	for (int i = 1; i < np; ++i)
 		cum[i] = cum[i - 1] + Hyp2 (plan[i][0] - plan[i - 1][0], plan[i][1] - plan[i - 1][1]);
 	const double tot = cum[np - 1];
@@ -4195,7 +4683,7 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 		KNOT (hi, zb);
 		KNOT (tot, zb);
 	}
-	else if (!shape || avail <= need + 40)
+	else if (!shape || avail <= need + 40 || (P->tall_vertical && helix && fabs (dz) > 130))
 	{
 		KNOT (0, za);
 		KNOT (lo, za);
@@ -4245,7 +4733,7 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 #undef KNOT
 
 	// sample into segments: break at plan corners and floor knots, at most 170 long
-	double ds[32], ds2[128];
+	double ds[GPLAN + 24], ds2[128];
 	int	   nds = 0, nds2 = 0;
 	for (int i = 0; i < np; ++i)
 		if (cum[i] >= 0 && cum[i] <= tot)
@@ -5547,6 +6035,14 @@ static void Params (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], un
 		P->loops += extra >= 3 ? 2 : 1;
 		P->tiers += extra >= 3;
 	}
+	// ~1:1 DRG verticality, seen only from the region's height (6 chunks give 1536, 11 give 2816): no extra feature bit
+	P->tall_vertical = P->macro_mode > 0 && P->half[2] >= 2400.0;
+	if (P->tall_vertical)
+	{
+		P->tiers = P->galleries >= 5 ? 6 : 5; // four or five full tier drops, entrance to extraction
+		P->gallery_scale = Mind (P->gallery_scale, 1.1); // rooms short enough that floors three tiers apart can stack in plan
+		P->tunnel_scale = Mind (P->tunnel_scale, 1.5);	 // and tunnels narrow enough to coil between them
+	}
 	if (P->turn & 1)
 	{
 		const double h = P->half[0];
@@ -5999,6 +6495,70 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 	}
 }
 
+// Kit mount points (macro caves only): the rooms' own, then a doorway frame at up to two main-route portals of every macro hall.
+// They are deterministic functions of the finished layout, taken in room order, and replace any earlier attempt's.
+static void PushSocket (const terrain_t *t, int turn, terrain_socket_t *out, int *count, int kind, double x, double y, double z, double yaw, int room)
+{
+	if (*count >= TERRAIN_MAX_SOCKETS)
+		return;
+	terrain_socket_t *so = &out[(*count)++];
+	LabWorldPt (t, turn, x, y, z, so->pos);
+	double deg = yaw * 180.0 / G_PI + turn * 90.0;
+	while (deg >= 360.0)
+		deg -= 360.0;
+	while (deg < 0.0)
+		deg += 360.0;
+	so->yaw = (float)deg;
+	so->kind = kind;
+	so->room = room;
+}
+static void EmitSockets (terrain_t *t, const gcave_t *c)
+{
+	free (t->sockets);
+	t->sockets = NULL;
+	t->num_sockets = 0;
+	if (c->P.macro_mode <= 0)
+		return;
+	terrain_socket_t *out = (terrain_socket_t *)calloc (TERRAIN_MAX_SOCKETS, sizeof (*out));
+	if (!out)
+		return;
+	int		  count = 0;
+	const int turn = c->P.turn;
+	for (int i = 0; i < c->m.nnodes; ++i)
+	{
+		const groom_t *b = &c->rooms[i];
+		for (int k = 0; k < b->nsocks; ++k)
+			PushSocket (t, turn, out, &count, b->socks[k].kind, b->socks[k].x, b->socks[k].y, b->socks[k].z, b->socks[k].yaw, i);
+	}
+	for (int i = 0; i < c->m.nnodes; ++i)
+	{
+		const gnode_t *n = &c->m.nodes[i];
+		if (n->role != R_GALLERY || !n->macro_kind)
+			continue;
+		for (int k = 0, gates = 0; k < n->nportals && gates < 2; ++k)
+		{
+			const gportal_t *p = &n->portals[k];
+			if (p->kind != E_MAIN || p->arrival)
+				continue;
+			// a few units inside the doorway, +X along the passage into the room (the portal's dir points inward)
+			PushSocket (t, turn, out, &count, n->subbiome == SB_AGARTHA ? TERRAIN_KIT_AGARTHA_GATE : TERRAIN_KIT_BULKHEAD_ARCH, p->pos[0] + p->dir[0] * 24,
+						p->pos[1] + p->dir[1] * 24, n->z0 + p->lvl, GAtan2 (p->dir[1], p->dir[0]), i);
+			++gates;
+		}
+	}
+	if (!count)
+	{
+		free (out);
+		return;
+	}
+	t->sockets = out;
+	t->num_sockets = count;
+}
+
+#ifdef DEBUG_TUNNEL
+static double g_dbg_path[GMAX_EDGES][160][3];
+static int	   g_dbg_n[GMAX_EDGES];
+#endif
 static void BuildAttempt (terrain_t *t, gcave_t *c)
 {
 	gmission_t		*m = &c->m;
@@ -6026,6 +6586,13 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 		grng_t R = Rng (AttemptSeed (P, 5000 + e));
 		TunnelPrims (m, e, P, &R, &taken, &prims, &tunnels[e]);
 	}
+#ifdef DEBUG_TUNNEL
+	for (int e = 0; e < m->nedges; ++e)
+	{
+		g_dbg_n[e] = tunnels[e].path.n < 160 ? tunnels[e].path.n : 160;
+		memcpy (g_dbg_path[e], tunnels[e].path.p, sizeof (g_dbg_path[0][0]) * g_dbg_n[e]);
+	}
+#endif
 	if (P->rift_galleries)
 		for (int i = 0; i < m->nnodes; ++i)
 			if (rooms[i].gallery_side)
@@ -6056,6 +6623,7 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 		free (extra.v);
 	}
 	Stamp (t, &G, P->turn);
+	EmitSockets (t, c);
 	if (t->plan)
 		LabPlan (t, c, tunnels);
 

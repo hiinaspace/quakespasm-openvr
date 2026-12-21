@@ -4,7 +4,7 @@ static cvar_t lab_geometry[] = {
 	{"lab_tunnels", "0", CVAR_NONE}, {"lab_gallery", "0", CVAR_NONE},
 	{"lab_entry", "0", CVAR_NONE}, {"lab_hub", "0", CVAR_NONE},
 	{"lab_extra", "0", CVAR_NONE}, {"lab_arrival", "0", CVAR_NONE}, {"lab_bends", "0", CVAR_NONE},
-	{"lab_macro", "0", CVAR_NONE}
+	{"lab_macro", "0", CVAR_NONE}, {"lab_vertical", "0", CVAR_NONE}
 };
 static const struct lab_setting_s
 {
@@ -24,6 +24,8 @@ static const struct lab_setting_s
 	{"terrain_relief_fractures", "Cracks", 0, 1, 1},
 	{"lab_bends", "J Bends", 0, 1, 1},
 	{"lab_macro", "T Macro", 0, 6, 1},
+	{"lab_vertical", "V Steep", 0, 1, 1},
+	{"terrain_kit", "K Kit", 0, 1, 1},
 	{"r_terrain_style", "Style", 1, 3, 1},
 	{"r_terrain_ambient", "Ambient", 0, .2, .008},
 	{"r_terrain_lamp", "Lamp", 0, 600, 25},
@@ -32,7 +34,7 @@ static const struct lab_setting_s
 	{"r_terrain_model_light", "Models", 0, 1, 1},
 	{"lab_finish", "M Ice", 0, 2, 1},
 };
-enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 13 };
+enum { LAB_COUNT = sizeof (lab_settings) / sizeof (lab_settings[0]), LAB_LIVE = 15, LAB_ROW_MACRO = 12, LAB_ROW_VERTICAL = 13 };
 static int lab_row, lab_room_cursor = -1;
 static qboolean lab_enabled, lab_doll, lab_hide, lab_focus, lab_fullbright;
 static float lab_cut = 96, lab_distance = 4900;
@@ -244,6 +246,16 @@ static void Lab_Command (void)
 		Cvar_SetValue ("lab_macro", ((int)Cvar_VariableValue ("lab_macro") + 1) % 7);
 		op = "build";
 	}
+	if (!strcmp (op, "vertical"))
+	{
+		Cvar_SetValue ("lab_vertical", !Cvar_VariableValue ("lab_vertical"));
+		op = "build";
+	}
+	if (!strcmp (op, "kit"))
+	{
+		Cvar_SetValue ("terrain_kit", !Cvar_VariableValue ("terrain_kit"));
+		op = "build";
+	}
 	if (!strcmp (op, "build"))
 	{
 		if (Lab_Active () && lab_applied[0] == Cvar_VariableValue ("terrain_seed"))
@@ -394,7 +406,7 @@ static void Lab_Draw (cb_context_t *cbx)
 		static const char *const mode_names[] = {"CLASSIC", "MIX", "TERRACE", "CATHEDRAL", "WELL", "CHASM", "SHAFT"};
 		const int m = CLAMP (0, plan->macro_mode, 6);
 		char top1[32], top2[32], top3[32];
-		snprintf (top1, sizeof (top1), "MACRO: %s", mode_names[m]);
+		snprintf (top1, sizeof (top1), "MACRO: %s%s", mode_names[m], m > 0 && lab_applied[LAB_ROW_VERTICAL] ? " 1:1" : "");
 		if (lab_doll)
 		{
 			snprintf (top2, sizeof (top2), "T:%d C:%d W:%d X:%d S:%d",
@@ -415,16 +427,18 @@ static void Lab_Draw (cb_context_t *cbx)
 		Draw_String (cbx, 134, 20, top3);
 	}
 	GL_SetCanvas (cbx, CANVAS_TOPLEFT);
-	Draw_Fill (cbx, 0, 0, 128, 178, 0, .82f);
+	// the geometry rows on the left, the light rows in a second panel under the macro banner
+	Draw_Fill (cbx, 0, 0, 128, 11 + LAB_LIVE * 8 + 3, 0, .82f);
+	Draw_Fill (cbx, 130, 32, 128, 12 + (LAB_COUNT - LAB_LIVE) * 8 + 3, 0, .82f);
 	Draw_String (cbx, 4, 2, lab_overlay == 1 ? "BOXES + ROUTES" : lab_overlay ? "ROUTES" : "CAVE / REBUILD");
 	char line[48];
 	for (int i = 0; i < LAB_COUNT; ++i)
 	{
 		float v = Cvar_VariableValue (lab_settings[i].name);
 		char pending = i < LAB_LIVE && v != lab_applied[i] ? '*' : ' ';
-		int y = 11 + i * 8 + (i >= LAB_LIVE ? 8 : 0);
+		const int x0 = i >= LAB_LIVE ? 133 : 3, y = i >= LAB_LIVE ? 43 + (i - LAB_LIVE) * 8 : 11 + i * 8;
 		if (i == LAB_LIVE)
-			Draw_String (cbx, 4, y - 8, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
+			Draw_String (cbx, x0 + 1, y - 9, CL_CaveLabFullbright () ? "LIGHT / FULL" : "LIGHT / LIVE");
 		if (i >= 1 && i <= 3)
 			v = 100 + v * (i == 2 ? 10 : 25);
 		snprintf (line, sizeof (line), "%c%-7s %6.3g", pending, lab_settings[i].label, v);
@@ -438,11 +452,13 @@ static void Lab_Draw (cb_context_t *cbx)
 		static const char *finish[] = {"Old", "Tile", "Ice"};
 		static const char *styles[] = {"", "Shop", "Ice", "Ruin"};
 		static const char *macros[] = {"Off", "Mix", "Terr", "Cath", "Well", "Chsm", "Shft"};
-		const char **choices = i == 4 ? hubs : i == 5 ? rooms : i == 7 ? arrivals : i == LAB_LIVE - 1 ? macros : i == LAB_LIVE ? styles : i == LAB_COUNT-1 ? finish : NULL;
+		static const char *steep[] = {"Flat", "1:1"};
+		static const char *kit[] = {"Off", "On"};
+		const char **choices = i == 4 ? hubs : i == 5 ? rooms : i == 7 ? arrivals : i == LAB_ROW_MACRO ? macros : i == LAB_ROW_VERTICAL ? steep : i == LAB_ROW_VERTICAL + 1 ? kit : i == LAB_LIVE ? styles : i == LAB_COUNT-1 ? finish : NULL;
 		if (choices && v >= 0 && v <= lab_settings[i].hi)
 			snprintf (line, sizeof (line), "%c%-7s %6s", pending, lab_settings[i].label, choices[(int)v]);
 		for (int j = 0; line[j]; ++j)
-			Draw_Character (cbx, 3 + 8*j, y, line[j] + (i == lab_row ? 128 : 0));
+			Draw_Character (cbx, x0 + 8*j, y, line[j] + (i == lab_row ? 128 : 0));
 	}
 	Draw_Fill (cbx, 0, 179, 320, 21, 0, .82f);
 	Draw_String (cbx, 4, 181, "Arrows edit  Enter build  Tab 3D  B map");

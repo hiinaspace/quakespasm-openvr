@@ -79,3 +79,11 @@ textures/giant_glacier/titan_rune.png
 textures/giant_glacier/titan_rune_glow.png
 progs/utw/drill.mdl
 progs/utw/lift.mdl
+maps/kit/kit_pier_collar.bsp
+maps/kit/kit_bridge_span.bsp
+maps/kit/kit_gantry_deck.bsp
+maps/kit/kit_bulkhead_arch.bsp
+maps/kit/kit_headframe.bsp
+maps/kit/kit_agartha_plinth.bsp
+maps/kit/kit_agartha_gate.bsp
+maps/kit/kit_agartha_shrine.bsp

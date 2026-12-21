@@ -3249,6 +3249,17 @@ SV_LinkEdict
 
 ===============
 */
+static qboolean SV_IsKitPiece (const edict_t *ent)
+{
+	return ent->v.classname && !strcmp (PR_GetString (ent->v.classname), "terrain_kit");
+}
+// Brush models turned off the axes collide as rotated hulls under checkextension, which a stock progs.dat leaves off. The
+// engine's own kit pieces (sv_kit.c) are yawed to their sockets and need it regardless.
+static qboolean SV_UseRotatedBSP (const edict_t *ent)
+{
+	return ent->v.solid == SOLID_BSP && !IsAxisAlignedDeg (ent->v.angles) && (pr_checkextension.value || SV_IsKitPiece (ent));
+}
+
 void SV_LinkEdict (edict_t *ent, qboolean touch_triggers)
 {
 	areanode_t *node;
@@ -3264,8 +3275,8 @@ void SV_LinkEdict (edict_t *ent, qboolean touch_triggers)
 		return;
 
 	// set the abs box
-	if (ent->v.solid == SOLID_BSP && pr_checkextension.value && IsOriginWithinMinMax (ent->v.origin, ent->v.mins, ent->v.maxs) &&
-		!IsAxisAlignedDeg (ent->v.angles))
+	// (a kit piece's origin is world-space and its bounds model-local, so it skips the origin-brush check)
+	if (SV_UseRotatedBSP (ent) && (SV_IsKitPiece (ent) || IsOriginWithinMinMax (ent->v.origin, ent->v.mins, ent->v.maxs)))
 	{ // expand for rotation the lame way. hopefully there's an origin brush in there.
 		int	   i;
 		float  v1, v2;
@@ -3926,8 +3937,7 @@ trace_t SV_ClipMoveToEntity (edict_t *ent, vec3_t start, vec3_t mins, vec3_t max
 	VectorSubtract (end, offset, end_l);
 
 	// trace a line through the apropriate clipping hull
-	if (ent->v.solid == SOLID_BSP && pr_checkextension.value && !IsAxisAlignedDeg (ent->v.angles) &&
-		qcvm->edicts != ent) // don't rotate the world entity's collisions (its not networked, and some maps are buggy, resulting in screwed collisions)
+	if (SV_UseRotatedBSP (ent) && qcvm->edicts != ent) // don't rotate the world entity's collisions (its not networked, and some maps are buggy, resulting in screwed collisions)
 	{
 #define DotProductTranspose(v, m, a) ((v)[0] * (m)[0][a] + (v)[1] * (m)[1][a] + (v)[2] * (m)[2][a])
 		vec3_t axis[3], start_r, end_r, tmp;

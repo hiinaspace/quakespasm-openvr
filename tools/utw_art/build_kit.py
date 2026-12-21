@@ -1,0 +1,706 @@
+#!/usr/bin/env python3
+"""Builds the eight modular UTW brush kit modules: Misc/vq_pak/maps/kit/kit_*.bsp.
+
+    uv run --with pillow --with numpy --with scipy python tools/utw_art/build_kit.py [--work /tmp/r3kit] [--only name] [--preview]
+
+Writes a procedural texture wad (utw_kit.wad, 128x128, Quake palette from run/id1/pak0.pak) and one Valve-220
+.map per module into the work directory, runs ericw-tools 0.18.1 qbsp (-bsp2 -nofill) and light -extra, via
+`nix shell .#lab-qbsp` (qbsp) plus the 2.0-alpha11 light (0.18.1's light has no raytracing backend), copies the .bsp files into Misc/vq_pak/maps/kit/ and verifies each one. Wad and maps are
+build intermediates and stay out of the repo.
+
+Coordinate contract: every module is centred on the origin, z = 0 is the ground contact plane, forward is +X, and
+each has buried pilings or a stepped foundation down to z = -96 (exposed when players dig the terrain away).
+Colours 224-254 are fullbright in Quake: only pixels in a texture's glow mask may take them, and 255 is never used.
+"""
+import argparse
+import math
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import ConvexHull
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tools/giant"))
+from build_giant import miptex, pak_files, read, wad  # noqa: E402
+
+OUT_DIR = REPO / "Misc/vq_pak/maps/kit"
+TS = 128
+
+# =============================================================== textures
+rng = np.random.default_rng(1996)
+YY, XX = np.mgrid[0:TS, 0:TS]
+
+
+def canvas(rgb, amp=3):
+    img = np.zeros((TS, TS, 3), dtype=int) + np.array(rgb, dtype=int)
+    return img + rng.integers(-amp, amp + 1, size=(TS, TS, 1))
+
+
+def fill(img, x0, y0, x1, y1, rgb):
+    img[y0:y1, x0:x1] = rgb
+
+
+def rivet(img, x, y, rgb=(96, 104, 116), shade=(20, 24, 30), r=3):
+    fill(img, x + 1, y + 1, x + 1 + r, y + 1 + r, shade)
+    fill(img, x, y, x + r, y + r, rgb)
+
+
+def tex_iron():
+    img = canvas((45, 51, 60))
+    for p in (0, 64):
+        fill(img, 0, p, TS, p + 2, (24, 28, 34))
+        fill(img, p, 0, p + 2, TS, (24, 28, 34))
+        fill(img, 0, p + 2, TS, p + 3, (62, 70, 82))
+        fill(img, p + 2, 0, p + 3, TS, (62, 70, 82))
+    for px in (8, 52, 72, 116):
+        for py in (8, 52, 72, 116):
+            rivet(img, px, py)
+    return img, None
+
+
+def tex_deck():
+    img = canvas((61, 69, 82))
+    xl, yl = XX % 16, YY % 16
+    par = ((XX // 16) + (YY // 16)) % 2
+    d = np.where(par == 0, np.abs(xl - yl), np.abs(xl + yl - 15))
+    img[d <= 1] = (96, 106, 122)
+    img[d == 2] = (42, 48, 58)
+    for p in (0, 64):
+        fill(img, 0, p, TS, p + 2, (26, 30, 38))
+        fill(img, p, 0, p + 2, TS, (26, 30, 38))
+    for px in (4, 60, 68, 124 - 3):
+        for py in (4, 60, 68, 124 - 3):
+            rivet(img, px, py, (110, 118, 130), (20, 24, 30), 3)
+    return img, None
+
+
+def tex_timber():
+    img = canvas((92, 61, 36), 2)
+    col = rng.integers(-12, 13, size=TS)
+    plank = rng.integers(-8, 9, size=4)
+    for x in range(TS):
+        s = col[x] + plank[x // 32]
+        img[:, x] += s
+        streak = rng.integers(-5, 6, size=TS)
+        img[:, x] += (streak // 2)[:, None]
+    for x in range(0, TS, 32):  # plank joints
+        fill(img, x, 0, x + 2, TS, (34, 22, 13))
+        fill(img, x + 2, 0, x + 3, TS, (118, 80, 48))
+    for y0 in (16, 96):  # iron strap bands
+        fill(img, 0, y0 - 1, TS, y0, (24, 26, 32))
+        fill(img, 0, y0, TS, y0 + 14, (54, 58, 66))
+        fill(img, 0, y0 + 14, TS, y0 + 15, (24, 26, 32))
+        for x in range(0, TS, 32):
+            rivet(img, x + 14, y0 + 5, (118, 124, 134), (20, 22, 28), 3)
+    return img, None
+
+
+def tex_hazard():
+    img = canvas((214, 168, 24), 4)
+    black = ((XX + YY) // 16) % 2 == 1
+    img[black] = (24, 26, 30) + rng.integers(-2, 3, size=(int(black.sum()), 1))
+    fill(img, 0, 0, TS, 3, (18, 20, 24))
+    fill(img, 0, TS - 3, TS, TS, (18, 20, 24))
+    return img, None
+
+
+def tex_trim():
+    img = canvas((40, 44, 52))
+    fill(img, 0, 0, TS, 2, (20, 22, 28))
+    fill(img, 0, TS - 2, TS, TS, (20, 22, 28))
+    inner = (YY >= 22) & (YY < 106)
+    st = ((XX + YY) // 16) % 2 == 0
+    red = inner & st
+    cream = inner & ~st
+    img[red] = (138, 48, 40) + rng.integers(-8, 9, size=(int(red.sum()), 1))
+    img[cream] = (196, 180, 136) + rng.integers(-10, 11, size=(int(cream.sum()), 1))
+    grime = rng.random((TS, TS)) < 0.06
+    img[inner & grime] = (60, 44, 34)
+    fill(img, 0, 20, TS, 22, (18, 20, 26))
+    fill(img, 0, 106, TS, 108, (18, 20, 26))
+    for x in range(8, TS, 32):
+        rivet(img, x, 8, (176, 138, 58), (50, 36, 18), 4)
+        rivet(img, x, 114, (176, 138, 58), (50, 36, 18), 4)
+    return img, None
+
+
+def tex_lamp():
+    img = canvas((30, 34, 40), 2)
+    cheb = np.maximum(np.abs(XX - 63.5), np.abs(YY - 63.5))
+    lens = cheb < 48
+    t = np.clip(cheb / 48.0, 0, 1)[..., None]
+    core, edge = np.array([255, 214, 110]), np.array([232, 134, 36])
+    glow = (core * (1 - t) + edge * t).astype(int)
+    img[lens] = glow[lens]
+    bars = np.zeros((TS, TS), dtype=bool)
+    for a in (38, 84):
+        bars |= ((XX >= a) & (XX < a + 6)) | ((YY >= a) & (YY < a + 6))
+    img[bars & lens] = (20, 22, 26)
+    mask = lens & ~bars
+    for px, py in ((3, 3), (120, 3), (3, 120), (120, 120)):
+        rivet(img, px, py, (110, 116, 126), (14, 16, 20), 4)
+    fill(img, 0, 0, TS, 1, (14, 16, 20))
+    return img, mask
+
+
+def tex_basalt():
+    img = canvas((50, 56, 66), 2)
+    for r in range(4):
+        off = 32 * (r % 2)
+        for k in range(2):
+            x0 = (k * 64 - off) % TS
+            sh = rng.integers(-14, 20)
+            cols = (np.arange(64) + x0) % TS
+            for yy in range(32):
+                y = r * 32 + yy
+                for xx in range(64):
+                    x = cols[xx]
+                    base = np.array([54, 60, 70]) + sh + rng.integers(-3, 4)
+                    if xx < 2 or yy < 2:
+                        base = np.array([22, 25, 30])
+                    elif xx == 2 or yy == 2:
+                        base = base + 18
+                    elif xx >= 61 or yy >= 29:
+                        base = base - 14
+                    img[y, x] = base
+    return img, None
+
+
+def tex_relief():
+    img = canvas((42, 48, 57), 2)
+    s = np.abs(XX - 64) // 8
+    t = (YY - 8 * s) % 32
+    img[t < 7] = (18, 21, 26)
+    img[t == 7] = (68, 76, 88)
+    img[t == 11] = (122, 92, 52)
+    fill(img, 0, 0, TS, 2, (20, 23, 28))
+    fill(img, 0, 0, 2, TS, (20, 23, 28))
+    return img, None
+
+
+def tex_rune():
+    img = canvas((30, 35, 43), 2)
+    for p in (0, 64):
+        fill(img, 0, p, TS, p + 1, (16, 19, 24))
+        fill(img, p, 0, p + 1, TS, (16, 19, 24))
+    mask = np.zeros((TS, TS), dtype=bool)
+    vert = (XX >= 62) & (XX < 66)
+    horz = (YY >= 62) & (YY < 66)
+    dia = (np.abs(np.abs(XX - 63.5) + np.abs(YY - 63.5) - 22) < 2)
+    near = lambda m: (np.roll(m, 1, 0) | np.roll(m, -1, 0) | np.roll(m, 1, 1) | np.roll(m, -1, 1)) & ~m
+    for m, col in ((vert, (150, 232, 214)), (horz, (244, 190, 90)), (dia, (150, 232, 214))):
+        img[near(m)] = (12, 15, 19)
+    for m, col in ((vert, (150, 232, 214)), (horz, (244, 190, 90)), (dia, (150, 232, 214))):
+        img[m] = col
+        mask |= m
+    return img, mask
+
+
+TEXTURES = [("kit_iron", tex_iron), ("kit_deck", tex_deck), ("kit_timber", tex_timber), ("kit_hazard", tex_hazard),
+            ("kit_trim", tex_trim), ("kit_lamp", tex_lamp), ("kit_basalt", tex_basalt), ("kit_relief", tex_relief),
+            ("kit_rune", tex_rune)]
+
+
+def quantize(img, mask, pal):
+    p = np.frombuffer(pal, dtype=np.uint8).astype(int).reshape(256, 3)
+    px = np.clip(img, 0, 255).reshape(-1, 3)
+
+    def near(lo, hi, v):
+        d = ((v[:, None, :] - p[None, lo:hi, :]) ** 2).sum(-1)
+        return lo + d.argmin(1)
+
+    out = near(0, 224, px)
+    if mask is not None:
+        m = mask.reshape(-1)
+        out[m] = near(224, 255, px[m])
+    return out.astype(np.uint8).reshape(TS, TS)
+
+
+def build_wad(work, preview=False):
+    pal = read(pak_files(str(REPO / "run/id1/pak0.pak")), "gfx/palette.lmp")
+    lumps, tiles = [], []
+    for name, fn in TEXTURES:
+        img, mask = fn()
+        idx = quantize(img, mask, pal)
+        assert idx.max() < 255 and (mask is not None or idx.max() < 224), name
+        if mask is not None:
+            assert ((idx >= 224) <= mask).all(), name  # fullbright only inside the glow mask
+        lumps.append((name, miptex(name, TS, TS, idx.tobytes())))
+        if preview:
+            p = np.frombuffer(pal, dtype=np.uint8).reshape(256, 3)
+            tiles.append(p[idx])
+    path = work / "utw_kit.wad"
+    path.write_bytes(wad(lumps))
+    if preview:
+        from PIL import Image
+        sheet = np.concatenate(tiles, axis=1)
+        Image.fromarray(sheet).resize((sheet.shape[1] * 2, sheet.shape[0] * 2), Image.NEAREST).save(work / "utw_kit_preview.png")
+    return path
+
+
+# =============================================================== brush geometry
+WAD_PATH = "/tmp/r3kit/utw_kit.wad"
+SQ = math.sqrt(2.0)
+
+
+def fmt(p):
+    return "( %g %g %g )" % tuple(round(float(v), 3) + 0.0 for v in p)
+
+
+def axes_for(n):
+    """Valve-220 texture axes for a face with outward normal n (upright on walls, x/-y on floors)."""
+    if abs(n[2]) >= 0.7:
+        return np.array([1.0, 0, 0]), np.array([0, -1.0, 0])
+    u = np.cross([0, 0, 1.0], n)
+    u /= np.linalg.norm(u)
+    v = -(np.array([0, 0, 1.0]) - n * n[2])
+    v /= np.linalg.norm(v)
+    return u, v
+
+
+def face_key(n):
+    k = int(np.abs(n).argmax())
+    if abs(n[k]) < 0.85:
+        return "bevel"
+    return "xyz"[k] + ("p" if n[k] > 0 else "n")
+
+
+def brush(points, tex, faces=None, fit=False):
+    """Convex brush through the points. faces maps xn/xp/yn/yp/zn/zp/bevel/side to a texture name or to
+    {'tex', 'fit'} (one copy across the face) or {'tex', 'anchor': (point, utexel, vtexel)} (texel at a world point)."""
+    faces = faces or {}
+    pts = np.round(np.array(points, dtype=float), 3)
+    h = ConvexHull(pts)
+    seen, out = {}, []
+    for simplex, eq in zip(h.simplices, h.equations):
+        key = tuple(np.round(eq, 3) + 0.0)
+        if key in seen:
+            continue
+        seen[key] = 1
+        a, b, c = pts[simplex]
+        n = eq[:3]
+        if np.dot(np.cross(a - b, c - b), n) < 0:
+            b, c = c, b
+        spec = faces.get(face_key(n)) or faces.get("side") or tex
+        if isinstance(spec, str):
+            spec = {"tex": spec, "fit": fit}
+        u, v = axes_for(n)
+        su = sv = 1.0
+        ou = ov = 0.0
+        if spec.get("fit"):
+            on = pts[np.abs(pts @ n + eq[3]) < 1e-3]
+            pu, pv = on @ u, on @ v
+            su, sv = max(pu.max() - pu.min(), 1.0) / TS, max(pv.max() - pv.min(), 1.0) / TS
+            ou, ov = -pu.min() / su, -pv.min() / sv
+        elif spec.get("anchor"):
+            pt, ut, vt = spec["anchor"]
+            ou, ov = ut - float(np.dot(pt, u)), vt - float(np.dot(pt, v))
+        f = "%s %s %s %s [ %.4f %.4f %.4f %.3f ] [ %.4f %.4f %.4f %.3f ] 0 %.5f %.5f" % (
+            fmt(a), fmt(b), fmt(c), spec["tex"], *u, ou, *v, ov, su, sv)
+        out.append(f)
+    return "{\n" + "\n".join(out) + "\n}"
+
+
+def box(x0, x1, y0, y1, z0, z1, tex, faces=None, fit=False):
+    pts = [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+    return brush(pts, tex, faces, fit)
+
+
+def rotz(pts, deg, around=(0, 0)):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return [(c * (x - around[0]) - s * (y - around[1]) + around[0], s * (x - around[0]) + c * (y - around[1]) + around[1], z)
+            for x, y, z in pts]
+
+
+def lbox(x0, x1, y0, y1, z0, z1, tex, yaw=0, faces=None, fit=False, center=(0, 0)):
+    """Box in a local frame (x forward) turned by yaw about the origin, then moved to `center`."""
+    pts = rotz([(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)], yaw)
+    pts = [(x + center[0], y + center[1], z) for x, y, z in pts]
+    return brush(pts, tex, faces, fit)
+
+
+def prism_xz(poly, y0, y1, tex, faces=None):
+    return brush([(x, y, z) for x, z in poly for y in (y0, y1)], tex, faces)
+
+
+def prism_yz(poly, x0, x1, tex, faces=None):
+    return brush([(x, y, z) for y, z in poly for x in (x0, x1)], tex, faces)
+
+
+def bar(p0, p1, th, tex, faces=None):
+    """A square-section bar between two points."""
+    p0, p1 = np.array(p0, float), np.array(p1, float)
+    d = (p1 - p0) / np.linalg.norm(p1 - p0)
+    side = np.cross(d, [0, 0, 1.0])
+    if np.linalg.norm(side) < 1e-6:
+        side = np.array([1.0, 0, 0])
+    side /= np.linalg.norm(side)
+    nrm = np.cross(side, d)
+    pts = [p + side * a * th / 2 + nrm * b * th / 2 for p in (p0, p1) for a in (-1, 1) for b in (-1, 1)]
+    return brush(pts, tex, faces)
+
+
+def wedge(ap0, ap1, k, z0, z1, tex, faces=None):
+    """One of eight octagon segments (apothems ap0..ap1) centred on angle 45k, flats facing 0/45/90... degrees."""
+    a1, a2 = math.radians(45 * k - 22.5), math.radians(45 * k + 22.5)
+    r = lambda ap: ap / math.cos(math.radians(22.5))
+    pts = [(r(ap) * math.cos(a), r(ap) * math.sin(a), z) for ap in (ap0, ap1) for a in (a1, a2) for z in (z0, z1)]
+    return brush(pts, tex, faces)
+
+
+def octagon_poly(ap):
+    r = ap / math.cos(math.radians(22.5))
+    return [(r * math.cos(math.radians(22.5 + 45 * i)), r * math.sin(math.radians(22.5 + 45 * i))) for i in range(8)]
+
+
+def clip_poly(poly, nx, ny, d):
+    """Keep the part of a convex polygon with nx*x + ny*y <= d."""
+    out = []
+    for i in range(len(poly)):
+        p, q = poly[i], poly[(i + 1) % len(poly)]
+        fp, fq = nx * p[0] + ny * p[1] - d, nx * q[0] + ny * q[1] - d
+        if fp <= 0:
+            out.append(p)
+        if (fp < 0 < fq) or (fq < 0 < fp):
+            t = fp / (fp - fq)
+            out.append((p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])))
+    return out
+
+
+def extrude(poly, z0, z1, tex, faces=None):
+    return brush([(x, y, z) for x, y in poly for z in (z0, z1)], tex, faces)
+
+
+def light(x, y, z, val=200):
+    return '{\n"classname" "light"\n"origin" "%d %d %d"\n"light" "%d"\n}' % (round(x), round(y), round(z), val)
+
+
+IRON, DECK, TIMBER, HAZARD, TRIM, LAMP, BASALT, RELIEF, RUNE = (
+    "kit_iron", "kit_deck", "kit_timber", "kit_hazard", "kit_trim", "kit_lamp", "kit_basalt", "kit_relief", "kit_rune")
+
+
+# =============================================================== the eight modules
+def pier_collar():
+    B, L = [], []
+    for k in range(8):  # collar segments, apothem 84..128, z 0..108
+        B.append(wedge(84, 128, k, 0, 108, IRON if k % 2 == 0 else TIMBER, {"zp": IRON}))
+        B.append(wedge(128, 136, k, 56, 88, IRON))  # the riveted band
+        B.extend(_piling(k))
+    for yaw in (0, 90, 180, 270):  # amber cage lantern brackets at +-X, +-Y
+        B.append(lbox(136, 144, -12, 12, 60, 112, IRON, yaw))
+        B.append(lbox(144, 162, -4, 4, 66, 74, IRON, yaw))
+        B.append(lbox(144, 160, -10, 10, 100, 106, IRON, yaw))
+        B.append(lbox(144, 160, -10, 10, 74, 100, LAMP, yaw, fit=True))
+        a = math.radians(yaw)
+        L.append(light(176 * math.cos(a), 176 * math.sin(a), 88, 190))
+    L.append(light(0, 0, 60, 110))
+    return B, L
+
+
+def _piling(k):
+    """I-beam piling under collar segment k, z -96..0, web along the radius."""
+    ang = 45 * k
+    c = (106 * math.cos(math.radians(ang)), 106 * math.sin(math.radians(ang)))
+    return [lbox(-12, -7, -14, 14, -96, 0, IRON, ang, center=c),
+            lbox(7, 12, -14, 14, -96, 0, IRON, ang, center=c),
+            lbox(-7, 7, -3, 3, -96, 0, IRON, ang, center=c)]
+
+
+def bridge_span():
+    B, L = [], []
+    B.append(box(-176, 176, -76, 76, -16, 0, IRON, {"zp": DECK}))
+    for s in (-1, 1):  # hazard lips over the abutments
+        x0, x1 = (176, 192) if s > 0 else (-192, -176)
+        B.append(box(x0, x1, -76, 76, -16, 0, IRON, {"zp": HAZARD}))
+        # angled abutment pier, wider at the deck, down to z -96
+        B.append(prism_xz([(s * 140, -16), (s * 192, -16), (s * 192, -96), (s * 160, -96)], -52, 52, BASALT))
+        for sy in (-1, 1):  # steel pilings flanking the abutment
+            B.append(box(s * 152 - 8, s * 152 + 8, sy * 64 - 8, sy * 64 + 8, -96, -16, IRON))
+    xs = [-184 + 46 * i for i in range(9)]
+    for sy in (-1, 1):
+        y0, y1 = sorted((sy * 64, sy * 72))
+        B.append(box(-184, 184, y0, y1, 0, 8, IRON))
+        B.append(box(-184, 184, y0, y1, 32, 40, IRON))
+        for x in xs:
+            B.append(box(x - 4, x + 4, y0, y1, 8, 32, IRON))
+        for i in range(8):
+            xa, xb = xs[i] + 4, xs[i + 1] - 4
+            za, zb = (8, 32) if i % 2 == 0 else (32, 8)
+            B.append(prism_xz([(xa, za), (xa, za + (4 if za == 8 else -4)), (xb, zb + (-4 if zb == 32 else 4)), (xb, zb)], y0, y1, IRON))
+    for sx in (-1, 1):  # under-deck cage lamps
+        B.append(box(sx * 80 - 8, sx * 80 + 8, -8, 8, -28, -16, LAMP, fit=True))
+        L.append(light(sx * 80, 0, -44, 170))
+    L.append(light(0, 0, 60, 110))
+    return B, L
+
+
+def gantry_deck():
+    B, L = [], []
+    B.append(box(-80, -64, -112, 112, -96, 16, IRON))  # wall anchor plate
+    for x0, x1, t in ((-64, -40, TIMBER), (-40, -4, DECK), (-4, 20, TIMBER), (20, 60, DECK)):
+        B.append(box(x0, x1, -128, 128, -16, 0, IRON, {"zp": t}))
+    B.append(box(60, 72, -128, 128, -16, 0, IRON, {"zp": HAZARD}))
+    for sy in (-1, 1):
+        y0, y1 = sorted((sy * 84, sy * 100))
+        B.append(prism_xz([(-64, -88), (-64, -66), (48, -16), (48, -36)], y0, y1, IRON))
+        r0, r1 = sorted((sy * 120, sy * 126))
+        B.append(box(-64, 72, r0, r1, 30, 38, IRON))
+        B.append(box(-64, 72, r0, r1, 14, 18, IRON))
+        for x in (-60, 0):
+            B.append(box(x - 4, x + 4, r0, r1, 0, 30, IRON))
+        B.append(box(68, 72, r0, r1, 0, 30, IRON))
+    # tall lantern stanchion at the +x,+y front corner
+    B.append(box(56, 64, 112, 120, 0, 72, IRON))
+    B.append(box(52, 68, 106, 124, 72, 96, LAMP, fit=True))
+    B.append(box(52, 68, 106, 124, 96, 100, IRON))
+    L.append(light(78, 116, 84, 180))
+    L.append(light(0, 0, 70, 120))
+    return B, L
+
+
+def bulkhead_arch():
+    B, L = [], []
+    for s in (-1, 1):
+        y0, y1 = sorted((s * 84, s * 128))
+        B.append(box(-36, 36, y0, y1, 0, 152, TIMBER))
+        B.append(box(-28, 28, y0 + (4 if s > 0 else -4), y1 - (4 if s > 0 else -4), -96, 0, IRON))  # jamb pilings
+        for z0 in (28, 100):  # iron strap bands, standing 4 proud on both faces
+            for fx in (-1, 1):
+                xa, xb = sorted((fx * 36, fx * 40))
+                B.append(box(xa, xb, y0, y1, z0, z0 + 14, IRON))
+        for fx in (-1, 1):  # 45 degree knee gussets on the outer corner of each jamb/lintel joint
+            xa, xb = sorted((fx * 36, fx * 46))
+            B.append(prism_yz([(s * 84, 120), (s * 84, 152), (s * 116, 152)], xa, xb, IRON))
+    B.append(box(-36, 36, -132, 132, 152, 196, TIMBER))
+    for fx in (-1, 1):
+        xa, xb = sorted((fx * 36, fx * 40))
+        B.append(box(xa, xb, -132, 132, 174, 188, TRIM))
+    for s in (-1, 1):  # twin survey beacons
+        B.append(box(-10, 10, s * 108 - 10, s * 108 + 10, 196, 200, IRON))
+        B.append(box(-10, 10, s * 108 - 10, s * 108 + 10, 200, 218, LAMP, fit=True))
+        L.append(light(24, s * 108, 212, 170))
+        L.append(light(-24, s * 108, 212, 170))
+    L.append(light(0, 0, 100, 110))
+    return B, L
+
+
+def headframe():
+    B, L = [], []
+    R = octagon_poly(108)
+    B.append(extrude(R, -12, 0, IRON, {"zp": DECK}))
+    for nx, ny, d in ((1, 0, -36), (-1, 0, -36)):  # four plates around a sunken 72 x 72 grate recess, 8 deep
+        pass
+    east = clip_poly(R, -1, 0, -36)
+    west = clip_poly(R, 1, 0, -36)
+    mid = clip_poly(clip_poly(clip_poly(R, 1, 0, 36), -1, 0, 36), 0, -1, -36)
+    mid2 = clip_poly(clip_poly(clip_poly(R, 1, 0, 36), -1, 0, 36), 0, 1, -36)
+    for poly in (east, west, mid, mid2):
+        B.append(extrude(poly, 0, 8, DECK))
+    B.append(box(-36, 36, -36, 36, -4, 0, IRON, {"zp": HAZARD}))  # recess floor under the grate frame
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            B.append(box(sx * 66 - 9, sx * 66 + 9, sy * 66 - 9, sy * 66 + 9, -96, -12, IRON))
+    for sx in (-1, 1):  # leaning timber A-frame legs, at |y| 66..86, to the crown beam
+        for sy in (-1, 1):
+            pts = [(sx * 60 + a * 10, sy * 76 + b * 10, 8) for a in (-1, 1) for b in (-1, 1)]
+            pts += [(sx * 16 + a * 10, sy * 76 + b * 10, 192) for a in (-1, 1) for b in (-1, 1)]
+            B.append(brush(pts, TIMBER))
+    for sy in (-1, 1):
+        y0, y1 = sorted((sy * 66, sy * 86))
+        B.append(box(-27, 27, y0, y1, 96, 108, TIMBER))
+        B.append(box(-15, 15, y0, y1, 148, 160, TIMBER))
+    B.append(box(-28, 28, -92, 92, 192, 216, IRON))
+    for sy in (-1, 1):
+        y0, y1 = sorted((sy * 70, sy * 80))
+        B.append(box(-31, 31, y0, y1, 190, 218, TRIM))
+    B.append(box(-2, 2, -2, 2, 180, 192, IRON))  # chain and hanging cage lamp
+    B.append(box(-10, 10, -10, 10, 160, 180, LAMP, fit=True))
+    L.append(light(0, 0, 132, 200))
+    B.append(box(-28, 28, -72, -52, 8, 44, IRON, {"zp": TRIM}))  # winch box
+    L.append(light(0, 0, 60, 80))
+    return B, L
+
+
+def agartha_plinth():
+    B, L = [], []
+    B.append(box(-128, 128, -128, 128, -96, -48, BASALT))
+    B.append(box(-124, 124, -124, 124, -48, 0, BASALT))
+    B.append(box(-120, 120, -120, 120, 0, 16, BASALT))
+    rel = {"side": RELIEF, "zp": BASALT, "zn": BASALT}
+    B.append(box(-104, 104, -88, 88, 16, 32, BASALT, rel))  # step 2 is a cross, its corners notched for the buttresses
+    B.append(box(-88, 88, -104, -88, 16, 32, BASALT, rel))
+    B.append(box(-88, 88, 88, 104, 16, 32, BASALT, rel))
+    # top dais (+-88, z 32..48) with a recessed rune groove 4 wide, 3 deep, inset 12
+    for x0, x1, y0, y1 in ((-88, 88, 76, 88), (-88, 88, -88, -76), (76, 88, -76, 76), (-88, -76, -76, 76)):
+        B.append(box(x0, x1, y0, y1, 32, 48, BASALT, {"zp": BASALT}))
+    B.append(box(-72, 72, -72, 72, 32, 48, BASALT))
+    for s in (-1, 1):
+        for xa, xb in ((-76, 0), (0, 76)):  # N/S grooves: gold line along x
+            yc = s * 74
+            B.append(box(xa, xb, yc - 2, yc + 2, 32, 45, BASALT, {"zp": {"tex": RUNE, "anchor": ((xa, yc, 45), 66, 64)}}))
+        for ya, yb in ((-72, 0), (0, 72)):  # E/W grooves: teal line along y
+            xc = s * 74
+            B.append(box(xc - 2, xc + 2, ya, yb, 32, 45, BASALT, {"zp": {"tex": RUNE, "anchor": ((xc, yb, 45), 64, 66)}}))
+    for sx in (-1, 1):  # beveled corner buttresses on the step-1 corners
+        for sy in (-1, 1):
+            pts = [(sx * x, sy * y, 16) for x in (88, 120) for y in (88, 120)]
+            pts += [(sx * x, sy * y, 60) for x in (94, 112) for y in (94, 112)]
+            B.append(brush(pts, BASALT, {"side": RELIEF, "zp": BASALT, "bevel": BASALT}))
+    for x, y in ((0, 0), (0, 0)):
+        pass
+    L += [light(0, 0, 120, 160), light(150, 150, 70, 90), light(-150, 150, 70, 90), light(150, -150, 70, 90), light(-150, -150, 70, 90)]
+    return B, L
+
+
+def agartha_gate():
+    B, L = [], []
+    for s in (-1, 1):
+        pts = []
+        for z, xh, yo, yi in ((0, 44, 148, 84), (156, 40, 138, 84)):
+            pts += [(sx * xh, s * y, z) for sx in (-1, 1) for y in (yi, yo)]
+        B.append(brush(pts, BASALT, {"side": BASALT, "bevel": RELIEF}))
+        y0, y1 = sorted((s * 84, s * 152))
+        B.append(box(-52, 52, y0, y1, -96, 0, BASALT))
+    for s in (-1, 1):  # lintel halves, trapezoid in y/z, flanking the keystone
+        pts = [(sx * 44, s * y, 156) for sx in (-1, 1) for y in (32, 160)]
+        pts += [(sx * 38, s * y, 228) for sx in (-1, 1) for y in (32, 136)]
+        B.append(brush(pts, BASALT, {"bevel": BASALT}))
+    B.append(box(-44, 44, -32, 32, 156, 212, BASALT))
+    B.append(box(-38, 38, -32, 32, 212, 236, BASALT))
+    for fx in (-1, 1):  # the single rune emblem, 4 proud on both faces
+        xa, xb = sorted((fx * 44, fx * 48))
+        B.append(box(xa, xb, -20, 20, 172, 204, BASALT, {("xp" if fx > 0 else "xn"): {"tex": RUNE, "fit": True}}))
+    L += [light(80, 0, 80, 170), light(-80, 0, 80, 170), light(0, 0, 120, 110)]
+    return B, L
+
+
+def agartha_shrine():
+    B, L = [], []
+    B.append(extrude(octagon_poly(76), -96, 0, BASALT))
+    t = math.tan(math.radians(14))
+    for s in (-1, 1):
+        B.append(box(-20, 20, s * 76, s * 112, -96, 0, BASALT) if s > 0 else box(-20, 20, -112, -76, -96, 0, BASALT))
+    r = lambda ap: ap / math.cos(math.radians(22.5))
+
+    def ring(ap, z):
+        return [(r(ap) * math.cos(math.radians(22.5 + 45 * i)), r(ap) * math.sin(math.radians(22.5 + 45 * i)), z) for i in range(8)]
+    B.append(brush(ring(56, 0) + ring(52, 20), BASALT, {"bevel": BASALT, "side": BASALT}))
+    B.append(brush(ring(52, 20) + ring(52, 44), BASALT, {"side": RELIEF, "bevel": RELIEF, "zp": BASALT}))
+    B.append(brush(ring(52, 44) + ring(56, 64), BASALT, {"bevel": BASALT, "side": BASALT, "zp": BASALT}))
+    h = 152
+    for s in (-1, 1):  # stelae at y +-96, leaning ~14 degrees toward the pedestal
+        yb, yt = s * 96, s * 96 - s * h * t
+        pts = [(x, yb + s * hy, 0) for x in (-12, 12) for hy in (-12, 12)]
+        pts += [(x, yt + s * hy, h) for x in (-8, 8) for hy in (-10, 10)]
+        pts += [(x, yt + s * hy, h + 10) for x in (-5, 5) for hy in (-6, 6)]  # chiselled tip
+        B.append(brush(pts, BASALT, {"xp": RELIEF, "xn": RELIEF}))
+        # inlay strip on the inward face: 4 wide, z 20..136, standing 2 proud
+        yin = lambda z: s * 96 - s * z * t - s * (12 - 2 * z / h)
+        nrm = np.array([0, -s * math.cos(math.radians(14)), -math.sin(math.radians(14))])  # outward-of-inward-face, toward origin and a little down
+        nrm = np.array([0, -s, 0]) * math.cos(math.radians(14)) + np.array([0, 0, 1.0]) * (math.sin(math.radians(14)) * -1)
+        nrm /= np.linalg.norm(nrm)
+        sp = []
+        for z in (20, 136):
+            for x in (-2, 2):
+                p = np.array([x, yin(z), z])
+                sp += [tuple(p), tuple(p + nrm * 2)]
+        B.append(brush(sp, RUNE, {"side": {"tex": RUNE, "anchor": ((0, yin(20), 20), 64, 66)}}))
+        L.append(light(0, s * 40, 90, 70))
+    L.append(light(0, 0, 100, 150))
+    return B, L
+
+
+MODULES = {
+    "kit_pier_collar": pier_collar, "kit_bridge_span": bridge_span, "kit_gantry_deck": gantry_deck,
+    "kit_bulkhead_arch": bulkhead_arch, "kit_headframe": headframe, "kit_agartha_plinth": agartha_plinth,
+    "kit_agartha_gate": agartha_gate, "kit_agartha_shrine": agartha_shrine,
+}
+
+
+def map_text(name, B, L):
+    head = ('{\n"classname" "worldspawn"\n"message" "UTW kit: %s"\n"wad" "%s"\n"_minlight" "48"\n' % (name, WAD_PATH))
+    return "// GENERATED by tools/utw_art/build_kit.py (Valve 220)\n" + head + "\n".join(B) + "\n}\n" + "\n".join(L) + "\n"
+
+
+# =============================================================== compile + verify
+def run(cmd, log):
+    r = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    log.write_text("$ %s\n%s%s" % (" ".join(cmd), r.stdout, r.stderr))
+    if r.returncode:
+        raise SystemExit("%s failed (exit %d), see %s" % (" ".join(cmd[:8]), r.returncode, log))
+    return r.stdout + r.stderr
+
+
+def light_cmd():
+    """ericw-tools 0.18.1 `light` from nixpkgs has no raytracing backend ("no backend available"), so light comes from
+    the 2.0.0-alpha11 build (tools/giant/ericw-tools.nix): $ERICW/light, else the newest one in the nix store."""
+    import os
+    if os.environ.get("ERICW"):
+        return [str(Path(os.environ["ERICW"]) / "light")]
+    hits = sorted(Path("/nix/store").glob("*-ericw-tools-2.0.0-alpha11/bin/light"))
+    if not hits:
+        raise SystemExit("no 2.0 light found: build tools/giant/ericw-tools.nix and set ERICW to its bin dir")
+    return [str(hits[-1])]
+
+
+def bsp_info(path):
+    d = Path(path).read_bytes()
+    assert d[:4] == b"BSP2", "not BSP2: %s" % path
+    lumps = [struct.unpack_from("<ii", d, 4 + 8 * i) for i in range(15)]
+    off, ln = lumps[14]
+    mins = struct.unpack_from("<3f", d, off)
+    maxs = struct.unpack_from("<3f", d, off + 12)
+    nfaces = struct.unpack_from("<i", d, off + 60)[0]
+    return len(d), mins, maxs, nfaces, lumps[8][1]
+
+
+def verify(paths):
+    ok = True
+    for p in paths:
+        size, mins, maxs, nf, lit = bsp_info(p)
+        inside = all(mins[i] < 0 < maxs[i] for i in range(3))
+        good = inside and mins[2] <= -80 and nf > 0
+        ok &= good
+        print("%-24s %7d B  mins %s  maxs %s  faces %d  lightdata %d B  %s" % (
+            Path(p).name, size, tuple(round(v) for v in mins), tuple(round(v) for v in maxs), nf, lit, "OK" if good else "FAIL"))
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--work", default="/tmp/r3kit")
+    ap.add_argument("--only", help="build just this module (e.g. kit_pier_collar)")
+    ap.add_argument("--preview", action="store_true", help="also write utw_kit_preview.png into the work dir")
+    ap.add_argument("--no-extra", action="store_true", help="plain `light` instead of `light -extra`")
+    a = ap.parse_args()
+    global WAD_PATH
+    work = Path(a.work)
+    work.mkdir(parents=True, exist_ok=True)
+    WAD_PATH = str(work / "utw_kit.wad")
+    build_wad(work, a.preview)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    done = []
+    for name, fn in MODULES.items():
+        if a.only and a.only != name:
+            continue
+        B, L = fn()
+        m = work / (name + ".map")
+        m.write_text(map_text(name, B, L))
+        bsp = work / (name + ".bsp")
+        nix = ["nix", "shell", ".#lab-qbsp", "-c"]
+        run(nix + ["qbsp", "-bsp2", "-nofill", str(m), str(bsp)], work / (name + ".qbsp.log"))
+        run(light_cmd() + ([] if a.no_extra else ["-extra"]) + [str(bsp)], work / (name + ".light.log"))
+        dest = OUT_DIR / (name + ".bsp")
+        shutil.copyfile(bsp, dest)
+        done.append(dest)
+        print("built", name, "brushes", len(B))
+    if not verify(done):
+        raise SystemExit("verification failed")
+
+
+if __name__ == "__main__":
+    main()

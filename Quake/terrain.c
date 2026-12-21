@@ -159,6 +159,7 @@ void Terrain_Free (terrain_t *t)
 		free (t->chunks[i].mat);
 	}
 	free (t->plan);
+	free (t->sockets);
 	free (t->chunks);
 	free (t);
 }

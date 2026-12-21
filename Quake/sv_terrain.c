@@ -205,6 +205,7 @@ void SV_Terrain_Clear (void)
 {
 	Terrain_Free (lab_base);
 	lab_base = NULL;
+	SV_Kit_Clear ();
 	SV_Terrain_WormReset ();
 	SV_Terrain_IceReset ();
 	SV_Terrain_LavaReset ();
@@ -375,6 +376,10 @@ void SV_Terrain_NewMap (void)
 		int growth = q_max (0, hall - 3) + extra * 2 + q_max (0, entry - 3) / 3;
 		size[0] = size[1] = q_min (KARST_LAB_CHUNKS, 10 + (growth + 1) / 2);
 		size[2] = (hall > 7 || entry > 6 || LabSetting ("lab_arrival", 2) || LabSetting ("lab_macro", 6)) ? 6 : 5;
+		// lab_vertical: a cube, as deep as it is wide (5632 units each way), for the close-to-1:1 DRG layout. The glacier layout reads
+		// the height alone (half height >= 2400) to switch to stacked rooms and steep spiral connectors, so no wire change is needed.
+		if (LabSetting ("lab_vertical", 1) && LabSetting ("lab_macro", 6))
+			size[0] = size[1] = q_min (11, q_max (10, 10 + (growth + 1) / 2)), size[2] = 11;
 	}
 	// drgarena* maps are for tests and pictures: a flat terrain floor at world height 0 instead of a
 	// cave, and nothing moved or added at random (tests place what they need: terrain_spawnenemy)
@@ -684,7 +689,7 @@ static int WalkNavTestCell (int cell)
 	vec3_t p;
 	Terrain_NavCellCenter (&walk_nav, cell, p);
 	const int contents = SV_HullPointContents (&qcvm->worldmodel->hulls[0], 0, p);
-	if (contents != CONTENTS_SOLID && contents != CONTENTS_SKY && !SV_Ruins_PointSolid (p))
+	if (contents != CONTENTS_SOLID && contents != CONTENTS_SKY && !SV_Ruins_PointSolid (p) && !SV_Kit_PointSolid (p))
 		return 0;
 	Terrain_NavSetBlocked (&walk_nav, cell, 1);
 	return 1;
@@ -2668,7 +2673,9 @@ void SV_Terrain_PlaceEntities (void)
 	SV_Workshop_Precache ();
 	SV_Enemies_Precache ();
 	SV_Ruins_Precache ();
+	SV_Kit_Precache ();
 	SV_Festive_Precache ();
+	SV_Kit_Spawn (t); // the lab's macro caves only: an empty socket list stands nothing
 	if (sv_terrain_arena_floor != INT_MIN)
 	{
 		WalkNavUpdate ();
@@ -3822,6 +3829,7 @@ void SV_Terrain_Init (void)
 	SV_Enemies_Init ();
 	SV_Festive_Init ();
 	SV_Ruins_Init ();
+	SV_Kit_Init ();
 	SV_Flight_Init ();
 	SV_Director_Init ();
 	Cmd_AddCommand ("terrain_spawnenemy", SV_Terrain_SpawnEnemy_f);

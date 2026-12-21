@@ -4,7 +4,7 @@
  * Includes the generator so it can read the room graph. Build (the shim stands in for the engine types terrain.h
  * names but this program never touches):
  *   cc -O2 -std=gnu11 -include tests/rooms/offline_shim.h -IQuake tests/terrain_karst_macro_fixture.c Quake/terrain.c Quake/terrain_ice.c -lm
- * Run: terrain_karst_macro_fixture [--preset f1|f2|f3|f4] <macro 0..6> <seed...>
+ * Run: terrain_karst_macro_fixture [--preset f1|f2|f3|f4] [--tall] <macro 0..6> <seed...>
  * Every room's core and every doorway landing must be standable and reachable from the entrance anchor. Each run also
  * reports the vertical floor span (highest minus lowest reached standing cell), the sub-biome mix and the basalt
  * count, and digs next to solid basalt: the basalt must survive, its diggable neighbour must open, and the dig must
@@ -24,7 +24,7 @@ static double Now (void)
 	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
 }
 
-static unsigned PresetFeatures (const char *preset, int macro, int32_t size[3])
+static unsigned PresetFeatures (const char *preset, int macro, bool tall, int32_t size[3])
 {
 	int tube = 7, hall = 8, entry = 6, extra = 2, arrival = 1, bends = 1;
 	if (!strcmp (preset, "f1"))
@@ -36,6 +36,8 @@ static unsigned PresetFeatures (const char *preset, int macro, int32_t size[3])
 	const int growth = (hall > 3 ? hall - 3 : 0) + extra * 2 + (entry > 3 ? entry - 3 : 0) / 3;
 	size[0] = size[1] = 10 + (growth + 1) / 2 > KARST_LAB_CHUNKS ? KARST_LAB_CHUNKS : 10 + (growth + 1) / 2;
 	size[2] = (hall > 7 || entry > 6 || arrival || macro) ? 6 : 5;
+	if (tall && macro) // lab_vertical 1: the 1:1 cube (sv_terrain.c)
+		size[0] = size[1] = size[0] > 11 ? 11 : size[0], size[2] = 11;
 	return KARST_FULL_ALL | KARST_GLACIER_ATRIUM | ((unsigned)tube << KARST_LAB_TUBE) | ((unsigned)hall << KARST_LAB_HALL) | ((unsigned)entry << KARST_LAB_ENTRY) |
 		   ((unsigned)extra << KARST_LAB_EXTRA) | ((unsigned)arrival << KARST_LAB_ARRIVAL) | ((unsigned)bends << KARST_LAB_BENDS) | ((unsigned)macro << KARST_LAB_MACRO);
 }
@@ -47,6 +49,8 @@ typedef struct
 	int	   sub[SB_COUNT];
 	long   basalt;				// solid basalt samples in the finished field
 	double zspan;				// highest minus lowest reached standing cell among room cores and doorway landings
+	double xyspan;				// wider horizontal extent of the room footprints
+	int	   sockets;				// kit mount points emitted
 	int	   dig_found, dig_ok;	// basalt dig-immunity check: a case was found / every assertion held
 	double ms;
 	uint64_t hash;
@@ -131,6 +135,10 @@ static int Run (unsigned seed, unsigned features, const int32_t size[3], result_
 			entry = k;
 		k += 1 + c->m.nodes[i].nportals;
 	}
+	if (getenv ("DEBUG_FROM")) // flood from another room's core, to check a connector is walkable both ways
+		for (int i = 0, k = 0; i < c->m.nnodes; k += 1 + c->m.nodes[i].nportals, ++i)
+			if (i == atoi (getenv ("DEBUG_FROM")))
+				entry = k;
 	out->points = np;
 	float zmin_seen = 1e9f, zmax_seen = -1e9f;
 	if (entry >= 0 && stands[entry] >= 0)
@@ -183,6 +191,26 @@ static int Run (unsigned seed, unsigned features, const int32_t size[3], result_
 				fprintf (stderr, "  seed %u: node %d (%s, macro %d) %s %d unreachable (stand %d) u/rx %.2f v/ry %.2f lvl %d arrival %d\n", seed, who[i],
 						 n->role == R_GALLERY ? "gallery" : "other", n->macro_kind, what[i], pid[i], stands[i], u / (n->R * n->ax), v / (n->R * n->ay), lvl, arr);
 			}
+		}
+	}
+	if (getenv ("DEBUG_EDGES") && entry >= 0 && stands[entry] >= 0)
+	{
+		// per edge: is each side's doorway landing reached from the entrance? (a side reached but not the other = a broken connector)
+		for (int ei = 0; ei < c->m.nedges; ++ei)
+		{
+			int side[2] = {-2, -2};
+			for (int i = 0, k = 0; i < c->m.nnodes; ++i)
+			{
+				const gnode_t *n = &c->m.nodes[i];
+				for (int j = 0; j < n->nportals; ++j)
+					if (n->portals[j].edge == ei)
+					{
+						const int idx = k + 1 + j;
+						side[i == c->m.edges[ei].a ? 0 : 1] = stands[idx] >= 0 && dist[stands[idx]] != TERRAIN_NAV_FAR ? 1 : stands[idx] >= 0 ? 0 : -1;
+					}
+				k += 1 + n->nportals;
+			}
+			fprintf (stderr, "  edge %2d %d->%d kind %d: from-side %d to-side %d (1 reached, 0 cut off, -1 no stand)\n", ei, c->m.edges[ei].a, c->m.edges[ei].b, c->m.edges[ei].kind, side[0], side[1]);
 		}
 	}
 	if (getenv ("DEBUG_MAP") && entry >= 0 && stands[entry] >= 0)
@@ -404,6 +432,20 @@ static int Run (unsigned seed, unsigned features, const int32_t size[3], result_
 		out->blocked += Terrain_TraceBox (t, a, zero, zero, b, &hit);
 	}
 	out->zspan = zmax_seen >= zmin_seen ? zmax_seen - zmin_seen : 0;
+	{
+		double lo[2] = {1e18, 1e18}, hi[2] = {-1e18, -1e18};
+		for (int i = 0; i < c->m.nnodes; ++i)
+		{
+			const gnode_t *n = &c->m.nodes[i];
+			lo[0] = Mind (lo[0], n->x - n->reff), hi[0] = Maxd (hi[0], n->x + n->reff);
+			lo[1] = Mind (lo[1], n->y - n->reff), hi[1] = Maxd (hi[1], n->y + n->reff);
+		}
+		out->xyspan = Maxd (hi[0] - lo[0], hi[1] - lo[1]);
+		out->sockets = t->num_sockets;
+		if (getenv ("DEBUG_SOCKETS"))
+			for (int i = 0; i < t->num_sockets; ++i)
+				fprintf (stderr, "  socket %2d kind %d room %2d at %7.1f %7.1f %7.1f yaw %6.1f\n", i, t->sockets[i].kind, t->sockets[i].room, t->sockets[i].pos[0], t->sockets[i].pos[1], t->sockets[i].pos[2], t->sockets[i].yaw);
+	}
 	// Basalt: count it, then dig where it touches diggable ground and check it survives.
 	{
 		const int n[3] = {t->size[0] * TERRAIN_CHUNK, t->size[1] * TERRAIN_CHUNK, t->size[2] * TERRAIN_CHUNK};
@@ -458,16 +500,26 @@ int main (int argc, char **argv)
 {
 	const char *preset = "f2";
 	int			i = 1;
-	if (argc > 2 && !strcmp (argv[1], "--preset"))
-		preset = argv[2], i = 3;
+	bool		tall = false;
+	for (; i + 1 < argc; )
+	{
+		if (!strcmp (argv[i], "--preset"))
+			preset = argv[i + 1], i += 2;
+		else if (!strcmp (argv[i], "--tall"))
+			tall = true, ++i;
+		else
+			break;
+	}
+	if (i < argc && !strcmp (argv[i], "--tall"))
+		tall = true, ++i;
 	if (i >= argc)
 	{
-		fprintf (stderr, "usage: %s [--preset f1|f2|f3|f4] <macro 0..6> <seed...>\n", argv[0]);
+		fprintf (stderr, "usage: %s [--preset f1|f2|f3|f4] [--tall] <macro 0..6> <seed...>\n", argv[0]);
 		return 2;
 	}
 	const int macro = atoi (argv[i++]);
 	int32_t	  size[3];
-	const unsigned features = PresetFeatures (preset, macro, size);
+	const unsigned features = PresetFeatures (preset, macro, tall, size);
 	int		  bad = 0;
 	for (; i < argc; ++i)
 	{
@@ -476,10 +528,10 @@ int main (int argc, char **argv)
 		Run (seed, features, size, &a, true);
 		if (getenv ("NODET")) b = a; else Run (seed, features, size, &b, false);
 		const bool det = a.hash == b.hash, ok = a.connected && a.mreached == a.mpoints && det && (!a.basalt || (a.dig_found && a.dig_ok));
-		printf ("%s macro %d seed %2u: anchors %s (attempt %d), macro-room points %d/%d (all rooms %d/%d), sightlines %d/%d blocked, rooms T%d C%d W%d X%d S%d, connectors helix %d drop %d "
-				"throat %d, zspan %.0f, subbiomes W%d C%d B%d A%d, basalt %ld vox, dig-immunity %s, %.0f ms, hash %016" PRIx64 " %s\n",
-				preset, macro, seed, a.connected ? "ok" : "FAIL", a.attempts, a.mreached, a.mpoints, a.reached, a.points, a.blocked, a.tested, a.rooms[1], a.rooms[2], a.rooms[3],
-				a.rooms[4], a.rooms[5], a.helix, a.drop, a.throat, a.zspan, a.sub[SB_WORKSHOP], a.sub[SB_CREVASSE], a.sub[SB_BASALT], a.sub[SB_AGARTHA], a.basalt,
+		printf ("%s%s macro %d seed %2u: anchors %s (attempt %d), macro-room points %d/%d (all rooms %d/%d), sightlines %d/%d blocked, rooms T%d C%d W%d X%d S%d, connectors helix %d drop %d "
+				"throat %d, zspan %.0f, xyspan %.0f, aspect %.2f, sockets %d, subbiomes W%d C%d B%d A%d, basalt %ld vox, dig-immunity %s, %.0f ms, hash %016" PRIx64 " %s\n",
+				preset, tall ? " tall" : "", macro, seed, a.connected ? "ok" : "FAIL", a.attempts, a.mreached, a.mpoints, a.reached, a.points, a.blocked, a.tested, a.rooms[1], a.rooms[2], a.rooms[3],
+				a.rooms[4], a.rooms[5], a.helix, a.drop, a.throat, a.zspan, a.xyspan, a.xyspan > 0 ? a.zspan / a.xyspan : 0, a.sockets, a.sub[SB_WORKSHOP], a.sub[SB_CREVASSE], a.sub[SB_BASALT], a.sub[SB_AGARTHA], a.basalt,
 				!a.basalt ? "n/a" : a.dig_found && a.dig_ok ? "ok" : a.dig_found ? "FAIL" : "NO-CASE", a.ms, a.hash, det ? "deterministic" : "NONDETERMINISTIC");
 		bad += !ok;
 	}
