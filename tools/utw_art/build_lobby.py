@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""Writes and compiles the Workshop hub: tests/maps/workhub.map (-> Misc/vq_pak/maps/workhub.bsp).
+"""Writes and compiles Workshop Hub v2 ("Grand Quarry & Cabin Reveal"):
+tests/maps/workhub.map (-> Misc/vq_pak/maps/workhub.bsp + .lit).
 
     uv run --with pillow --with numpy --with scipy python tools/utw_art/build_lobby.py [--out tests/maps/workhub.map] [--compile]
 
-The hub is a carved blue-ice quarry pit. Players spawn on the south rim overlook (z 480) and look north across the pit at the
-docked Santa mech (west gantry), the staging deck (z 0) with the three Christmas-Tree Sleigh Drills (Easy, Medium, Hard) on its
-east flank, and, across a bridged chasm, the Boss Launch Bay in front of a cyclopean Agartha gate. The Akira Workshop Lift
-(func_door "akira_lift", toggled by two func_buttons) carries players from the rim to the deck; a switchback stair on the east
-side is the backup. Every trigger is a trigger_changelevel whose "map" is a name the engine reserves (Quake/sv_hub.c):
-drill_easy, drill_medium, drill_hard, titan. The Santa mech is an info_notnull "hub_santa_mech" the engine turns into a static
-model (progs/hub/santa_mech.mdl, tools/utw_art/build_hub_mech.py).
+Layout (exact engine contract with Quake/sv_hub.c):
+  - Open sky shell: X in [-4200, 4200], Y in [-3000, 5200], Z in [-1200, 3800], sky "hub_aurora" (sky1 above rim Z=1800).
+  - Act 1 — Classic cozy Santa's Workshop log cabin on the South Rim: X in [-540, 540], Y in [-2520, -1620], floor Z=+960.
+  - Diagonal Akira Workshop Lift: func_wall "akira_lift" at X in [-200, 200], Y in [-1920, -1680], top flush Z=+960.
+      info_notnull "akira_lift_top" at (0, -1800, 960), "akira_lift_bot" at (0, -360, 0) (delta = 0, +1440, -960).
+      Two func_buttons targeting "akira_lift" at cabin (204..236, -1820..-1788, 960..1012) and deck (204..236, -380..-348, 0..52).
+  - Backup east cliffside stair descending from cabin east exit (X=540, Z=960) to SE staging deck apron (Z=0).
+  - Colossal Santa mech: info_notnull "hub_santa_mech" at (-2500, 1300, -180) yaw -28, HEIGHT=2400 -> Z=+2220, in west dry-dock.
+  - Staging deck (Z=0): X in [-1300, 1700], Y in [-240, 2500] with 3 spaced Sleigh Drills (Y=200, 1050, 1900):
+      drill_easy (festive red/gold), drill_medium (military olive bolted armor), drill_hard (scorched siege + Agartha incursion).
+  - North excavated dark basalt cliff face (Y~3600..3940): unlabeled dormant Agartha stone archway with trigger_changelevel "titan"
+      at X in [-200, 200], Y in [3420, 3660], Z in [0, 180]. Switchable func_wall "titan_gate_glow" + style-32 reveal lights.
 
---compile builds a texture wad (lobby_textures.py) next to the stock-texture wad (tests/maps/pak-textures-to-wad.py), then runs
-ericw-tools qbsp -bsp2, vis -fast and light -bounce 1 -extra (2.0 alpha, tools/giant/ericw-tools.nix; set ERICW to its bin dir) and
-copies workhub.bsp (and .lit) to --bsp-out (default Misc/vq_pak/maps). GENERATED: do not hand-edit the .map.
+GENERATED: do not hand-edit workhub.map.
 """
 import argparse
 import math
@@ -32,6 +36,17 @@ THIS = Path(__file__).resolve().parent
 
 
 # ---------------------------------------------------------------- brush helpers
+TEX_SIZE = {
+    "u_window": (64, 64), "u_frostwin": (64, 64), "u_wreath": (64, 64), "u_lamp": (64, 64),
+    "u_flood": (64, 64), "u_redlamp": (64, 64), "u_fire": (64, 64), "u_rug": (128, 128),
+    "u_banner": (64, 128), "u_aglow": (64, 64), "u_star": (64, 64), "u_garland": (128, 64),
+    "u_rune": (64, 64), "u_arune_on": (64, 64), "u_gift_r": (64, 64), "u_gift_g": (64, 64),
+    "u_gift_b": (64, 64), "u_ammo": (64, 64), "u_drum": (64, 64), "u_acryst": (64, 64),
+}
+TEX_SIZE.update({"u_pad_" + n: (64, 64) for n in ("easy", "med", "hard", "titan")})
+TEX_SIZE.update({"u_s_" + n: (256, 64) for n in ("easy", "med", "hard", "lift")})
+
+
 def fmt(p):
     return "( %.3f %.3f %.3f )" % tuple(float(v) for v in p)
 
@@ -42,25 +57,22 @@ def face(a, b, c, tex, sx=1.0, sy=1.0, ox=0, oy=0):
 
 def box(x0, y0, z0, x1, y1, z1, tex, faces=None, scale=1.0):
     """Axis-aligned brush. faces: {'xn','xp','yn','yp','zn','zp': (tex, sx, sy[, ox, oy])} overrides one side."""
+    assert x1 > x0 and y1 > y0 and z1 > z0, (x0, y0, z0, x1, y1, z1, tex)
     f = faces or {}
-    SIZE = {"u_window": (64, 64), "u_wreath": (64, 64), "u_lamp": (64, 64), "u_banner": (64, 128), "u_aglow": (64, 64), "u_star": (64, 64),
-            "u_garland": (128, 64)}
-    SIZE.update({"u_pad_" + n: (64, 64) for n in ("easy", "med", "hard", "titan")})
-    SIZE.update({"u_s_" + n: (256, 64) for n in ("easy", "med", "hard", "titan", "lift")})
 
     def t(k):
         v = f.get(k)
         name = v[0] if v else tex
-        if k[0] in "xy" and name == "u_bulbs":  # bulbs keep their size, aligned to the strip's top
+        if k[0] in "xy" and name == "u_bulbs":
             return (name, 1, 1, 0, z1)
         if v is None:
             return (tex, scale, scale, 0, 0)
-        if len(v) > 1 and v[1] == "fit" and k == "zp":  # a floor pad: one copy across the top, s = +x, t = -y
-            tw, th = SIZE[name]
+        if len(v) > 1 and v[1] == "fit" and k == "zp":
+            tw, th = TEX_SIZE[name]
             sx, sy = (x1 - x0) / tw, (y1 - y0) / th
             return (name, sx, sy, -x0 / sx, y1 / sy)
-        if len(v) > 1 and v[1] == "fit":  # one copy of the texture across the face, upright, not mirrored
-            tw, th = SIZE[name]
+        if len(v) > 1 and v[1] == "fit":
+            tw, th = TEX_SIZE[name]
             wd = (x1 - x0) if k[0] == "y" else (y1 - y0)
             ht = z1 - z0
             sx, sy = wd / tw, ht / th
@@ -68,9 +80,10 @@ def box(x0, y0, z0, x1, y1, z1, tex, faces=None, scale=1.0):
             hi = x1 if k[0] == "y" else y1
             if k in ("yn", "xp"):
                 return (name, sx, sy, -lo / sx, z1 / sy)
-            return (name, -sx, sy, hi / sx, z1 / sy)  # yp and xn read mirrored under Quake's axes
+            return (name, -sx, sy, hi / sx, z1 / sy)
         v = tuple(v) + (0, 0)
         return (v[0], v[1], v[2], v[3], v[4])
+
     pl = [
         ((x0, 0, 0), (x0, 1, 0), (x0, 0, 1), t("xn")),
         ((x1, 0, 0), (x1, 0, 1), (x1, 1, 0), t("xp")),
@@ -82,8 +95,7 @@ def box(x0, y0, z0, x1, y1, z1, tex, faces=None, scale=1.0):
     return "{\n" + "\n".join(face(a, b, c, *tx) for a, b, c, tx in pl) + "\n}"
 
 
-def hull(points, tex, top=None, scale=1.0, side_tex=None):
-    """Convex brush through the points (planes merged per face)."""
+def hull_pts(points, tex, top=None, scale=1.0):
     pts = np.array(points, dtype=float)
     h = ConvexHull(pts)
     seen = {}
@@ -98,20 +110,21 @@ def hull(points, tex, top=None, scale=1.0, side_tex=None):
         seen[key] = (a, b, c, eq[:3])
     lines = []
     for a, b, c, n in seen.values():
-        tx = top if (top and n[2] > 0.7) else tex
+        tx = top if (top and n[2] > 0.65) else tex
         lines.append(face(a, b, c, tx, scale, scale))
-    return "{\n" + "\n".join(lines) + "\n}"
+    aabb = (float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 2].min()),
+            float(pts[:, 0].max()), float(pts[:, 1].max()), float(pts[:, 2].max()))
+    return "{\n" + "\n".join(lines) + "\n}", aabb, h.equations
 
 
 class Frame:
-    """Orthonormal frame: u along the axis (heading phi about z, pitch theta), v across, w up."""
+    """Orthonormal frame: u along axis (heading phi about z, pitch theta), v across, w up."""
 
     def __init__(self, origin, phi_deg, theta_deg=0.0):
         p, t = math.radians(phi_deg), math.radians(theta_deg)
         self.o = np.array(origin, dtype=float)
         self.u = np.array([math.cos(p) * math.cos(t), math.sin(p) * math.cos(t), math.sin(t)])
         self.v = np.array([-math.sin(p), math.cos(p), 0.0])
-        # u x v points up for any heading and pitch
         self.w = np.cross(self.u, self.v)
         if self.w[2] < 0:
             self.w = -self.w
@@ -119,27 +132,21 @@ class Frame:
     def pt(self, a, b, c):
         return self.o + self.u * a + self.v * b + self.w * c
 
-    def obox(self, a0, a1, b0, b1, c0, c1, tex, top=None, scale=1.0):
-        pts = [self.pt(a, b, c) for a in (a0, a1) for b in (b0, b1) for c in (c0, c1)]
-        return hull(pts, tex, top, scale)
-
-    def prism(self, a0, a1, bc_poly, tex, top=None, scale=1.0):
-        pts = [self.pt(a, b, c) for a in (a0, a1) for b, c in bc_poly]
-        return hull(pts, tex, top, scale)
+    def obox_pts(self, a0, a1, b0, b1, c0, c1):
+        return [self.pt(a, b, c) for a in (a0, a1) for b in (b0, b1) for c in (c0, c1)]
 
 
-def cyl(center, axis_phi, axis_theta, radius, length, sides, tex, scale=1.0, spin=0.0):
+def cyl_pts(center, axis_phi, axis_theta, radius, length, sides, spin=0.0):
     fr = Frame(center, axis_phi, axis_theta)
     pts = []
     for s in (-length / 2, length / 2):
         for k in range(sides):
             a = spin + 2 * math.pi * k / sides
             pts.append(fr.pt(s, math.cos(a) * radius, math.sin(a) * radius))
-    return hull(pts, tex, None, scale)
+    return pts
 
 
-def seg(p0, p1, th, tex, scale=1.0):
-    """A thin square-section bar from p0 to p1 (strings of bulbs, cables)."""
+def seg_pts(p0, p1, th):
     p0, p1 = np.array(p0, float), np.array(p1, float)
     d = p1 - p0
     L = np.linalg.norm(d)
@@ -150,56 +157,106 @@ def seg(p0, p1, th, tex, scale=1.0):
         side = np.array([1.0, 0, 0])
     side /= np.linalg.norm(side)
     nrm = np.cross(side, d)
-    pts = [p + side * sx * th / 2 + nrm * sz * th / 2 for p in (p0, p1) for sx in (-1, 1) for sz in (-1, 1)]
-    return hull(pts, tex, None, scale)
+    return [p + side * sx * th / 2 + nrm * sz * th / 2 for p in (p0, p1) for sx in (-1, 1) for sz in (-1, 1)]
 
 
-HEADER = """// The coop hub ("Workshop Hub"): a blue-ice quarry pit with portals. Stock entities only; the portals are trigger_changelevel
-// volumes whose "map" is a name the engine reserves (Quake/sv_hub.c): drill_easy, drill_medium, drill_hard, titan.
+HEADER = """// Workshop Hub v2 ("Grand Quarry & Cabin Reveal"): open aurora sky, cozy start cabin, diagonal Akira lift,
+// colossal distant Santa mech, 3 spaced Sleigh Drills, and dark unlabeled Agartha monolith portal.
 // GENERATED by tools/utw_art/build_lobby.py. Do not hand-edit: change the script.
 // Build: ERICW=<ericw-tools 2.0 bin> uv run --with pillow --with numpy --with scipy python tools/utw_art/build_lobby.py --compile
 """
 
 
-# ---------------------------------------------------------------- the map
-WARM, CYAN, VIOLET = "1.0 0.745 0.431", "0.392 0.725 1.0", "0.549 0.431 1.0"
-RED, GREEN = "1.0 0.3 0.25", "0.4 1.0 0.5"
+# ---------------------------------------------------------------- world constants
+WARM = "1.0 0.72 0.38"
+FIRE_COL = "1.0 0.54 0.20"
+EMBER_COL = "1.0 0.36 0.14"
+TUNGSTEN = "1.0 0.84 0.58"
+CYAN = "0.38 0.70 1.0"
+DEEP_BLUE = "0.24 0.46 0.88"
+MOON = "0.45 0.65 0.96"
+VIOLET = "0.58 0.38 1.0"
+RED = "1.0 0.22 0.16"
+AMBER = "1.0 0.74 0.28"
 
-# the shell: a sealed ice cavern
-SX0, SX1, SY0, SY1, SZ0, SZ1 = -1408, 1408, -1280, 1792, -320, 1280
-RIM_Z = 480            # the south rim overlook
-LIFT = (-144, 144, -720, -432)  # x0, x1, y0, y1 of the Akira lift platform
-# the bays on the east flank (y centres) and what they launch
-BAYS = [("easy", "drill_easy", 60, "u_s_easy", "0.5 1.0 0.8"), ("med", "drill_medium", 360, "u_s_med", "1.0 0.8 0.35"),
-        ("hard", "drill_hard", 660, "u_s_hard", "1.0 0.3 0.2")]
-# the carved pit wall: the inner face x at grid points (y edge, z level), mirrored for the east wall
-Y_EDGES = [-1280, -1024, -720, -432, -70, 190, 230, 490, 530, 790, 1100, 1450, 1792]
-Z_EDGES = [-320, 0, 480, 900, 1280]
-X_BASE = [930, 1010, 1090, 1200, 1330]
-X_JIT = [20, 25, 35, 45, 30]
-ALCOVE_X = 1230        # the bore alcove behind each drill bay (east wall, z -320..480)
-ALCOVES = [(-70, 190), (230, 490), (530, 790)]
+# World shell: open starry Arctic night above cliff rim Z=1800
+SX0, SX1, SY0, SY1, SZ0, SZ1 = -4200, 4200, -3000, 5200, -1200, 3800
+SKY_Z = 1800
+
+# South Rim & Cozy Cabin
+RIM_Z = 960
+CAB_X0, CAB_X1, CAB_Y0, CAB_Y1 = -540, 540, -2520, -1620
+CAB_EAVE_Z, CAB_PEAK_Z = 1210, 1380
+
+# Akira Diagonal Lift (EXACT engine contract with Quake/sv_hub.c)
+LIFT_X0, LIFT_X1, LIFT_Y0, LIFT_Y1 = -200, 200, -1920, -1680
+LIFT_TOP = (0, -1800, 960)
+LIFT_BOT = (0, -360, 0)
+LIFT_DY = LIFT_BOT[1] - LIFT_TOP[1]   # +1440
+LIFT_DZ = LIFT_BOT[2] - LIFT_TOP[2]   # -960
+LIFT_LEN = math.hypot(LIFT_DY, LIFT_DZ)
+LIFT_PITCH_DEG = math.degrees(math.atan2(LIFT_DZ, LIFT_DY))  # -33.6901 deg
+
+# Playable Staging Deck (Z=0) and 3 spaced Sleigh Drill bays (850 u apart)
+DECK_X0, DECK_X1, DECK_Y0, DECK_Y1 = -1300, 1700, -240, 2500
+BAYS = [
+    ("easy", "drill_easy", 200, "u_s_easy", "0.45 1.0 0.72"),
+    ("med", "drill_medium", 1050, "u_s_med", "1.0 0.76 0.30"),
+    ("hard", "drill_hard", 1900, "u_s_hard", "1.0 0.24 0.18"),
+]
+
+# East/West cliff grids
+Z_EDGES = [-1200, -450, 0, 600, 1200, 1800]
+Y_EDGES_W = [-3000, -2400, -1620, -900, -200, 500, 1200, 1900, 2600, 3200, 3900, 4600, 5200]
+X_BASE_W = [3560, 3620, 3680, 3760, 3880, 4020]
+X_JIT_W = [60, 70, 80, 90, 100, 70]
+
+Y_EDGES_E = [-3000, -2200, -1500, -500, 10, 390, 860, 1240, 1710, 2090, 2600, 3300, 4100, 5200]
+X_BASE_E = [1780, 1830, 1920, 2120, 2380, 2720]
+X_JIT_E = [25, 30, 45, 75, 95, 110]
+ALCOVE_X = 2180
+ALCOVES_E = [(10, 390), (860, 1240), (1710, 2090)]
+
+# North cliff grid (raw dark basalt central excavation)
+X_EDGES_N = [-4200, -3200, -2200, -1400, -820, -480, 480, 820, 1400, 2200, 3200, 4200]
+Y_BASE_N = [3720, 3760, 3810, 3900, 4060, 4300]
+Y_JIT_N = [35, 45, 55, 75, 90, 85]
 
 
 class Map:
     def __init__(self):
         self.B, self.L, self.E = [], [], []
+        self.aabbs = []  # (tag, x0, y0, z0, x1, y1, z1) for lift-corridor clearance checks
         self.rng = np.random.default_rng(2112)
 
-    def box(self, *a, **k):
-        self.B.append(box(*a, **k))
+    def box(self, x0, y0, z0, x1, y1, z1, tex, faces=None, scale=1.0, check=True):
+        self.B.append(box(x0, y0, z0, x1, y1, z1, tex, faces=faces, scale=scale))
+        if check and tex not in ("sky1",):
+            eqs = np.array([[-1, 0, 0, x0], [1, 0, 0, -x1], [0, -1, 0, y0], [0, 1, 0, -y1], [0, 0, -1, z0], [0, 0, 1, -z1]], float)
+            self.aabbs.append(("box:" + tex, (x0, y0, z0, x1, y1, z1), eqs))
 
-    def hull(self, pts, tex, **k):
-        self.B.append(hull(pts, tex, **k))
+    def hull(self, pts, tex, top=None, scale=1.0, check=True):
+        s, aabb, eqs = hull_pts(pts, tex, top=top, scale=scale)
+        self.B.append(s)
+        if check:
+            self.aabbs.append(("hull:" + tex, aabb, eqs))
 
-    def seg(self, a, b, th, tex):
-        self.B.append(seg(a, b, th, tex))
+    def cyl(self, center, axis_phi, axis_theta, radius, length, sides, tex, scale=1.0, spin=0.0, check=True):
+        self.hull(cyl_pts(center, axis_phi, axis_theta, radius, length, sides, spin), tex, scale=scale, check=check)
 
-    def light(self, x, y, z, val, color=None):
-        assert SX0 < x < SX1 and SY0 < y < SY1 and SZ0 < z < SZ1, (x, y, z)  # a light in the void would leak the map
+    def seg(self, a, b, th, tex, scale=1.0, check=True):
+        self.hull(seg_pts(a, b, th), tex, scale=scale, check=check)
+
+    def obox(self, fr, a0, a1, b0, b1, c0, c1, tex, top=None, scale=1.0, check=True):
+        self.hull(fr.obox_pts(a0, a1, b0, b1, c0, c1), tex, top=top, scale=scale, check=check)
+
+    def light(self, x, y, z, val, color=None, style=None):
+        assert SX0 < x < SX1 and SY0 < y < SY1 and SZ0 < z < SZ1, (x, y, z)
         s = '{\n"classname" "light"\n"origin" "%d %d %d"\n"light" "%d"\n' % (round(x), round(y), round(z), val)
         if color:
             s += '"_color" "%s"\n' % color
+        if style is not None:
+            s += '"style" "%d"\n' % style
         self.L.append(s + "}")
 
     def ent(self, cls, keys, brushes=()):
@@ -207,540 +264,1060 @@ class Map:
         self.E.append("{\n" + kv + "\n".join(brushes) + ("\n" if brushes else "") + "}")
 
 
-def grid(side, rng):
-    """X[iy][iz]: the inner face of the west (-1) or east (+1) pit wall, all positive magnitudes."""
-    g = [[X_BASE[k] + int(rng.integers(-X_JIT[k], X_JIT[k] + 1)) for k in range(len(Z_EDGES))] for _ in Y_EDGES]
-    return g
+def make_wall_grid(edges, base, jit, rng):
+    return [[base[k] + int(rng.integers(-jit[k], jit[k] + 1)) for k in range(len(Z_EDGES))] for _ in edges]
 
 
-class Walls:
+class Cliffs:
     def __init__(self, rng):
-        self.g = {-1: grid(-1, rng), 1: grid(1, rng)}
-
-    def xin(self, side, y, z):
-        """Inner wall x (signed) at (y, z), bilinear on the grid."""
-        iy = max(0, min(len(Y_EDGES) - 2, int(np.searchsorted(Y_EDGES, y, side="right")) - 1))
-        iz = max(0, min(len(Z_EDGES) - 2, int(np.searchsorted(Z_EDGES, z, side="right")) - 1))
-        ty = (y - Y_EDGES[iy]) / (Y_EDGES[iy + 1] - Y_EDGES[iy])
-        tz = (z - Z_EDGES[iz]) / (Z_EDGES[iz + 1] - Z_EDGES[iz])
-        g = self.g[side]
-        v = (g[iy][iz] * (1 - ty) * (1 - tz) + g[iy + 1][iz] * ty * (1 - tz) + g[iy][iz + 1] * (1 - ty) * tz + g[iy + 1][iz + 1] * ty * tz)
-        return side * v
+        self.w = make_wall_grid(Y_EDGES_W, X_BASE_W, X_JIT_W, rng)
+        self.e = make_wall_grid(Y_EDGES_E, X_BASE_E, X_JIT_E, rng)
+        self.n = make_wall_grid(X_EDGES_N, Y_BASE_N, Y_JIT_N, rng)
+        self.w_top = [SKY_Z + int(rng.integers(-120, 140)) for _ in Y_EDGES_W]
+        self.e_top = [SKY_Z + int(rng.integers(-120, 140)) for _ in Y_EDGES_E]
+        self.n_top = [SKY_Z + int(rng.integers(-90, 150)) for _ in X_EDGES_N]
 
 
 def shell(m):
     T = 64
-    m.box(SX0 - T, SY0 - T, SZ0 - 64 - T, SX1 + T, SY1 + T, SZ0 - 64, "u_icefloor", scale=2)  # the abyss floor (below -384)
-    m.box(SX0 - T, SY0 - T, SZ1, SX1 + T, SY1 + T, SZ1 + T, "u_icecliff", scale=3)
-    m.box(SX0 - T, SY0 - T, SZ0 - 64, SX0, SY1 + T, SZ1, "u_icecliff", scale=3)
-    m.box(SX1, SY0 - T, SZ0 - 64, SX1 + T, SY1 + T, SZ1, "u_icecliff", scale=3)
-    m.box(SX0, SY0 - T, SZ0 - 64, SX1, SY0, SZ1, "u_icecliff", scale=3)
-    m.box(SX0, SY1, SZ0 - 64, SX1, SY1 + T, SZ1, "u_icecliff", scale=3)
-    # the pit floor proper: dark snow-dusted rock, a little above the shell floor
-    m.box(SX0, SY0, SZ0 - 64, SX1, SY1, SZ0, "u_icefloor", scale=2)
+    # Abyss floor (below SZ0)
+    m.box(SX0 - T, SY0 - T, SZ0 - 64 - T, SX1 + T, SY1 + T, SZ0 - 64, "u_icefloor", scale=2, check=False)
+    m.box(SX0, SY0, SZ0 - 64, SX1, SY1, SZ0, "u_icefloor", scale=2, check=False)
+    # Entire ceiling open to starry aurora sky
+    m.box(SX0 - T, SY0 - T, SZ1, SX1 + T, SY1 + T, SZ1 + T, "sky1", scale=1, check=False)
+    # Perimeter walls: solid ice/basalt below SKY_Z, open sky1 from SKY_Z to SZ1
+    m.box(SX0 - T, SY0 - T, SZ0 - 64, SX0, SY1 + T, SKY_Z, "u_icecliff", scale=4, check=False)
+    m.box(SX1, SY0 - T, SZ0 - 64, SX1 + T, SY1 + T, SKY_Z, "u_icecliff", scale=4, check=False)
+    m.box(SX0, SY0 - T, SZ0 - 64, SX1, SY0, SKY_Z, "u_icecliff", scale=4, check=False)
+    m.box(SX0, SY1, SZ0 - 64, SX1, SY1 + T, SKY_Z, "u_basalt", scale=4, check=False)
+    # Upper sky perimeter walls (above cliff rim)
+    m.box(SX0 - T, SY0 - T, SKY_Z, SX0, SY1 + T, SZ1, "sky1", scale=1, check=False)
+    m.box(SX1, SY0 - T, SKY_Z, SX1 + T, SY1 + T, SZ1, "sky1", scale=1, check=False)
+    m.box(SX0, SY0 - T, SKY_Z, SX1, SY0, SZ1, "sky1", scale=1, check=False)
+    m.box(SX0, SY1, SKY_Z, SX1, SY1 + T, SZ1, "sky1", scale=1, check=False)
 
 
-def cliffs(m, W):
-    """Faceted glacier walls: one hull per (y panel, z tier), sharing corner values, so the surface is continuous."""
-    for side in (-1, 1):
-        for iy in range(len(Y_EDGES) - 1):
-            ya, yb = Y_EDGES[iy], Y_EDGES[iy + 1]
-            for iz in range(len(Z_EDGES) - 1):
-                z0, z1 = Z_EDGES[iz], Z_EDGES[iz + 1]
-                alcove = side == 1 and iz <= 1 and (ya, yb) in ALCOVES
-                xs = lambda jy, jz: side * (ALCOVE_X if alcove else W.g[side][jy][jz])
-                xo = side * 1440
-                pts = []
-                for y, jy in ((ya, iy), (yb, iy + 1)):
-                    for z, jz in ((z0, iz), (z1, iz + 1)):
-                        pts += [(xo, y, z), (xs(jy, jz), y, z)]
-                m.hull(pts, "u_icecliff", scale=2)
+def build_cliffs(m, C):
+    # West faceted blue-ice cliffs (pushed back well behind the colossal Santa Mech)
+    for iy in range(len(Y_EDGES_W) - 1):
+        ya, yb = Y_EDGES_W[iy], Y_EDGES_W[iy + 1]
+        for iz in range(len(Z_EDGES) - 1):
+            z0, z1 = Z_EDGES[iz], Z_EDGES[iz + 1]
+            pts = []
+            for y, jy in ((ya, iy), (yb, iy + 1)):
+                for z, jz in ((z0, iz), (z1, iz + 1)):
+                    zz = C.w_top[jy] if iz == len(Z_EDGES) - 2 and jz == iz + 1 else z
+                    pts += [(-4216, y, zz), (-C.w[jy][jz], y, zz)]
+            m.hull(pts, "u_icecliff", top=("u_snow" if iz == len(Z_EDGES) - 2 else None), scale=2.5, check=False)
 
+    # East faceted blue-ice cliffs with deep bore alcoves behind the 3 Sleigh Drills
+    for iy in range(len(Y_EDGES_E) - 1):
+        ya, yb = Y_EDGES_E[iy], Y_EDGES_E[iy + 1]
+        for iz in range(len(Z_EDGES) - 1):
+            z0, z1 = Z_EDGES[iz], Z_EDGES[iz + 1]
+            alcove = iz <= 2 and (ya, yb) in ALCOVES_E
+            pts = []
+            for y, jy in ((ya, iy), (yb, iy + 1)):
+                for z, jz in ((z0, iz), (z1, iz + 1)):
+                    zz = C.e_top[jy] if iz == len(Z_EDGES) - 2 and jz == iz + 1 else z
+                    xi = ALCOVE_X if alcove else C.e[jy][jz]
+                    pts += [(4216, y, zz), (xi, y, zz)]
+            m.hull(pts, "u_icecliff", top=("u_snow" if iz == len(Z_EDGES) - 2 else None), scale=2.5, check=False)
 
-def icicles(m):
+    # North cliff: raw dark basalt excavation around the Agartha gate transitioning to blue-ice flanks
+    for ix in range(len(X_EDGES_N) - 1):
+        xa, xb = X_EDGES_N[ix], X_EDGES_N[ix + 1]
+        basalt_zone = (-1400 <= xa and xb <= 1400)
+        niche = (xa == -480 and xb == 480)
+        for iz in range(len(Z_EDGES) - 1):
+            z0, z1 = Z_EDGES[iz], Z_EDGES[iz + 1]
+            pts = []
+            for x, jx in ((xa, ix), (xb, ix + 1)):
+                for z, jz in ((z0, iz), (z1, iz + 1)):
+                    zz = C.n_top[jx] if iz == len(Z_EDGES) - 2 and jz == iz + 1 else z
+                    if niche and iz <= 3:
+                        yi = 3940
+                    elif basalt_zone and iz <= 3 and xa in (-820, 480):
+                        yi = C.n[jx][jz] - 80  # basalt shoulders jutting slightly around the monolith
+                    else:
+                        yi = C.n[jx][jz]
+                    pts += [(x, 5216, zz), (x, yi, zz)]
+            tex = "u_basalt" if basalt_zone else "u_icecliff"
+            m.hull(pts, tex, top=("u_snow" if iz == len(Z_EDGES) - 2 else None), scale=2.5, check=False)
+
+    # South cliff shoulder supporting the cozy cabin at Z=960 (carved completely open for the elevator chute!)
+    # West half: X in [-4216, -264], Y in [-3016, -1620]
+    m.box(-4216, -3016, SZ0, -264, -1620, RIM_Z - 8, "u_icecliff", scale=3)
+    m.box(-4216, -3016, RIM_Z - 8, -564, -1620, RIM_Z, "u_snow", scale=2)
+    # East half behind the east stair cliff drop: X in [264, 4216], Y in [-3016, -2180]
+    m.box(264, -3016, SZ0, 4216, -2180, RIM_Z - 8, "u_icecliff", scale=3)
+    m.box(564, -3016, RIM_Z - 8, 4216, -2180, RIM_Z, "u_snow", scale=2)
+    # Directly under the cabin east floor wing (X in [264, 564], Y in [-2180, -1620])
+    m.box(264, -2180, SZ0, 564, -1620, RIM_Z - 8, "u_icecliff", scale=3)
+    # Directly under the cabin west floor wing (-564..-264 already covered above!)
+    # Under south cabin floor behind the elevator shaft cutout (X in [-264, 264], Y in [-3016, -1936])
+    m.box(-264, -3016, SZ0, 264, -1936, RIM_Z - 8, "u_icecliff", scale=3)
+    # Snow ground strip south of the cabin
+    m.box(-564, -3016, RIM_Z - 8, 564, -2544, RIM_Z, "u_snow", scale=2)
+
+    # Faceted snow/ice ridge wall rising along the far south rim behind the cabin (Y = -3016..-2760)
     r = m.rng
-    for k in range(70):
-        x, y = r.uniform(-1250, 1250), r.uniform(-1150, 1700)
-        ln, rad = r.uniform(80, 260), r.uniform(18, 46)
-        pts = [(x + rad * math.cos(a), y + rad * math.sin(a), SZ1 + 6) for a in np.arange(5) * 2 * math.pi / 5 + r.uniform(0, 1)]
-        pts.append((x + r.uniform(-8, 8), y + r.uniform(-8, 8), SZ1 - ln))
-        m.hull(pts, "u_icecliff", scale=1)
+    xs_s = list(range(-4200, 4201, 700))
+    for i in range(len(xs_s) - 1):
+        xa, xb = xs_s[i], xs_s[i + 1]
+        y_in = -2780 + int(r.integers(-80, 120))
+        z_pk = SKY_Z + int(r.integers(-140, 120))
+        m.hull([(xa, -3016, RIM_Z - 8), (xb, -3016, RIM_Z - 8),
+                (xa, y_in, RIM_Z - 8), (xb, y_in, RIM_Z - 8),
+                (xa, -3016, z_pk), (xb, -3016, z_pk),
+                (xa, -2900, z_pk - 160), (xb, -2900, z_pk - 160)],
+               "u_icecliff", top="u_snow", scale=2.5, check=False)
+
+    # Exterior snowy spruce pines visible through the cozy frosted cabin windows (west, south, SE)
+    pine_spots = [
+        (-740, -2420, 1.1), (-860, -2200, 0.9), (-720, -1960, 1.2), (-940, -1820, 1.0),
+        (-360, -2700, 1.0), (0, -2760, 1.25), (360, -2690, 0.95),
+        (760, -2420, 1.1), (960, -2340, 1.0), (740, -2640, 1.2),
+    ]
+    for px, py, sc in pine_spots:
+        m.cyl((px, py, RIM_Z + 32 * sc), 0, 90, 12 * sc, 64 * sc, 6, "u_timber")
+        for t in range(3):
+            z0 = RIM_Z + (42 + t * 54) * sc
+            z1 = z0 + 78 * sc
+            ra = (72 - t * 18) * sc
+            pts = [(px + ra * math.cos(k * math.pi / 3), py + ra * math.sin(k * math.pi / 3), z0) for k in range(6)]
+            pts.append((px, py, z1))
+            m.hull(pts, "u_pine", top="u_snow", scale=1)
+
+    # Ice buttresses below the cabin south rim face (flanking the elevator chute)
+    for x in (-1250, -900, -560, 560, 900, 1250):
+        w = float(r.uniform(90, 140))
+        d = float(r.uniform(70, 150))
+        yf = -1620 if x < 0 else -2180
+        m.hull([(x - w, yf, SZ0), (x + w, yf, SZ0),
+                (x - w * 0.6, yf + d, -200), (x + w * 0.6, yf + d, -200),
+                (x - w * 0.5, yf, RIM_Z - 16), (x + w * 0.5, yf, RIM_Z - 16)],
+               "u_icecliff", scale=2)
 
 
-def lantern(m, x, y, z0, h=90, val=320):
+def lantern_post(m, x, y, z0, h=86, val=260, color=WARM):
     m.box(x - 5, y - 5, z0, x + 5, y + 5, z0 + h, "u_iron")
-    m.box(x - 11, y - 11, z0 + h, x + 11, y + 11, z0 + h + 22, "u_lamp", scale=1)
-    m.box(x - 14, y - 14, z0 + h + 22, x + 14, y + 14, z0 + h + 28, "u_brass")
-    m.light(x, y, z0 + h + 40, val, WARM)  # above the lens: a light inside the lamp brush cannot be nudged out of solid
+    m.box(x - 10, y - 10, z0 + h, x + 10, y + 10, z0 + h + 20, "u_lamp", scale=1)
+    m.box(x - 13, y - 13, z0 + h + 20, x + 13, y + 13, z0 + h + 26, "u_brass")
+    if val:
+        m.light(x, y, z0 + h + 38, val, color)
 
 
-def rail(m, x0, y0, x1, y1, z0, h=40, tex="u_garland", post=True):
-    """A garland-draped rail along an axis-aligned run, with posts at the ends."""
+def hanging_lantern(m, x, y, z_top, drop=46, val=280, color=WARM):
+    m.box(x - 3, y - 3, z_top - drop, x + 3, y + 3, z_top, "u_iron")
+    m.box(x - 12, y - 12, z_top - drop - 6, x + 12, y + 12, z_top - drop, "u_brass")
+    m.box(x - 10, y - 10, z_top - drop - 26, x + 10, y + 10, z_top - drop - 6, "u_lamp", scale=1)
+    m.box(x - 12, y - 12, z_top - drop - 32, x + 12, y + 12, z_top - drop - 26, "u_brass")
+    if val:
+        m.light(x, y, z_top - drop - 52, val, color)
+
+
+def rail(m, x0, y0, x1, y1, z0, h=42, tex="u_garland"):
     m.box(x0, y0, z0 + h - 8, x1, y1, z0 + h, "u_timber")
     m.box(x0, y0, z0 + 8, x1, y1, z0 + h - 8, tex, scale=1)
 
 
-def rim(m, W):
-    # the south block: ice below, a snowy ledge and the timber overlook deck on top
-    m.box(-1440, -1344, SZ0 - 64, 1440, -720, RIM_Z - 8, "u_icecliff", scale=2)
-    for a in ((-1440, -1344, -480, -720), (480, -1344, 1440, -720), (-480, -1344, 480, -1120)):
-        m.box(a[0], a[1], RIM_Z - 8, a[2], a[3], RIM_Z, "u_icefloor", scale=2)
-    m.box(-480, -1120, RIM_Z - 8, 480, -720, RIM_Z, "u_timber", scale=1)
-    # timber planking pattern strips and a candy/brass lip along the edge
-    for x0, x1 in ((-480, -152), (200, 480)):
-        m.box(x0, -740, RIM_Z - 90, x1, -720, RIM_Z, "u_timber")
-        m.box(x0, -744, RIM_Z - 8, x1, -740, RIM_Z + 8, "u_candy")
-        rail(m, x0, -736, x1, -728, RIM_Z + 8, h=44)
-        for x in np.linspace(x0 + 24, x1 - 24, 5):
-            lantern(m, x, -732, RIM_Z + 8, h=70, val=280)
-    # clip fences: everything on the rim edge except the lift and the stair
-    for x0, x1 in ((-1440, -152), (200, 692), (820, 1440)):
-        m.box(x0, -744, RIM_Z, x1, -720, RIM_Z + 200, "clip")
-    # the stair head: iron arch and lamps
-    for x in (686, 826):
-        m.box(x - 6, -722, RIM_Z, x + 6, -706, RIM_Z + 110, "u_iron")
-    m.box(680, -724, RIM_Z + 100, 832, -704, RIM_Z + 118, "u_candy")
-    # the back of the overlook: timber windbreak, banners and a cabin on the snow
-    m.box(-480, -1130, RIM_Z, 480, -1116, RIM_Z + 140, "u_timber")
-    for x in (-420, -250, -80, 90, 260, 400):
-        m.box(x - 32, -1116, RIM_Z + 12, x + 32, -1110, RIM_Z + 124, "u_banner", faces={"yp": ("u_banner", "fit")})
-    for x in (-340, 340):
-        m.box(x - 30, -1128, RIM_Z + 50, x + 30, -1116, RIM_Z + 110, "u_window", faces={"yp": ("u_window", "fit")})
-    m.light(0, -1050, RIM_Z + 120, 420, WARM)
-    m.light(-300, -900, RIM_Z + 140, 360, WARM)
-    m.light(300, -900, RIM_Z + 140, 360, WARM)
-    m.light(0, -760, RIM_Z + 160, 300, WARM)
-    # buttresses of faceted ice below the rim so its face is not a flat wall
-    for x in range(-1200, 1300, 220):
-        r = m.rng
-        w = r.uniform(70, 110)
-        d = r.uniform(30, 90)
-        pts = [(x - w, -720, SZ0), (x + w, -720, SZ0), (x - w * .5, -720 + d, SZ0 + 120), (x + w * .5, -720 + d, SZ0 + 120),
-               (x - w * .6, -720, RIM_Z - 8), (x + w * .6, -720, RIM_Z - 8)]
-        if abs(x) < 400 or 600 < x < 900:
-            continue
-        m.hull(pts, "u_icecliff", scale=1)
-    # sign over the way down, facing the spawn
-    m.box(-150, -1140, RIM_Z + 150, 150, -1126, RIM_Z + 150 + 75, "u_iron", faces={"yp": ("u_s_lift", "fit")})
+def gift_box(m, cx, cy, z0, sx, sy, sz, tex, yaw_deg=0.0):
+    fr = Frame((cx, cy, z0), yaw_deg, 0.0)
+    pts = fr.obox_pts(-sx / 2, sx / 2, -sy / 2, sy / 2, 0, sz)
+    if abs(yaw_deg) < 1e-3:
+        m.box(cx - sx / 2, cy - sy / 2, z0, cx + sx / 2, cy + sy / 2, z0 + sz, tex,
+              faces={k: (tex, "fit") for k in ("xn", "xp", "yn", "yp")})
+    else:
+        m.hull(pts, tex, scale=max(sx, sy) / 64.0)
 
 
-def lift(m):
-    x0, x1, y0, y1 = LIFT
-    # the Akira Workshop Lift: platform top flush with the rim (z 480) at rest, flush with the deck (z 0) lowered.
-    # The pushed entity is the platform with its fascia, corner posts and wreath rails; lip makes the travel exactly 480.
-    br = []
-    z_min, z_max = 440, 566
-    br.append(box(x0, y0, 448, x1, y1, 480, "u_deck", faces={"zp": ("u_deck", 1, 1), "zn": ("u_iron", 1, 1)}, scale=1))
-    for a, b, c, d in ((x0 - 6, y0, x0, y1), (x1, y0, x1 + 6, y1)):  # candy fascia down both sides
-        br.append(box(a, b, 440, c, d, 480, "u_candy", scale=1))
-    br.append(box(x0, y1 - 4, 440, x1, y1, 480, "u_candy", scale=1))
-    br.append(box(x0 - 6, y0, 436, x1 + 6, y1 + 4, 440, "u_brass"))
-    for sx, (a, b) in ((-1, (x0 - 6, x0 + 6)), (1, (x1 - 6, x1 + 6))):
-        for yy in (y0 + 6, y1 - 18):  # corner posts, candy striped with a brass cap
-            br.append(box(a, yy, 480, b, yy + 12, 560, "u_candy", scale=1))
-            br.append(box(a - 2, yy - 2, 560, b + 2, yy + 14, z_max, "u_brass"))
-        br.append(box(a, y0 + 18, 540, b, y1 - 18, 552, "u_timber"))
-        br.append(box(a, y0 + 18, 500, b, y1 - 18, 508, "u_timber"))
-        # garland panel and wreath between the posts
-        face_ = "xp" if sx > 0 else "xn"
-        br.append(box(a, y0 + 18, 508, b, y1 - 18, 540, "u_garland", scale=1))
-        br.append(box(a, (y0 + y1) / 2 - 30, 482, b, (y0 + y1) / 2 + 30, 536, "u_timber", faces={face_: ("u_wreath", "fit")}))
-    assert br
-    height = z_max - 436
-    lip = height - 480
-    m.ent("func_door", {"targetname": "akira_lift", "spawnflags": "32", "angle": "-2", "speed": "96", "sounds": "2", "lip": str(lip),
-                        "wait": "-1"}, br)
-    m.lift_lip = lip
-    # the fixed structure: four iron guide columns (x +-160) from the pit floor to z 800, an overhead hoist beam, pipes
+def cabin(m):
+    """Act 1 — Classic Cozy Santa's Workshop Log Cabin on the South Rim (Z=960)."""
+    x0, x1, y0, y1, z0 = CAB_X0, CAB_X1, CAB_Y0, CAB_Y1, RIM_Z
+    wt = 24
+    # Warm dark-timber plank floor with EXACT cutout for flush lift (X in [-202, 202], Y in [-1922, -1596])
+    # South main slab
+    m.box(x0 - wt, y0 - wt, z0 - 24, x1 + wt, LIFT_Y0 - 2, z0, "u_plank", scale=1)
+    # West flank alongside lift cutout
+    m.box(x0 - wt, LIFT_Y0 - 2, z0 - 24, LIFT_X0 - 2, y1 + wt, z0, "u_plank", scale=1)
+    # East flank alongside lift cutout (supports cabin launch button at X=204..236!)
+    m.box(LIFT_X1 + 2, LIFT_Y0 - 2, z0 - 24, x1 + wt, y1 + wt, z0, "u_plank", scale=1)
+
+    # Outer cabin corner timber posts
+    for cx in (x0 - wt, x1):
+        for cy in (y0 - wt, y1):
+            m.box(cx, cy, z0, cx + wt, cy + wt, CAB_EAVE_Z + 12, "u_timber")
+
+    # Log walls (24 thick)
+    # South wall (solid, two frosted windows looking into snowy pines)
+    m.box(x0, y0 - wt, z0, x1, y0, CAB_EAVE_Z, "u_logwall", scale=1)
+    # West wall (solid, fireplace centered at Y=-2120, two frosted windows)
+    m.box(x0 - wt, y0, z0, x0, y1, CAB_EAVE_Z, "u_logwall", scale=1)
+    # East wall (doorway cutout Y in [-2140, -1980], Z in [960, 1110] to backup cliffside stair!)
+    m.box(x1, y0, z0, x1 + wt, -2140, CAB_EAVE_Z, "u_logwall", scale=1)
+    m.box(x1, -1980, z0, x1 + wt, y1, CAB_EAVE_Z, "u_logwall", scale=1)
+    m.box(x1, -2140, 1110, x1 + wt, -1980, CAB_EAVE_Z, "u_logwall", scale=1)
+    # Doorframe trim & wreath
+    m.box(x1 - 4, -2148, z0, x1 + wt + 4, -2140, 1118, "u_timber")
+    m.box(x1 - 4, -1980, z0, x1 + wt + 4, -1972, 1118, "u_timber")
+    m.box(x1 - 4, -2148, 1110, x1 + wt + 4, -1972, 1122, "u_timber")
+    m.box(x1 - 6, -2088, 1128, x1, -2032, 1184, "u_wreath", faces={"xn": ("u_wreath", "fit")})
+
+    # North wall: SOLID timber framing the central elevator launch tunnel (X in [-232, +232] open!)
+    m.box(x0, y1, z0, -232, y1 + wt, CAB_EAVE_Z, "u_logwall", scale=1)
+    m.box(232, y1, z0, x1, y1 + wt, CAB_EAVE_Z, "u_logwall", scale=1)
+    # Solid gable triangles on South & North walls (North gable closes tightly above Z=1210!)
+    m.hull([(x0 - wt, y0 - wt, CAB_EAVE_Z), (x1 + wt, y0 - wt, CAB_EAVE_Z), (0, y0 - wt, CAB_PEAK_Z),
+            (x0 - wt, y0, CAB_EAVE_Z), (x1 + wt, y0, CAB_EAVE_Z), (0, y0, CAB_PEAK_Z)], "u_logwall", scale=1)
+    m.hull([(x0 - wt, y1, CAB_EAVE_Z), (x1 + wt, y1, CAB_EAVE_Z), (0, y1, CAB_PEAK_Z),
+            (x0 - wt, y1 + wt, CAB_EAVE_Z), (x1 + wt, y1 + wt, CAB_EAVE_Z), (0, y1 + wt, CAB_PEAK_Z)], "u_logwall", scale=1)
+
+    # Gabled timber & snow-shingle roof (west slope and east slope, eaves overhang ±48 u)
+    m.hull([(x0 - 52, y0 - 48, CAB_EAVE_Z - 16), (0, y0 - 48, CAB_PEAK_Z),
+            (x0 - 52, y1 + 48, CAB_EAVE_Z - 16), (0, y1 + 48, CAB_PEAK_Z),
+            (x0 - 52, y0 - 48, CAB_EAVE_Z + 12), (0, y0 - 48, CAB_PEAK_Z + 28),
+            (x0 - 52, y1 + 48, CAB_EAVE_Z + 12), (0, y1 + 48, CAB_PEAK_Z + 28)],
+           "u_timber", top="u_shingle", scale=1.5)
+    m.hull([(0, y0 - 48, CAB_PEAK_Z), (x1 + 52, y0 - 48, CAB_EAVE_Z - 16),
+            (0, y1 + 48, CAB_PEAK_Z), (x1 + 52, y1 + 48, CAB_EAVE_Z - 16),
+            (0, y0 - 48, CAB_PEAK_Z + 28), (x1 + 52, y0 - 48, CAB_EAVE_Z + 12),
+            (0, y1 + 48, CAB_PEAK_Z + 28), (x1 + 52, y1 + 48, CAB_EAVE_Z + 12)],
+           "u_timber", top="u_shingle", scale=1.5)
+    # Ridge beam & exposed interior roof rafters (collar ties at Z=1252, well clear of lift headroom 1180!)
+    m.box(-14, y0, CAB_PEAK_Z - 26, 14, y1, CAB_PEAK_Z, "u_timber")
+    for ry in (-2400, -2220, -2040, -1860, -1680):
+        m.seg((x0 + 8, ry, CAB_EAVE_Z - 10), (0, ry, CAB_PEAK_Z - 18), 16, "u_timber")
+        m.seg((x1 - 8, ry, CAB_EAVE_Z - 10), (0, ry, CAB_PEAK_Z - 18), 16, "u_timber")
+        m.box(-350, ry - 7, 1244, 350, ry + 7, 1260, "u_timber")
+        # Festive garland & bulb strings along the collar ties
+        m.box(-300, ry - 3, 1230, 300, ry + 3, 1244, "u_bulbs")
+    # Decorative garland along the eaves inside west & east walls
+    m.box(x0, y0, CAB_EAVE_Z - 26, x0 + 6, y1, CAB_EAVE_Z - 2, "u_garland")
+    m.box(x1 - 6, y0, CAB_EAVE_Z - 26, x1, y1, CAB_EAVE_Z - 2, "u_garland")
+    # Festive bulb strips & garland across the north wall framing the tunnel mouth
+    m.box(x0, y1 - 6, CAB_EAVE_Z - 26, -236, y1, CAB_EAVE_Z - 2, "u_garland")
+    m.box(236, y1 - 6, CAB_EAVE_Z - 26, x1, y1, CAB_EAVE_Z - 2, "u_garland")
+    m.box(x0, y0, CAB_EAVE_Z - 26, x1, y0 + 6, CAB_EAVE_Z - 2, "u_garland")
+
+    # Cozy frosted windows (NO north wall windows — keep the pit a genuine reveal!)
+    for wx in (-380, 380):
+        m.box(wx - 44, y0, 1044, wx + 44, y0 + 6, 1126, "u_frostwin", faces={"yp": ("u_frostwin", "fit")})
+        m.box(wx - 50, y0, 1036, wx + 50, y0 + 14, 1044, "u_timber")
+    for wy in (-2380, -1800):
+        m.box(x0, wy - 44, 1044, x0 + 6, wy + 44, 1126, "u_frostwin", faces={"xp": ("u_frostwin", "fit")})
+        m.box(x0, wy - 50, 1036, x0 + 14, wy + 50, 1044, "u_timber")
+    m.box(x1 - 6, -1840, 1044, x1, -1752, 1126, "u_frostwin", faces={"xn": ("u_frostwin", "fit")})
+    m.box(x1 - 14, -1846, 1036, x1, -1746, 1044, "u_timber")
+
+    # Snowflake banners flanking the tunnel mouth & side walls
+    for bx in (-390, 390):
+        m.box(bx - 34, y1 - 6, 1020, bx + 34, y1, 1156, "u_banner", faces={"yn": ("u_banner", "fit")})
+    for by in (-2320, -1720):
+        m.box(x1 - 6, by - 28, 1020, x1, by + 28, 1132, "u_banner", faces={"xn": ("u_banner", "fit")})
+
+    # Inclined Launch Tunnel Mouth projecting diagonally north from cabin wall (Y=-1680..-1440)
+    # Side walls strictly outside X=±232 so the lift corridor X in [-230, 230] is 100% clear!
+    fr_t = Frame((0, LIFT_Y1, RIM_Z), 90.0, LIFT_PITCH_DEG)
+    t_len = 290.0  # covers Y=-1680 -> -1440
+    # Heavy tunnel side walls (timber/iron)
+    m.obox(fr_t, -10, t_len, 232, 268, -60, 252, "u_timber", scale=1)
+    m.obox(fr_t, -10, t_len, -268, -232, -60, 252, "u_timber", scale=1)
+    # Sloped ceiling above +240 headroom (lift headroom +220 is completely clear!)
+    m.obox(fr_t, -10, t_len, -268, 268, 240, 276, "u_iron", scale=1)
+    # Iron blast arch collar framing the cabin-side mouth and the outer cliff mouth
+    for s in (4, t_len - 18):
+        m.obox(fr_t, s, s + 20, 232, 280, -40, 286, "u_iron")
+        m.obox(fr_t, s, s + 20, -280, -232, -40, 286, "u_iron")
+        m.obox(fr_t, s, s + 20, -280, 280, 236, 290, "u_iron")
+    # Sign above tunnel mouth facing south toward spawn (Z=1220..1290 -> well above 1180!)
+    m.box(-140, y1 - 12, 1218, 140, y1, 1288, "u_iron", faces={"yn": ("u_s_lift", "fit")})
+    # Subtle warm tunnel interior lamp inside top edge of chute (above headroom)
+    m.light(0, -1560, 1080, 240, WARM)
+
+    # Low safety rail / clip wing beside the north wall outside the lift (X<-232 and X>+232 already walled!)
+    # Add short iron bollards framing the cabin approach at Y=-1920
     for sx in (-1, 1):
-        for ya, yb in ((-708, -692), (-464, -448)):
-            a, b = (152, 172) if sx > 0 else (-172, -152)
-            m.box(a, ya, SZ0, b, ya + 16, 800, "u_iron", scale=1)  # slim guide rails: the spawn must see over them
-            m.box(a - 4, ya - 4, 780, b + 4, ya + 20, 800, "u_brass")
-        # vertical pipes plunging into the pit beside the shaft: red west, green east
-        pt = "u_pipe_g" if sx > 0 else "u_pipe_r"
-        m.B.append(cyl((sx * 300, -596, 420), 0, 90, 20, 1480, 10, pt, spin=0.2))
-        m.B.append(cyl((sx * 346, -596, 420), 0, 90, 12, 1480, 8, "u_pipe_g" if sx < 0 else "u_pipe_r", spin=0.2))
-        for zc in range(-200, 1100, 260):
-            m.B.append(cyl((sx * 300, -596, zc), 0, 90, 27, 20, 10, "u_brass", spin=0.2))
-    m.box(-172, -708, 790, 172, -692, 806, "u_iron")  # a slim cross-tie at the top of the guide rails
-    m.box(-172, -464, 790, 172, -448, 806, "u_iron")
-    m.box(-80, -708, 806, 80, -692, 806 + 40, "u_iron", faces={"yn": ("u_s_lift", "fit")})
-    m.light(0, -576, 700, 600, WARM)
-    m.light(0, -576, 300, 500, WARM)
-    m.light(0, -576, -100, 500, CYAN)
-    # the north clip: stops a player riding at the top from stepping off into the pit (far above the lowered deck)
-    m.box(x0, y1, 440, x1, y1 + 12, 640, "clip")
-    # consoles: amber-faced buttons, pressed by touch; both toggle the lift
-    for name, (bx0, by0, bz0), ang, extra in (("rim", (160, -740, 480), "90", {"delay": "1.0"}), ("deck", (160, -448, 0), "270", {})):
-        b = box(bx0, by0, bz0, bx0 + 32, by0 + 32, bz0 + 48, "u_iron", faces={"xn": ("u_lamp", "fit"), "zp": ("u_lamp", "fit"),
-                                                                              "yn" if name == "rim" else "yp": ("u_lamp", "fit")})
-        keys = {"target": "akira_lift", "wait": "2", "health": "0", "angle": ang}
-        keys.update(extra)
-        m.ent("func_button", keys, [b])
-    # the plinth the rim console stands on (the rim does not reach it) and the deck console's post
-    m.box(152, -716, 440, 200, -708, 528, "u_iron")
-    m.light(176, -760, 560, 160, WARM)
-    m.light(176, -400, 80, 160, WARM)
+        m.box(sx * 212 - 8, LIFT_Y0 - 16, z0, sx * 212 + 8, LIFT_Y0, z0 + 52, "u_candy")
+        m.box(sx * 212 - 11, LIFT_Y0 - 19, z0 + 52, sx * 212 + 11, LIFT_Y0 + 3, z0 + 60, "u_brass")
+
+    # ---- Roaring Stone/Brick Fireplace (West Wall, centered at Y=-2120)
+    fy = -2120
+    m.box(x0, fy - 140, z0, x0 + 116, fy + 140, z0 + 12, "u_brick", scale=1)           # stepped hearth
+    m.box(x0, fy - 120, z0 + 12, x0 + 84, fy - 60, z0 + 124, "u_brick", scale=1)       # south pier
+    m.box(x0, fy + 60, z0 + 12, x0 + 84, fy + 120, z0 + 124, "u_brick", scale=1)       # north pier
+    m.box(x0, fy - 60, z0 + 12, x0 + 24, fy + 60, z0 + 124, "u_brick", scale=1)        # dark firebox back
+    m.box(x0, fy - 136, z0 + 124, x0 + 104, fy + 136, z0 + 146, "u_timber", scale=1)   # mantle beam
+    m.box(x0, fy - 96, z0 + 146, x0 + 68, fy + 96, 1480, "u_brick", scale=1.5)         # chimney up through roof!
+    m.box(x0 - 8, fy - 104, 1464, x0 + 76, fy + 104, 1486, "u_snow", scale=1)          # snow chimney cap
+    # Wreath above mantle + little mantle gifts
+    m.box(x0 + 68, fy - 32, z0 + 158, x0 + 74, fy + 32, z0 + 222, "u_wreath", faces={"xp": ("u_wreath", "fit")})
+    gift_box(m, x0 + 68, fy - 90, z0 + 146, 22, 22, 24, "u_gift_r", 10)
+    gift_box(m, x0 + 68, fy + 88, z0 + 146, 20, 20, 18, "u_gift_g", -15)
+    # Crossed charred logs & glowing roaring fire wedges!
+    m.cyl((x0 + 52, fy, z0 + 22), 75, 10, 8, 84, 6, "u_tie")
+    m.cyl((x0 + 52, fy, z0 + 30), 105, -10, 8, 84, 6, "u_tie")
+    m.box(x0 + 34, fy - 48, z0 + 22, x0 + 66, fy + 48, z0 + 96, "u_fire",
+          faces={"xp": ("u_fire", "fit"), "yn": ("u_fire", "fit"), "yp": ("u_fire", "fit")})
+    # Hearth lights: rich warm orange firelight!
+    m.light(x0 + 140, fy, z0 + 72, 540, FIRE_COL)
+    m.light(x0 + 96, fy, z0 + 42, 260, EMBER_COL)
+    # Woven festive hearth rug
+    m.box(x0 + 128, fy - 130, z0, x0 + 328, fy + 130, z0 + 2, "u_rug", faces={"zp": ("u_rug", "fit")})
+
+    # ---- Decorated Christmas Tree (SE Corner at X=+380, Y=-2260)
+    tx, ty = 380, -2260
+    m.cyl((tx, ty, z0 + 24), 0, 90, 20, 48, 8, "u_timber")
+    for t in range(5):
+        tz0 = z0 + 38 + t * 46
+        tz1 = tz0 + 68
+        ra = 108 - t * 20
+        rb = max(8, ra * 0.25)
+        pts = [(tx + ra * math.cos(k * math.pi / 4 + t * 0.2), ty + ra * math.sin(k * math.pi / 4 + t * 0.2), tz0) for k in range(8)]
+        pts += [(tx + rb * math.cos(k * math.pi / 4 + t * 0.2), ty + rb * math.sin(k * math.pi / 4 + t * 0.2), tz1) for k in range(8)]
+        m.hull(pts, "u_pine", scale=1)
+    # Golden star topper
+    m.hull([(tx + dx, ty + dy, z0 + 276 + dz) for dx, dy, dz in
+            ((0, 0, 20), (0, 0, -20), (16, 0, 0), (-16, 0, 0), (0, 16, 0), (0, -16, 0))], "u_star", scale=1)
+    m.light(tx - 40, ty + 40, z0 + 276, 260, "1.0 0.86 0.42")
+    # Ring of stacked wrapped presents around the tree!
+    presents = [
+        (tx - 92, ty + 20, z0, 34, 34, 28, "u_gift_r", 15),
+        (tx - 84, ty + 58, z0, 28, 24, 22, "u_gift_g", -20),
+        (tx - 48, ty + 88, z0, 38, 30, 32, "u_gift_b", 8),
+        (tx + 8, ty + 96, z0, 32, 32, 24, "u_gift_r", -12),
+        (tx - 90, ty - 28, z0, 30, 36, 30, "u_gift_b", 28),
+        (tx - 44, ty - 76, z0, 34, 28, 26, "u_gift_g", -5),
+        (tx - 84, ty + 22, z0 + 28, 22, 22, 18, "u_gift_g", 32),
+        (tx - 48, ty + 88, z0 + 32, 20, 20, 18, "u_gift_r", -18),
+    ]
+    for p in presents:
+        gift_box(m, *p)
+
+    # ---- Toymaker's Workbenches & Shelving
+    # South wall long workbench (X in [-300, 220], Y in [-2518, -2446])
+    m.box(-300, y0, z0 + 32, 220, y0 + 72, z0 + 42, "u_timber")
+    for lx in (-286, -40, 206):
+        m.box(lx, y0 + 8, z0, lx + 14, y0 + 62, z0 + 32, "u_timber")
+    # Shelves above bench
+    for sz in (z0 + 96, z0 + 150):
+        m.box(-280, y0, sz, 200, y0 + 34, sz + 8, "u_timber")
+    for p in [
+        (-220, y0 + 36, z0 + 42, 26, 26, 22, "u_gift_r", 6),
+        (-180, y0 + 40, z0 + 42, 22, 28, 18, "u_gift_g", -12),
+        (-90, y0 + 34, z0 + 42, 30, 24, 26, "u_gift_b", 18),
+        (60, y0 + 38, z0 + 42, 26, 26, 20, "u_gift_r", -8),
+        (130, y0 + 36, z0 + 42, 24, 22, 28, "u_gift_g", 4),
+        (-140, y0 + 18, z0 + 104, 20, 20, 18, "u_gift_b", 0),
+        (40, y0 + 18, z0 + 104, 22, 20, 20, "u_gift_r", 10),
+        (-60, y0 + 18, z0 + 158, 24, 20, 18, "u_gift_g", -6),
+    ]:
+        gift_box(m, *p)
+    lantern_post(m, 0, y0 + 44, z0 + 42, h=22, val=220)
+
+    # West-south corner toy shelves (X in [-538, -468], Y in [-2490, -2300])
+    m.box(x0, -2490, z0, x0 + 68, -2478, z0 + 156, "u_timber")
+    m.box(x0, -2312, z0, x0 + 68, -2300, z0 + 156, "u_timber")
+    for sz in (z0 + 44, z0 + 96, z0 + 148):
+        m.box(x0, -2490, sz, x0 + 68, -2300, sz + 8, "u_timber")
+    gift_box(m, x0 + 36, -2430, z0 + 52, 28, 30, 24, "u_gift_g", 4)
+    gift_box(m, x0 + 36, -2366, z0 + 52, 26, 28, 28, "u_gift_r", -8)
+    gift_box(m, x0 + 36, -2400, z0 + 104, 30, 34, 22, "u_gift_b", 12)
+
+    # East-north supply table (X in [456, 538], Y in [-1910, -1680], well east of cabin button X=204..236!)
+    m.box(456, -1910, z0 + 32, x1, -1680, z0 + 42, "u_timber")
+    for ly in (-1896, -1696):
+        m.box(464, ly, z0, 478, ly + 14, z0 + 32, "u_timber")
+    gift_box(m, 496, -1840, z0 + 42, 32, 32, 26, "u_gift_r", 10)
+    gift_box(m, 496, -1748, z0 + 42, 30, 36, 22, "u_gift_b", -14)
+
+    # Hanging warm brass lanterns inside the cabin (cozy golden sanctuary!)
+    hanging_lantern(m, -230, -2220, 1244, drop=42, val=320)
+    hanging_lantern(m, 230, -2220, 1244, drop=42, val=290)
+    hanging_lantern(m, -250, -1860, 1244, drop=42, val=260)
+    hanging_lantern(m, 250, -1860, 1244, drop=42, val=260)
+    hanging_lantern(m, 0, -2380, 1244, drop=36, val=280)
 
 
-def deck(m):
-    # the staging deck, its annex and the docks, slabs with iron sides; trestle legs along the edges
-    def slab(x0, y0, x1, y1, top=0):
-        m.box(x0, y0, top - 64, x1, y1, top, "u_iron", faces={"zp": ("u_deck", 1, 1)})
-    slab(-760, -432, 760, 860)
-    slab(520, -720, 840, -432)        # the annex under the stair
-    slab(760, -70, 1240, 790)         # the east flank and the drill alcoves
-    slab(-980, -200, -760, 360)       # the mech dock
-    for x in range(-720, 760, 240):
-        for y in (-424, 852):
-            m.box(x - 14, y - 6, SZ0, x + 14, y + 6, -64, "u_timber")
-    for y in range(-360, 860, 240):
-        m.box(-768, y - 14, SZ0, -752, y + 14, -64, "u_timber") if not (-200 <= y <= 360) else None
-    for x in (-700, -420, 420, 700):
-        m.seg((x, -432, -64), (x + 120, -432, SZ0 + 40), 18, "u_timber")
-        m.seg((x, 860, -64), (x + 120, 860, SZ0 + 40), 18, "u_timber")
-    # parapets (hazard stripe) along the edges, with the gaps the lift, the bridge and the docks need
-    HZ = 30
-    for x0, x1 in ((-760, -148), (148, 520)):
-        m.box(x0, -438, 0, x1, -432, HZ, "u_hazard")
-    for x0, x1 in ((-760, -120), (120, 760)):
-        m.box(x0, 854, 0, x1, 860, HZ, "u_hazard")
-    for y0, y1 in ((-432, -200), (360, 860)):
-        m.box(-766, y0, 0, -760, y1, HZ, "u_hazard")
-    m.box(760, -432, 0, 766, -70, HZ, "u_hazard")
-    m.box(840, -720, 0, 846, -432, HZ, "u_hazard")
-    # lanterns along the south and north edges, and the floodlights of the deck
-    for x in (-700, -520, -340, 340, 480):
-        lantern(m, x, -420, 0)
-    for x in (-700, -520, -340, 340, 520, 700):
-        lantern(m, x, 846, 0)
-    for x, y in ((-300, -200), (-300, 200), (-300, 600), (200, -200), (0, 300), (-100, 760), (500, -560), (680, -250)):
-        m.light(x, y, 260, 520, WARM)
-    # the east and west pit rims of the deck, banners on trestle masts
-    for y in (-300, 840):
-        m.box(-752, y - 5, 0, -744, y + 5, 230, "u_iron")
-        m.box(-760, y - 40, 150, -752, y + 40, 230, "u_banner", faces={"xp": ("u_banner", "fit")})
+def lift_and_track(m):
+    """Diagonal Akira Elevator (exact engine contract!) + rails, crossties, candy pipes, trestles."""
+    x0, x1, y0, y1 = LIFT_X0, LIFT_X1, LIFT_Y0, LIFT_Y1
+    # Lift brush entity: func_wall "akira_lift" at TOP rest pose (flush at Z=+960)
+    br = [
+        box(x0, y0, 922, x1, y1, 960, "u_deck", faces={"zp": ("u_deck", 1, 1), "zn": ("u_iron", 1, 1)}, scale=1),
+        box(x0, y0, 912, x0 + 8, y1, 922, "u_candy", scale=1),
+        box(x1 - 8, y0, 912, x1, y1, 922, "u_candy", scale=1),
+        box(x0, y0, 906, x1, y1, 912, "u_brass"),
+    ]
+    # Corner bollards + garland side rails strictly on left & right (north/south completely OPEN!)
+    for sx, (a, b) in ((-1, (x0, x0 + 12)), (1, (x1 - 12, x1))):
+        for yy in (y0 + 6, y1 - 18):
+            br.append(box(a, yy, 960, b, yy + 12, 1020, "u_candy", scale=1))
+            br.append(box(a - 1 if sx < 0 else a, yy - 1, 1020, b + 1 if sx > 0 else b, yy + 13, 1028, "u_brass"))
+        br.append(box(a, y0 + 18, 1004, b, y1 - 18, 1014, "u_timber"))
+        br.append(box(a, y0 + 18, 968, b, y1 - 18, 976, "u_timber"))
+        br.append(box(a, y0 + 18, 976, b, y1 - 18, 1004, "u_garland", scale=1))
+        fc = "xp" if sx > 0 else "xn"
+        br.append(box(a, -1828, 962, b, -1772, 1014, "u_timber", faces={fc: ("u_wreath", "fit")}))
+    m.ent("func_wall", {"targetname": "akira_lift"}, br)
+
+    # Exact engine anchor markers (delta = 0, +1440, -960)
+    m.ent("info_notnull", {"targetname": "akira_lift_top", "origin": "%d %d %d" % LIFT_TOP})
+    m.ent("info_notnull", {"targetname": "akira_lift_bot", "origin": "%d %d %d" % LIFT_BOT})
+
+    # Exact func_buttons (placed cleanly outside the lift side rails so players walk straight into them!)
+    for name, (bx0, by0, bz0, bx1, by1, bz1), ang in (
+        ("cabin", (204, -1968, 960, 236, -1936, 1012), "90"),
+        ("deck", (212, -232, 0, 244, -200, 52), "270"),
+    ):
+        b = box(bx0, by0, bz0, bx1, by1, bz1, "u_iron", faces={
+            "xn": ("u_lamp", "fit"),
+            "zp": ("u_lamp", "fit"),
+            ("yn" if name == "cabin" else "yp"): ("u_lamp", "fit"),
+        })
+        m.ent("func_button", {"target": "akira_lift", "wait": "2", "health": "0", "angle": ang}, [b])
+    m.light(220, -1952, 1046, 200, WARM)
+    m.light(228, -216, 88, 220, WARM)
+
+    # ---- Iconic Akira Diagonal Trackway (strictly clear of X in [-230, 230] + 220 headroom!)
+    fr = Frame(LIFT_TOP, 90.0, LIFT_PITCH_DEG)
+    s_start, s_end = -120.0, LIFT_LEN + 120.0
+    # Twin heavy sloped iron I-beam rails at X = ±250 (inner face ±236!)
+    for sx in (-1, 1):
+        m.obox(fr, s_start, s_end, sx * 238, sx * 268, -76, -36, "u_rail", scale=1) if sx > 0 else \
+            m.obox(fr, s_start, s_end, sx * 268, sx * 238, -76, -36, "u_rail", scale=1)
+        # Flanged bottom web
+        lo, hi = sorted((sx * 234, sx * 276))
+        m.obox(fr, s_start, s_end, lo, hi, -92, -76, "u_iron", scale=1)
+        # Massive red & green candy-striped industrial supply pipes descending alongside!
+        p1_tex = "u_pipe_r" if sx < 0 else "u_pipe_g"
+        p2_tex = "u_pipe_g" if sx < 0 else "u_pipe_r"
+        p1c = fr.pt(LIFT_LEN * 0.5, sx * 320, -40)
+        p2c = fr.pt(LIFT_LEN * 0.5, sx * 372, -62)
+        m.cyl(p1c, 90.0, LIFT_PITCH_DEG, 26, LIFT_LEN + 260, 8, p1_tex, spin=0.2)
+        m.cyl(p2c, 90.0, LIFT_PITCH_DEG, 16, LIFT_LEN + 260, 8, p2_tex, spin=0.2)
+        for sf in np.linspace(40.0, LIFT_LEN - 40.0, 8):
+            m.cyl(fr.pt(sf, sx * 320, -40), 90.0, LIFT_PITCH_DEG, 32, 18, 8, "u_brass", spin=0.2)
+
+    # Diagonal wooden crossties strictly below the swept lift bottom (z_bot = z_top - 54, tie top at -66!)
+    # Check at midpoint: tie at c in [-94, -66] along slope sits strictly BELOW the lift bottom line!
+    for sf in np.arange(0.0, LIFT_LEN + 1.0, 120.0):
+        # At offset sf along fr, the track line is at z = 960 + sin(pitch)*sf; lift bottom at that y is
+        # even lower! Let's compute exact safe c offset using the lift length 240:
+        # At lift position t where y_min reaches y, z_bot = z_top_at_y - 54 - 160 = z_top - 214!
+        # That's why ties stay at X in [±236, ±276] OR drop below -214:
+        # WAIT: putting full-width crossties strictly below the swept lift (c in [-232, -210]) guarantees
+        # ZERO clipping with the moving lift platform!
+        m.obox(fr, sf - 14, sf + 14, -276, 276, -242, -214, "u_tie", scale=1)
+
+    # Side guide rail bracket arms + warm amber trackside guide lamps every 240 u along the slope
+    for sf in np.arange(260.0, LIFT_LEN - 60.0, 240.0):
+        for sx in (-1, 1):
+            lp = fr.pt(sf, sx * 270, 26)
+            m.box(lp[0] - 6, lp[1] - 6, lp[2] - 78, lp[0] + 6, lp[1] + 6, lp[2], "u_iron")
+            m.box(lp[0] - 10, lp[1] - 10, lp[2], lp[0] + 10, lp[1] + 10, lp[2] + 22, "u_lamp", scale=1)
+            m.box(lp[0] - 13, lp[1] - 13, lp[2] + 22, lp[0] + 13, lp[1] + 13, lp[2] + 28, "u_brass")
+            if sx == -1:  # one warm light per pair keeps light count lean & atmospheric
+                m.light(0, lp[1], lp[2] + 54, 280, WARM)
+
+    # Heavy trestle support piers plunging straight down to the abyss floor (Z=-1200)
+    for sf in (420.0, 840.0, 1260.0, 1620.0):
+        for sx in (-1, 1):
+            pt = fr.pt(sf, sx * 252, -92)
+            m.box(pt[0] - 16, pt[1] - 16, SZ0, pt[0] + 16, pt[1] + 16, pt[2], "u_iron")
+        pl = fr.pt(sf, -252, -240)
+        pr = fr.pt(sf, 252, -240)
+        if pl[2] > SZ0 + 180:
+            m.seg((pl[0], pl[1], pl[2]), (pr[0], pr[1], pl[2] - 180), 16, "u_iron")
+            m.seg((pr[0], pr[1], pr[2]), (pl[0], pl[1], pr[2] - 180), 16, "u_iron")
 
 
-def stair(m):
-    """The cliffside backup stair: 15 treads down from the rim (x 692..820, going north), a landing at z 240, 14 treads back south
-    (x 560..688) to the annex at z 0. 16 high, 32 deep, each tread a thin timber slab on iron stringers and trestles."""
-    xa0, xa1, xb0, xb1 = 692, 820, 560, 688
-    for i in range(15):
-        y0 = -720 + 32 * i
+def backup_stair(m):
+    """Scenic stepped cliffside timber/iron walkway descending from cabin east exit (X=540, Z=960) to deck (Z=0)."""
+    # Cabin east porch at Z=960 (X in [564, 740], Y in [-2160, -1960])
+    m.box(564, -2160, RIM_Z - 24, 740, -1960, RIM_Z, "u_plank", scale=1)
+    # Bridge trim & porch arch
+    rail(m, 564, -1966, 740, -1960, RIM_Z, h=42)
+    rail(m, 564, -2160, 740, -2154, RIM_Z, h=42)
+    lantern_post(m, 728, -1972, RIM_Z, h=72, val=240)
+    m.box(564, -2160, SZ0, 588, -2136, RIM_Z - 24, "u_iron")
+    m.box(716, -2160, SZ0, 740, -2136, RIM_Z - 24, "u_iron")
+
+    # Flight 1: going EAST from X=740 -> 1380, Y in [-2132, -1988], 20 treads (Z 960 -> 640)
+    for i in range(20):
+        tx0 = 740 + i * 32
         top = RIM_Z - 16 * (i + 1)
-        m.box(xa0, y0, top - 8, xa1, y0 + 32, top, "u_timber", faces={"zp": ("u_deck", 1, 1)})
-    m.box(xa0 - 8, -720, 224, xa0, -240, 472, "u_iron") if False else None
-    for sx in (xa0 - 6, xa1):
-        m.hull([(sx, -720, RIM_Z - 8), (sx + 6, -720, RIM_Z - 8), (sx, -240, 232), (sx + 6, -240, 232), (sx, -720, RIM_Z - 40),
-                (sx + 6, -720, RIM_Z - 40), (sx, -240, 200), (sx + 6, -240, 200)], "u_iron")
-        for y in (-640, -480, -320):
-            top = RIM_Z - 16 * ((y + 720) // 32 + 1)
-            m.box(sx, y - 4, 0, sx + 6, y + 4, top - 8, "u_timber")
-        for y in (-720 + 16, -240 - 16):
-            top = RIM_Z - 16 * ((y + 720) // 32 + 1)
-            lantern(m, sx + 3, y, top, h=60, val=240)
-    m.box(xa0 - 12, -240, 232, xb1 + 12 if False else xa1 + 6, -96, 240, "u_timber", faces={"zp": ("u_deck", 1, 1)})
-    m.box(xb0 - 6, -240, 232, xa0, -96, 240, "u_timber", faces={"zp": ("u_deck", 1, 1)})
-    m.box(xb0 - 6, -240, 220, xa1 + 6, -96, 232, "u_iron")
-    for x in (xb0 - 6, xa1):
-        m.box(x, -104, 0, x + 6, -96, 232, "u_iron")
-    for j in range(14):
-        y1 = -240 - 32 * j
-        top = 224 - 16 * j
-        m.box(xb0, y1 - 32, top - 8, xb1, y1, top, "u_timber", faces={"zp": ("u_deck", 1, 1)})
-    for sx in (xb0 - 6, xb1):
-        m.hull([(sx, -240, 232), (sx + 6, -240, 232), (sx, -688, 8), (sx + 6, -688, 8), (sx, -240, 200), (sx + 6, -240, 200),
-                (sx, -688, 0), (sx + 6, -688, 0)], "u_iron")
-    # landing rails with garland
-    rail(m, xb0 - 6, -100, xa1 + 6, -96, 240, h=44)
-    rail(m, xb0 - 6, -240, xb0, -96, 240, h=44)
-    rail(m, xa1, -240, xa1 + 6, -96, 240, h=44)
-    for k in range(6):
-        m.box(xa1 - 6 - (k % 2) * 60, -230 + k * 20, 240, xa1 - 0, -222 + k * 20, 242, "u_timber") if False else None
-    m.light(756, -160, 330, 300, WARM)
-    m.light(756, -560, 520, 300, WARM)
-    m.light(624, -500, 120, 260, WARM)
-    m.box(xb0 - 6, -720, 0, xb1 + 12, -716, 8, "u_hazard")  # foot of the stair
+        m.box(tx0, -2132, top - 12, tx0 + 32, -1988, top, "u_timber", faces={"zp": ("u_deck", 1, 1)})
+    for yy in (-2140, -1988):
+        m.hull([(740, yy, RIM_Z - 10), (740, yy + 8, RIM_Z - 10), (1380, yy, 630), (1380, yy + 8, 630),
+                (740, yy, RIM_Z - 42), (740, yy + 8, RIM_Z - 42), (1380, yy, 598), (1380, yy + 8, 598)], "u_iron")
+    # Landing 1 at Z=640: X in [1380, 1548], Y in [-2132, -1964]
+    m.box(1380, -2132, 616, 1548, -1964, 640, "u_deck", scale=1)
+    rail(m, 1380, -2132, 1548, -2124, 640, h=42)
+    rail(m, 1540, -2132, 1548, -1964, 640, h=42)
+    lantern_post(m, 1532, -2116, 640, h=72, val=240)
+    m.box(1528, -2128, SZ0, 1548, -2108, 616, "u_iron")
+    m.box(1384, -2128, SZ0, 1404, -2108, 616, "u_iron")
+
+    # Flight 2: going NORTH from Y=-1964 -> -1324, X in [1380, 1524], 20 treads (Z 640 -> 320)
+    for i in range(20):
+        ty0 = -1964 + i * 32
+        top = 640 - 16 * (i + 1)
+        m.box(1380, ty0, top - 12, 1524, ty0 + 32, top, "u_timber", faces={"zp": ("u_deck", 1, 1)})
+    for xx in (1372, 1524):
+        m.hull([(xx, -1964, 630), (xx + 8, -1964, 630), (xx, -1324, 310), (xx + 8, -1324, 310),
+                (xx, -1964, 598), (xx + 8, -1964, 598), (xx, -1324, 278), (xx + 8, -1324, 278)], "u_iron")
+    # Landing 2 at Z=320: X in [1380, 1548], Y in [-1324, -1156]
+    m.box(1380, -1324, 296, 1548, -1156, 320, "u_deck", scale=1)
+    rail(m, 1540, -1324, 1548, -1156, 320, h=42)
+    lantern_post(m, 1532, -1240, 320, h=72, val=240)
+    m.box(1528, -1320, SZ0, 1548, -1300, 296, "u_iron")
+    m.box(1384, -1320, SZ0, 1404, -1300, 296, "u_iron")
+
+    # Flight 3: going NORTH from Y=-1156 -> -516, X in [1380, 1524], 20 treads (Z 320 -> 0)
+    for i in range(20):
+        ty0 = -1156 + i * 32
+        top = 320 - 16 * (i + 1)
+        m.box(1380, ty0, top - 12, 1524, ty0 + 32, top, "u_timber", faces={"zp": ("u_deck", 1, 1)})
+    for xx in (1372, 1524):
+        m.hull([(xx, -1156, 310), (xx + 8, -1156, 310), (xx, -516, -10), (xx + 8, -516, -10),
+                (xx, -1156, 278), (xx + 8, -1156, 278), (xx, -516, -42), (xx + 8, -516, -42)], "u_iron")
+    m.light(1450, -820, 240, 220, WARM)
 
 
-def mech_dock(m):
-    # the maintenance gantry around the Santa mech: iron columns, timber back wall, roof frame, floodlights and banners
-    x0, x1, y0, y1 = -980, -440, -200, 360
-    m.box(x0, y0, 0, x0 + 24, y1, 500, "u_timber", scale=1)           # back wall (west)
-    for y in (y0, y1 - 24):
-        m.box(x0, y, 0, x1, y + 24, 8, "u_hazard")
-    for cx, cy in ((x1 - 24, y0), (x1 - 24, y1 - 24), (x0 + 24, y0), (x0 + 24, y1 - 24), (-720 - 12, y0), (-720 - 12, y1 - 24)):
-        m.box(cx, cy, 0, cx + 24, cy + 24, 470, "u_iron")
-        m.box(cx - 4, cy - 4, 470, cx + 28, cy + 28, 482, "u_brass")
-    for z in (230, 462):  # beams around the frame, front side (south, east) and across
-        m.box(x0, y0, z, x1, y0 + 24, z + 16, "u_iron")
-        m.box(x0, y1 - 24, z, x1, y1, z + 16, "u_iron")
-        m.box(x1 - 24, y0, z, x1, y1, z + 16, "u_iron")
-    for x in range(-940, -440, 120):  # roof frame
-        m.box(x, y0, 470, x + 16, y1, 486, "u_timber")
-    # diagonal bracing on the back wall, hazard striped
-    m.seg((x0 + 24, y0 + 10, 20), (x0 + 24, y0 + 200, 440), 16, "u_hazard")
-    m.seg((x0 + 24, y1 - 10, 20), (x0 + 24, y1 - 200, 440), 16, "u_hazard")
-    # snowflake banners on the back wall and the front columns
-    for y in (y0 + 100, 80, y1 - 100):
-        m.box(x0 + 24, y - 40, 120, x0 + 30, y + 40, 120 + 160, "u_banner", faces={"xp": ("u_banner", "fit")})
-    for cy in (y0 - 6, y1):
-        m.box(x1 - 40, cy, 280, x1 - 8, cy + 6, 280 + 64, "u_banner", faces={"yn" if cy < 0 else "yp": ("u_banner", "fit")})
-    # a catwalk on the north side, over the dock, with garland rail
-    m.box(x0 + 24, y1 - 90, 236, x1 - 24, y1 - 24, 244, "u_timber", faces={"zp": ("u_deck", 1, 1)})
-    rail(m, x0 + 24, y1 - 94, x1 - 24, y1 - 90, 244, h=44)
-    # floodlights on the roof frame: housings (amber lens) and warm light on the mech
-    for x, y in ((-900, -150), (-900, 310), (-700, -170), (-700, 340), (-520, -150), (-520, 310), (-600, 80)):
-        m.box(x - 18, y - 18, 440, x + 18, y + 18, 470, "u_lamp", scale=1)
-        m.light(x, y, 430, 700, WARM)
-    m.light(-720, 80, 200, 600, WARM)
-    m.light(-640, 80, 340, 500, "1.0 0.9 0.7")
-    # the mech itself: info_notnull the engine replaces with progs/hub/santa_mech.mdl (angle -25: facing the deck)
-    m.ent("info_notnull", {"targetname": "hub_santa_mech", "origin": "-720 80 0", "angle": "-25"})
-    # the sign on the dock edge
-    m.box(-980, y0 - 6, 500, -440, y0 + 6, 530, "u_candy")
+def staging_deck(m):
+    """Spacious 3x industrial staging deck (Z=0), lift bottom apron, SE stair apron, and west chasm parapet."""
+    # Main staging deck slab
+    m.box(DECK_X0, DECK_Y0, -72, DECK_X1, DECK_Y1, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)}, scale=1)
+    # Lift bottom apron (Y in [-480, -240]) with EXACT flush cutout X in [-202, +202]
+    m.box(-380, -480, -72, LIFT_X0 - 2, -240, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)})
+    m.box(LIFT_X1 + 2, -480, -72, 380, -240, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)})
+    # SE stair landing apron connecting Flight 3 (Y=-516, X=1380..1524) seamlessly onto deck
+    m.box(1180, -516, -72, DECK_X1, -240, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)})
+
+    # Trestle piers plunging down into the icy abyss (Z=-1200)
+    for x in (-1240, -640, -80, 520, 1120, 1640):
+        for y in (-200, 680, 1560, 2460):
+            m.box(x - 18, y - 18, SZ0, x + 18, y + 18, -72, "u_iron")
+    for x in (-1240, -640, 520, 1120):
+        m.seg((x, -220, -72), (x + 220, -220, -560), 20, "u_timber")
+        m.seg((x, 2480, -72), (x + 220, 2480, -560), 20, "u_timber")
+
+    # Hazard curb + west observation parapet & clip wall (admire the Mech across the chasm, cannot walk to his boots!)
+    m.box(DECK_X0, DECK_Y0, 0, DECK_X0 + 14, DECK_Y1, 20, "u_hazard")
+    m.box(DECK_X0, DECK_Y0, 44, DECK_X0 + 14, DECK_Y1, 52, "u_iron")
+    m.box(DECK_X0 - 8, DECK_Y0, 0, DECK_X0 + 14, DECK_Y1, 220, "clip")
+    for y in range(-200, 2501, 270):
+        m.box(DECK_X0 - 2, y - 8, 20, DECK_X0 + 16, y + 8, 56, "u_iron")
+        m.box(DECK_X0 - 4, y - 10, 56, DECK_X0 + 18, y + 10, 64, "u_brass")
+    # Occasional warm deck lanterns & crimson masts along the observation rail (spaced wide to keep Mech unobstructed)
+    for y in (-160, 620, 1480, 2380):
+        lantern_post(m, DECK_X0 + 28, y, 0, h=96, val=260)
+    for y in (260, 1980):
+        m.box(DECK_X0 + 2, y - 6, 0, DECK_X0 + 14, y + 6, 250, "u_iron")
+        m.box(DECK_X0 + 14, y - 38, 130, DECK_X0 + 22, y + 38, 240, "u_banner", faces={"xp": ("u_banner", "fit")})
+
+    # South & North hazard edges + clips (leaving lift, stair apron, and north bridge open!)
+    for x0, x1 in ((DECK_X0, -380), (380, 1180)):
+        m.box(x0, DECK_Y0, 0, x1, DECK_Y0 + 14, 30, "u_hazard")
+        m.box(x0, DECK_Y0 - 6, 0, x1, DECK_Y0 + 14, 220, "clip")
+    for x0, x1 in ((DECK_X0, -160), (160, DECK_X1)):
+        m.box(x0, DECK_Y1 - 14, 0, x1, DECK_Y1, 30, "u_hazard")
+        m.box(x0, DECK_Y1 - 14, 0, x1, DECK_Y1 + 6, 220, "clip")
+    # Lift apron outer edge clips
+    m.box(-380, -480, 0, -202, -468, 30, "u_hazard")
+    m.box(-380, -480, 0, -368, -240, 30, "u_hazard")
+    m.box(202, -480, 0, 380, -468, 30, "u_hazard")
+    m.box(368, -480, 0, 380, -240, 30, "u_hazard")
+    m.box(-380, -486, 0, -202, -468, 220, "clip")
+    m.box(202, -486, 0, 380, -468, 220, "clip")
+    m.box(-386, -480, 0, -368, -240, 220, "clip")
+    m.box(368, -480, 0, 386, -240, 220, "clip")
+    # SE stair apron rails
+    m.box(1180, -516, 0, 1372, -504, 30, "u_hazard")
+    m.box(1180, -516, 0, 1192, -240, 30, "u_hazard")
+    m.box(1532, -516, 0, DECK_X1, -504, 30, "u_hazard")
+    m.box(DECK_X1 - 12, -516, 0, DECK_X1, -240, 30, "u_hazard")
+    m.box(1180, -522, 0, 1372, -504, 220, "clip")
+    m.box(1174, -516, 0, 1192, -240, 220, "clip")
+    m.box(1532, -522, 0, DECK_X1, -504, 220, "clip")
+
+    # Moody localized warm walkway pools (NO uniform floodlight blanket!)
+    for lx, ly, lv in ((0, -80, 340), (-420, 200, 280), (-420, 1050, 260), (-420, 1900, 240),
+                       (180, 620, 220), (180, 1480, 220), (1450, -360, 240)):
+        m.light(lx, ly, 210, lv, WARM)
 
 
-def bays(m):
+def santa_mech_drydock(m):
+    """Colossal distant Santa Mech (HEIGHT=2400 -> Z=-180..+2220) in west quarry dry-dock basin."""
+    # Exact engine anchor (origin at boots, angle -28 facing lift & center deck!)
+    m.ent("info_notnull", {"targetname": "hub_santa_mech", "origin": "-2500 1300 -180", "angle": "-28"})
+
+    # Monumental steel-clad dry-dock basin pedestal rising from the abyss (600 u chasm separates it from deck!)
+    m.box(-3180, 640, SZ0, -1800, 1940, -180, "u_iron", faces={"zp": ("u_deck", 2, 2)}, scale=2)
+    m.box(-3180, 640, -180, -1800, 668, -148, "u_hazard")
+    m.box(-3180, 1912, -180, -1800, 1940, -148, "u_hazard")
+    m.box(-1828, 640, -180, -1800, 1940, -148, "u_hazard")
+    # Heavy dock clamps on basin edge (well clear of boots at X=-3110..-1845)
+    for cy in (820, 1740):
+        m.box(-1900, cy - 32, -180, -1800, cy + 32, -70, "u_iron")
+        m.box(-1900, cy - 36, -70, -1800, cy + 36, -54, "u_brass")
+
+    # Towering Skeletal Dark-Iron Maintenance Gantry Towers (FRONT/EAST side 100% OPEN!)
+    def tower(x0, y0, x1, y1, ztop):
+        for cx in (x0, x1 - 32):
+            for cy in (y0, y1 - 32):
+                m.box(cx, cy, SZ0, cx + 32, cy + 32, ztop, "u_iron", scale=1)
+        for z in range(-180, ztop, 300):
+            zh = min(z + 280, ztop - 24)
+            m.box(x0, y0, z, x1, y0 + 24, z + 24, "u_iron")
+            m.box(x0, y1 - 24, z, x1, y1, z + 24, "u_iron")
+            m.box(x0, y0, z, x0 + 24, y1, z + 24, "u_iron")
+            m.box(x1 - 24, y0, z, x1, y1, z + 24, "u_iron")
+            if zh > z + 60:
+                m.seg((x1 - 12, y0 + 12, z + 24), (x1 - 12, y1 - 12, zh), 14, "u_iron")
+                m.seg((x1 - 12, y1 - 12, z + 24), (x1 - 12, y0 + 12, zh), 14, "u_iron")
+        # Red aviation beacon on top of tower
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        m.box(mx - 18, my - 18, ztop, mx + 18, my + 18, ztop + 36, "u_redlamp", scale=1)
+        m.light(mx, my, ztop + 72, 420, RED)
+
+    # Positioned cleanly outside upper body world slice bounds (X -3201..-1564, Y -350..2216)
+    tower(-3460, 220, -3280, 400, 2140)      # South-West spine tower
+    tower(-3460, 2260, -3280, 2440, 2140)    # North-West spine tower
+    tower(-2040, 2340, -1860, 2520, 2080)    # North-East flanking tower (leaves east front wide open!)
+
+    # Back skeletal spine bridge trusses behind his back (with monumental crimson banners)
+    for z in (480, 1020, 1560, 2040):
+        m.box(-3440, 400, z, -3300, 2260, z + 36, "u_iron", scale=1)
+        m.box(-3440, 400, z + 72, -3300, 2260, z + 96, "u_iron", scale=1)
+    for by in (780, 1300, 1820):
+        m.box(-3296, by - 90, 1080, -3286, by + 90, 1480, "u_banner", faces={"xp": ("u_banner", "fit")})
+
+    # Towering crane jib arms extending above/beside his head with steel hoist cables
+    for cy, x_reach in ((310, -2100), (2350, -1960)):
+        m.box(-3380, cy - 28, 2120, x_reach, cy + 28, 2168, "u_iron", scale=1)
+        m.box(-3380, cy - 32, 2108, x_reach, cy + 32, 2120, "u_hazard")
+        m.seg((-3360, cy, 2260), (x_reach - 80, cy, 2168), 12, "u_cable")
+        m.box(x_reach - 18, cy - 18, 1740, x_reach + 18, cy + 18, 2108, "u_cable", scale=2)
+
+    # Low upward floodlight banks on the dry-dock east rim (visual fixtures + powerful light entities)
+    for fy in (820, 1300, 1780):
+        m.box(-1828, fy - 42, -148, -1800, fy + 42, -84, "u_iron")
+        m.box(-1842, fy - 34, -138, -1828, fy + 34, -92, "u_flood", faces={"xn": ("u_flood", "fit")})
+    # Mid-air gantry floodlight pylons framing north/south flanks (clear of sightline!)
+    for px, py in ((-1740, 2120), (-1960, 2360)):
+        m.box(px - 22, py - 22, 600, px + 22, py + 22, 720, "u_iron")
+        m.box(px - 36, py - 32, 620, px - 22, py + 32, 700, "u_flood", faces={"xn": ("u_flood", "fit")})
+
+    # CRITICAL: strong light directly over his origin (-2500, 1300, -180) so R_LightPoint illuminates santa_mech.mdl!
+    m.light(-2500, 1300, 220, 1600, TUNGSTEN)
+    m.light(-2150, 1150, 160, 1200, WARM)
+    # Dramatic upward tungsten hero floodlights carving his torso, shoulders, beard, and hat
+    m.light(-1780, 900, 520, 1800, TUNGSTEN)
+    m.light(-1720, 1300, 960, 1800, TUNGSTEN)
+    m.light(-1840, 1650, 1320, 1600, TUNGSTEN)
+    m.light(-1880, 1220, 1860, 1700, "1.0 0.88 0.66")
+    m.light(-2060, 1080, 2120, 1200, "1.0 0.90 0.72")
+    # Strong cool Arctic cyan rim lights behind him separating his colossal silhouette from the dark west cliff!
+    m.light(-3480, 1300, 1100, 1600, CYAN)
+    m.light(-3480, 700, 1750, 1300, CYAN)
+    m.light(-3480, 1900, 1750, 1300, CYAN)
+
+
+def sleigh_bays(m):
+    """3 distinct, richly contrasted Sleigh Drills spaced 850 u apart along the east flank."""
     for name, mp, cy, sign, col in BAYS:
         k = ("easy", "med", "hard").index(name)
-        R = (88, 100, 112)[k]
-        tiers = (3, 4, 4)[k]
-        # boarding pad: the visible pad IS the trigger footprint
-        px0, px1, py0, py1 = 232, 368, cy - 88, cy + 88
+        hull_tex = ("u_sleigh", "u_mil_armor", "u_scorched")[k]
+        trim_tex = ("u_candy", "u_hazard", "u_hazard")[k]
+        win_tex = ("u_window", "u_window", "u_iron")[k]
+        R = (96, 114, 130)[k]
+        tiers = (3, 4, 5)[k]
+
+        # Boarding pad & trigger_changelevel (exact 1:1 aligned footprint: 160 x 180 u)
+        px0, px1, py0, py1 = 440, 600, cy - 90, cy + 90
         m.box(px0, py0, 0, px1, py1, 8, "u_deck", faces={"zp": ("u_pad_" + name, "fit")})
-        m.ent("trigger_changelevel", {"map": mp}, [box(px0, py0, 8, px1, py1, 120, "trigger")])
-        # sleigh drill: skids, hull, cabin
+        m.ent("trigger_changelevel", {"map": mp}, [box(px0, py0, 8, px1, py1, 140, "trigger")])
+
+        # Skids (bulkier on Med/Hard)
+        sk_h = (28, 34, 40)[k]
+        sk_w = (12, 16, 18)[k]
         for sy in (-1, 1):
-            yy = cy + sy * 104
-            m.hull([(380, yy - 12, 0), (700, yy - 12, 0), (380, yy + 12, 0), (700, yy + 12, 0), (400, yy - 12, 26), (700, yy - 12, 26),
-                    (400, yy + 12, 26), (700, yy + 12, 26), (352, yy - 12, 40), (352, yy + 12, 40)], "u_iron")
-        m.box(396, cy - 110, 26, 720, cy + 110, 96, "u_sleigh", faces={"zp": ("u_sleigh", 1, 1)})
-        for yy in (cy - 112, cy + 108):  # brass trim and rivet strip
-            m.box(396, yy, 70, 720, yy + 4, 82, "u_brass")
-        m.box(420, cy - 84, 96, 580, cy + 84, 176, "u_sleigh")
-        m.box(414, cy - 90, 172, 586, cy + 90, 188, "u_candy")
-        m.box(406, cy - 58, 112, 420, cy + 58, 166, "u_window", faces={"xn": ("u_window", "fit")})
-        m.box(420, cy - 90, 116, 580, cy - 84, 160, "u_window", faces={"yn": ("u_window", "fit")})
-        m.box(420, cy + 84, 116, 580, cy + 90, 160, "u_window", faces={"yp": ("u_window", "fit")})
-        m.box(396, cy - 28, 36, 400, cy + 28, 92, "u_wreath", faces={"xn": ("u_wreath", "fit")}) if False else None
-        m.box(392, cy - 28, 40, 396, cy + 28, 92, "u_sleigh", faces={"xn": ("u_wreath", "fit")})
-        # side pipes, red and green, running along the hull
-        m.B.append(cyl((560, cy - 118, 70), 0, 0, 10, 300, 8, "u_pipe_r", spin=.2))
-        m.B.append(cyl((560, cy + 118, 70), 0, 0, 10, 300, 8, "u_pipe_g", spin=.2))
-        # drive mount and the tiered Christmas-tree bit
-        m.B.append(cyl((755, cy, 120), 0, 0, 40, 100, 8, "u_iron"))
-        m.B.append(cyl((730, cy, 120), 0, 0, 52, 24, 8, "u_brass"))
-        zc = 124
-        x = 780
+            yy = cy + sy * (112 + k * 8)
+            m.hull([(630, yy - sk_w, 0), (1020, yy - sk_w, 0), (630, yy + sk_w, 0), (1020, yy + sk_w, 0),
+                    (650, yy - sk_w, sk_h), (1020, yy - sk_w, sk_h), (650, yy + sk_w, sk_h), (1020, yy + sk_w, sk_h),
+                    (596, yy - sk_w, sk_h + 18), (596, yy + sk_w, sk_h + 18)], "u_iron")
+
+        # Main sleigh hull & cabin
+        hw = 118 + k * 10
+        z_deck = sk_h
+        z_hull = 104 + k * 12
+        z_cab = 188 + k * 18
+        m.box(646, cy - hw, z_deck, 1020, cy + hw, z_hull, hull_tex, scale=1)
+        for yy in (cy - hw - 3, cy + hw - 1):
+            m.box(646, yy, z_hull - 28, 1020, yy + 4, z_hull - 14, "u_brass")
+        m.box(676, cy - (hw - 26), z_hull, 880, cy + (hw - 26), z_cab, hull_tex, scale=1)
+        m.box(668, cy - (hw - 18), z_cab - 6, 888, cy + (hw - 18), z_cab + 14, trim_tex, scale=1)
+
+        # Cab windows (bright & warm on Easy/Med, cracked/dim on Hard!)
+        if name == "hard":
+            # Only one dim cracked amber pane on south side; front/north dark scorched iron plates
+            m.box(672, cy - 62, z_hull + 18, 678, cy + 62, z_cab - 18, "u_scorched")
+            m.box(676, cy - (hw - 20), z_hull + 20, 760, cy - (hw - 26), z_cab - 20, "u_window", faces={"yn": ("u_window", "fit")})
+            m.box(780, cy - (hw - 20), z_hull + 20, 870, cy - (hw - 26), z_cab - 20, "u_iron")
+        else:
+            m.box(668, cy - 66, z_hull + 18, 676, cy + 66, z_cab - 18, win_tex, faces={"xn": (win_tex, "fit")})
+            m.box(676, cy - (hw - 20), z_hull + 20, 880, cy - (hw - 26), z_cab - 20, win_tex, faces={"yn": (win_tex, "fit")})
+            m.box(676, cy + (hw - 26), z_hull + 20, 880, cy + (hw - 20), z_cab - 20, win_tex, faces={"yp": (win_tex, "fit")})
+
+        # Side conduits & bay-specific armor/festive identity
+        m.cyl((836, cy - hw - 10, z_deck + 48), 0, 0, 11 + k * 2, 340, 8,
+              "u_pipe_r" if name == "easy" else "u_iron", spin=0.2)
+        m.cyl((836, cy + hw + 10, z_deck + 48), 0, 0, 11 + k * 2, 340, 8,
+              "u_pipe_g" if name == "easy" else "u_iron", spin=0.2)
+
+        if name == "easy":
+            # Pristine wreath + neatly stacked colorful wrapped presents + festive lanterns
+            m.box(640, cy - 32, z_deck + 12, 646, cy + 32, z_deck + 76, "u_sleigh", faces={"xn": ("u_wreath", "fit")})
+            for p in [
+                (560, cy - 160, 0, 38, 38, 32, "u_gift_r", 10),
+                (610, cy - 178, 0, 32, 32, 26, "u_gift_g", -18),
+                (576, cy - 166, 32, 24, 24, 20, "u_gift_b", 22),
+                (564, cy + 162, 0, 36, 36, 28, "u_gift_b", -10),
+                (616, cy + 174, 0, 30, 30, 24, "u_gift_r", 14),
+            ]:
+                gift_box(m, *p)
+            lantern_post(m, 412, cy - 148, 0, h=86, val=260)
+            lantern_post(m, 412, cy + 148, 0, h=86, val=260)
+
+        elif name == "med":
+            # Heavy riveted steel plow bumper / bull-bar flanking front + overhead steel roll-cage
+            m.hull([(614, cy - hw - 12, 12), (648, cy - hw - 12, 12), (648, cy - hw - 12, 92),
+                    (614, cy + hw + 12, 12), (648, cy + hw + 12, 12), (648, cy + hw + 12, 92)], "u_iron", scale=1)
+            m.box(608, cy - hw - 16, 46, 622, cy + hw + 16, 64, "u_hazard")
+            for sx in (-1, 1):
+                m.box(656, cy + sx * (hw - 4) - 8, z_hull, 672, cy + sx * (hw - 4) + 8, z_cab + 38, "u_iron")
+                m.box(880, cy + sx * (hw - 4) - 8, z_hull, 896, cy + sx * (hw - 4) + 8, z_cab + 38, "u_iron")
+                m.box(656, cy + sx * (hw - 4) - 8, z_cab + 26, 896, cy + sx * (hw - 4) + 8, z_cab + 42, "u_iron")
+            m.box(656, cy - hw, z_cab + 26, 672, cy + hw, z_cab + 42, "u_iron")
+            m.box(880, cy - hw, z_cab + 26, 896, cy + hw, z_cab + 42, "u_iron")
+            # Military ammo crates & industrial fuel barrels
+            for p in [
+                (556, cy - 178, 0, 48, 34, 30, "u_ammo", 8),
+                (612, cy - 190, 0, 44, 32, 28, "u_ammo", -12),
+                (564, cy - 180, 30, 36, 28, 24, "u_ammo", 22),
+                (570, cy + 178, 0, 48, 34, 30, "u_ammo", -6),
+            ]:
+                gift_box(m, *p)
+            for dx, dy in ((650, cy + 186), (696, cy + 204), (960, cy - 196)):
+                m.cyl((dx, dy, 28), 0, 90, 18, 56, 8, "u_drum")
+            # Amber caged work floodlights
+            for ly in (cy - 166, cy + 166):
+                lantern_post(m, 412, ly, 0, h=104, val=280, color=AMBER)
+
+        else:  # hard — heavily battered siege rig + battle wreckage + creeping Agartha incursion!
+            # Brutal spiked siege plow nose + heavy diagonal X-bracing across hull
+            m.hull([(596, cy - hw - 16, 8), (648, cy - hw - 16, 8), (648, cy - hw - 16, 114),
+                    (596, cy + hw + 16, 8), (648, cy + hw + 16, 8), (648, cy + hw + 16, 114)], "u_scorched", scale=1)
+            m.seg((654, cy - hw - 4, z_deck + 10), (960, cy + hw + 4, z_cab), 16, "u_hazard")
+            m.seg((654, cy + hw + 4, z_deck + 10), (960, cy - hw - 4, z_cab), 16, "u_hazard")
+            m.box(920, cy - hw - 4, z_hull, 1020, cy + hw + 4, z_hull + 20, "u_hazard")
+            # Tilted/damaged leaning stanchion + scattered debris & tipped fuel barrel
+            fr_bent = Frame((412, cy + 156, 0), 32.0, 68.0)
+            m.obox(fr_bent, 0, 260, -12, 12, -12, 12, "u_iron")
+            m.cyl((720, cy - 220, 18), 35.0, 0.0, 18, 56, 8, "u_drum")  # knocked-over fuel drum
+            m.seg((540, cy - 188, 6), (628, cy - 216, 14), 10, "u_timber")
+            m.seg((572, cy - 222, 6), (618, cy - 168, 12), 10, "u_iron")
+            gift_box(m, 536, cy + 196, 0, 42, 32, 26, "u_ammo", 38)
+            # Creeping Agarthan incursion: jagged basalt spikes, eerie violet/cyan crystals, dormant rune slab!
+            spikes = [
+                (1480, cy - 196, 0, 180, 48, -18, 22),
+                (1560, cy - 238, 0, 240, 60, -24, 15),
+                (1510, cy + 190, 0, 210, 52, 20, -18),
+                (1630, cy + 230, 0, 290, 68, 16, -26),
+                (1660, cy - 170, 0, 260, 58, -12, -14),
+            ]
+            for sx_, sy_, sz_, h_, rad_, lean_x, lean_y in spikes:
+                pts = [(sx_ + rad_ * math.cos(a), sy_ + rad_ * math.sin(a), sz_ - 10) for a in np.arange(5) * 2 * math.pi / 5]
+                pts.append((sx_ + lean_x, sy_ + lean_y, sz_ + h_))
+                m.hull(pts, "u_agartha", scale=1.5)
+            # Faintly glowing violet/cyan crystal shards bursting around the bore mouth!
+            for cx_, cy_, ch_, cr_, tx_, ty_ in (
+                (1460, cy - 160, 120, 18, -18, -10),
+                (1540, cy - 180, 165, 22, -22, 14),
+                (1520, cy + 162, 140, 20, -14, 18),
+                (1610, cy + 194, 195, 24, -24, -12),
+                (1640, cy - 150, 95, 16, -12, 8),
+            ):
+                pts = [(cx_ + cr_ * math.cos(a), cy_ + cr_ * math.sin(a), 0) for a in np.arange(5) * 2 * math.pi / 5]
+                pts.append((cx_ + tx_, cy_ + ty_, ch_))
+                m.hull(pts, "u_acryst", scale=1)
+            # Ancient carved rune stone fragment protruding out of the bore edge
+            fr_rune = Frame((1636, cy - 164, 48), 22.0, -18.0)
+            m.obox(fr_rune, -14, 14, -44, 44, -56, 78, "u_rune", scale=1)
+            # Crimson warning beacons + subtle eerie violet incursion rim glow
+            for by in (cy - 148, cy + 148):
+                m.box(406, by - 6, 0, 418, by + 6, 118, "u_iron")
+                m.box(400, by - 12, 118, 424, by + 12, 144, "u_redlamp", scale=1)
+                m.light(412, by, 168, 320, RED)
+            m.light(1580, cy, 130, 280, VIOLET)
+
+        # Drive collar & tiered Christmas-tree drill bit pointing into the glacier bore!
+        zc = 138 + k * 8
+        m.cyl((1064, cy, zc), 0, 0, 46 + k * 6, 110, 8, "u_iron")
+        m.cyl((1034, cy, zc), 0, 0, 58 + k * 6, 26, 8, "u_brass")
+        x = 1096
         for t in range(tiers):
-            ra = R * (1 - 0.2 * t)
-            rb = ra * 0.5
-            L = 92
+            ra = R * (1.0 - (0.17 if name == "hard" else 0.19) * t)
+            if name == "hard" and t % 2 == 1:
+                ra *= 1.12  # brutal serrated saw profile
+            rb = ra * 0.48
+            L = 96
             pts = []
-            for ang in np.arange(8) * math.pi / 4 + t * 0.2:
+            for ang in np.arange(8) * math.pi / 4 + t * 0.25:
                 pts.append((x, cy + ra * math.cos(ang), zc + ra * math.sin(ang)))
                 pts.append((x + L, cy + rb * math.cos(ang), zc + rb * math.sin(ang)))
             m.hull(pts, "u_pine", scale=1)
-            x += 72
-        tip = x + 92 - 72 + 10
-        m.hull([(tip + dx, cy + dy, zc + dz) for dx, dy, dz in ((0, 0, 0), (28, 0, 0), (14, 14, 0), (14, -14, 0), (14, 0, 14), (14, 0, -14))], "u_star", scale=1)
-        m.light(tip + 10, cy, zc, 240, "1.0 0.9 0.5")
-        if name == "hard":  # extra hazard bracing over the hull
-            m.seg((400, cy - 110, 30), (600, cy + 110, 180), 14, "u_hazard")
-            m.seg((400, cy + 110, 30), (600, cy - 110, 180), 14, "u_hazard")
-            m.box(640, cy - 112, 96, 720, cy + 112, 112, "u_hazard")
-        if name == "med":
-            m.box(640, cy - 112, 96, 720, cy + 112, 106, "u_hazard")
-        # the bore mouth: an iron arch over the alcove, with an amber lamp on each post
+            if name == "med":  # brass armored collar rings between tiers
+                m.cyl((x + 12, cy, zc), 0, 0, ra * 0.72, 14, 8, "u_brass")
+            x += 78
+        tip = x + 30
+        m.hull([(tip + dx, cy + dy, zc + dz) for dx, dy, dz in
+                ((0, 0, 0), (36, 0, 0), (18, 18, 0), (18, -18, 0), (18, 0, 18), (18, 0, -18))],
+               "u_star" if name != "hard" else "u_redlamp", scale=1)
+        m.light(tip + 48, cy, zc + 68, 260, "1.0 0.88 0.46" if name != "hard" else RED)
+
+        # Bore mouth iron arch into the east glacier cliff (X=1672..1700)
         for sy in (-1, 1):
-            m.box(1000, cy + sy * 150 - 12, 0, 1024, cy + sy * 150 + 12, 330, "u_iron")
-            lantern(m, 1012, cy + sy * 150 - sy * 22, 0, h=250, val=0) if False else None
-        m.box(1000, cy - 162, 306, 1024, cy + 162, 330, "u_iron")
-        m.box(1004, cy - 150, 298, 1020, cy + 150, 306, "u_hazard")
-        m.light(1060, cy, 240, 380, "1.0 0.8 0.55")
-        # gantry over the pad: two posts, a beam, and the sign (two copies so it reads from the rim and from the pad)
+            m.box(1668, cy + sy * 176 - 16, 0, 1700, cy + sy * 176 + 16, 390, "u_iron")
+        m.box(1668, cy - 192, 362, 1700, cy + 192, 394, "u_iron")
+        m.box(1672, cy - 176, 352, 1696, cy + 176, 362, "u_hazard")
+        m.light(1780, cy, 260, 340 if name != "hard" else 240, WARM if name != "hard" else "0.7 0.35 0.65")
+
+        # Gantry over the boarding pad with crisp bay sign (facing west toward deck + south toward lift!)
         for sy in (-1, 1):
-            m.box(226, cy + sy * 100 - 12, 0, 250, cy + sy * 100 + 12, 290, "u_iron")
-            m.box(220, cy + sy * 100 - 18, 290, 256, cy + sy * 100 + 18, 300, "u_brass")
-        m.box(226, cy - 112, 270, 250, cy + 112, 296, "u_candy")
-        m.box(236, cy - 140, 300, 250, cy + 140, 300 + 70, "u_iron", faces={"xn": (sign, "fit")})
-        m.box(236, cy - 140 + 0, 300, 256, cy - 132, 330, "u_iron") if False else None
-        m.box(250, cy - 150, 330, 506, cy - 136, 394, "u_iron", faces={"yn": (sign, "fit")})
-        for xx in (270, 486):
-            m.box(xx - 8, cy - 150, 0, xx + 8, cy - 136, 330, "u_iron")
-        lantern(m, 300, cy - 140, 0, h=60, val=0) if False else None
-        # glow of the bay: colour of its accent on the pad, warm in the cabin
-        m.light((px0 + px1) / 2, cy, 90, 380, col)
-        m.light(300, cy, 200, 380, WARM)
-        m.light(560, cy, 150, 320, WARM)
+            m.box(436, cy + sy * 108 - 12, 0, 460, cy + sy * 108 + 12, 300, "u_iron")
+            m.box(430, cy + sy * 108 - 16, 300, 466, cy + sy * 108 + 16, 312, "u_brass")
+        m.box(436, cy - 120, 280, 460, cy + 120, 304, trim_tex)
+        m.box(444, cy - 148, 312, 460, cy + 148, 386, "u_iron", faces={"xn": (sign, "fit")})
+        # Secondary side sign facing south (so players see all 3 bays cleanly walking north!)
+        m.box(460, cy - 156, 326, 716, cy - 140, 390, "u_iron", faces={"yn": (sign, "fit")})
+        for xx in (482, 694):
+            m.box(xx - 8, cy - 156, 0, xx + 8, cy - 140, 326, "u_iron")
+
+        # Distinct localized bay lighting
+        m.light((px0 + px1) / 2, cy, 96, 380, col)
+        m.light(520, cy, 230, 380 if name == "easy" else 310, WARM if name == "easy" else col)
+        m.light(780, cy, z_cab + 68, 300 if name != "hard" else 180, WARM if name != "hard" else RED)
 
 
-def titan_bay(m):
-    # Boss Launch Bay: heavy bolted gantry on the north centre of the deck, facing the bridge and the Agartha gate
-    m.box(-160, 640, 0, 160, 840, 8, "u_deck", faces={"zp": ("u_pad_titan", "fit")})
-    m.ent("trigger_changelevel", {"map": "titan"}, [box(-160, 640, 8, 160, 840, 120, "trigger")])
+def north_agartha_gate(m):
+    """Dark, unlabeled, half-unearthed Agartha monolith portal in the north basalt cliff (Y=3120..4100)."""
+    # Rugged dimly lit excavation bridge crossing the north chasm (Y=2500..3120)
+    m.box(-160, 2500, -32, 160, 3120, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)})
     for sx in (-1, 1):
-        for yy in (644, 812):
-            a, b = (sx * 200, sx * 232) if sx > 0 else (sx * 232, sx * 200)
-            m.box(a - 4 * sx, yy - 4, 0, b + 4 * sx, yy + 28, 30, "u_iron")
-            m.box(a, yy, 0, b, yy + 24, 440, "u_iron")
-            for z in range(60, 440, 70):
-                m.box(a - 3, yy - 3, z, a, yy + 27, z + 12, "u_brass")
-                m.box(b, yy - 3, z, b + 3, yy + 27, z + 12, "u_brass")
-        m.seg((sx * 216, 656, 20), (sx * 120, 656, 372), 14, "u_hazard")
-    for y in (644, 812):
-        m.box(-240, y, 372, 240, y + 24, 440, "u_iron")
-        m.box(-240, y, 362, 240, y + 24, 372, "u_hazard")
-    m.box(-240, 644, 428, 240, 836, 440, "u_iron")
-    m.box(-150, 616, 446, 150, 632, 446 + 76, "u_iron", faces={"yn": ("u_s_titan", "fit")})
-    m.box(-150, 844, 446, 150, 860, 446 + 76, "u_iron", faces={"yp": ("u_s_titan", "fit")}) if False else None
-    for x in (-180, 180):
-        m.box(x - 12, 628, 446, x + 12, 632, 446 + 60, "u_lamp", scale=1)
-    m.light(0, 740, 120, 420, "0.7 0.55 1.0")
-    m.light(0, 640, 380, 500, "1.0 0.85 0.6")
-    m.light(0, 800, 330, 400, "0.6 0.5 1.0")
+        lo, hi = sorted((sx * 144, sx * 160))
+        m.box(lo, 2500, 0, hi, 3120, 30, "u_caution")
+        for y in range(2540, 3121, 145):
+            m.box(lo - 2, y - 8, 0, hi + 2, y + 8, 62, "u_iron")
+    for y in (2680, 2940):
+        m.box(-64, y - 24, SZ0, 64, y + 24, -32, "u_basalt", scale=2)
+    # Faint tripod work lamp at south abutment (bridge fades ominous and dark toward the cliff!)
+    lantern_post(m, -142, 2560, 0, h=64, val=180, color=AMBER)
 
+    # Raw rocky excavation terrace carved into the north basalt cliff (Y=3120..4020)
+    m.box(-1050, 3120, SZ0, 1050, 4020, 0, "u_basalt", faces={"zp": ("u_basalt", 2, 2)}, scale=2)
+    m.box(-1050, 3106, -18, 1050, 3122, 16, "u_caution")
+    # Rim caution barricades flanking bridge
+    for x0, x1 in ((-980, -170), (170, 980)):
+        m.box(x0, 3120, 0, x1, 3132, 220, "clip")
+        m.box(x0, 3120, 28, x1, 3130, 44, "u_caution")
+        for xp in np.linspace(x0 + 20, x1 - 20, 4):
+            m.box(xp - 6, 3118, 0, xp + 6, 3134, 52, "u_iron")
 
-def chasm_and_gate(m):
-    # bridge across the chasm (y 860..1180) and the far plateau under the Agartha monolith
-    m.box(-112, 860, -24, 112, 1180, 0, "u_agartha", faces={"zp": ("u_deck", 1, 1)})
+    # Abandoned Workshop excavation gear (crates + tilted tripod lamp!)
+    gift_box(m, -480, 3240, 0, 48, 36, 32, "u_ammo", 18)
+    gift_box(m, -424, 3256, 0, 42, 34, 28, "u_timber", -12)
+    gift_box(m, 510, 3280, 0, 46, 36, 34, "u_ammo", -22)
+    m.cyl((460, 3220, 28), 0, 90, 18, 56, 8, "u_drum")
+    # Abandoned tripod lamp aimed away at the rock (dim)
+    m.box(340, 3240, 0, 352, 3252, 74, "u_iron")
+    m.box(336, 3236, 74, 356, 3256, 94, "u_lamp", scale=1)
+    m.light(346, 3246, 114, 150, AMBER)
+
+    # Brooding, half-unearthed Cyclopean Agartha Stone Archway (NO GLACIER TITAN SIGN ANYWHERE!)
+    m.box(-480, 3560, 0, -210, 3900, 820, "u_agartha", scale=2)
+    m.box(210, 3560, 0, 480, 3900, 820, "u_agartha", scale=2)
+    # Dormant carved rune inserts on piers (unlit dark basalt glyphs!)
+    m.box(-372, 3552, 180, -308, 3560, 560, "u_rune", faces={"yn": ("u_rune", 1, 2)})
+    m.box(308, 3552, 180, 372, 3560, 560, "u_rune", faces={"yn": ("u_rune", 1, 2)})
+    # Stepped monolithic lintel & crown
+    m.box(-520, 3540, 760, 520, 3920, 940, "u_agartha", scale=2)
+    m.box(-580, 3520, 920, 580, 3940, 1080, "u_agartha", scale=2)
+    m.box(-260, 3500, 1060, 260, 3940, 1190, "u_agartha", scale=2)
+    # Dark back wall closing the recessed archway (Y=3840..3940)
+    m.box(-220, 3840, 0, 220, 3940, 780, "u_agartha", scale=2)
+    # Eroded flanking guardian reliefs emerging from basalt cliff rockfall
     for sx in (-1, 1):
-        a, b = (sx * 104, sx * 112) if sx > 0 else (sx * 112, sx * 104)
-        m.box(a, 860, 0, b, 1180, 36, "u_agartha")
-        for y in range(880, 1180, 80):
-            m.box(a - 3 * sx, y - 8, 0, b + 3 * sx, y + 8, 56, "u_agartha")
-    for y in (950, 1090):
-        m.box(-52, y - 20, SZ0, 52, y + 20, -24, "u_agartha", scale=2)
-    m.box(-700, 1180, SZ0, 700, 1792, 0, "u_agartha", faces={"zp": ("u_deck", 2, 2)}, scale=2)
-    m.box(-700, 1176, -12, 700, 1180, 0, "u_hazard")
-    # the monolith archway: two stepped piers, a lintel, a dark back wall with the glowing sigil
-    m.box(-400, 1300, 0, -190, 1500, 640, "u_agartha", scale=2)
-    m.box(190, 1300, 0, 400, 1500, 640, "u_agartha", scale=2)
-    m.box(-430, 1290, 600, 430, 1510, 720, "u_agartha", scale=2)
-    m.box(-460, 1280, 700, 460, 1520, 760, "u_agartha", scale=2)
-    for sx in (-1, 1):
-        a, b = (sx * 380, sx * 430) if sx > 0 else (sx * 430, sx * 380)
-        m.box(a, 1290, 0, b, 1510, 90, "u_agartha", scale=2)
-    m.box(-200, 1500, 0, 200, 1560, 600, "u_agartha", scale=2)
-    m.box(-150, 1496, 150, 150, 1500, 450, "u_aglow", faces={"yn": ("u_aglow", "fit")})
-    m.box(-90, 1300, 600, 90, 1304, 690, "u_aglow", faces={"yn": ("u_aglow", "fit")})  # keystone sigil on the lintel front
-    for sx in (-1, 1):  # glowing sigils down the piers' inner faces
-        a = (sx * 190 - 4, sx * 190) if sx > 0 else (sx * 190, sx * 190 + 4)
-        m.box(a[0], 1340, 200, a[1], 1460, 320, "u_aglow", faces={("xn" if sx > 0 else "xp"): ("u_aglow", "fit")}) if False else None
-    # two massive stepped guardian reliefs, flanking the gate
-    for sx in (-1, 1):
-        for k, (w0, w1, z0, z1) in enumerate(((430, 700, 0, 170), (470, 660, 170, 320), (510, 620, 320, 430), (545, 585, 430, 520))):
-            a, b = (sx * w0, sx * w1) if sx > 0 else (sx * w1, sx * w0)
-            m.box(a, 1330 - k * 10, z0, b, 1500, z1, "u_agartha", scale=2)
-        face_ = "xn" if sx > 0 else "xp"
-        fx = sx * 470
-        m.box(min(fx, fx + sx * 4), 1360, 190, max(fx, fx + sx * 4), 1440, 310, "u_aglow", faces={face_: ("u_aglow", "fit")}) if False else None
-        m.box(sx * 560 - 20, 1318, 200, sx * 560 + 20, 1322, 300, "u_aglow", faces={"yn": ("u_aglow", "fit")})
-    # braziers with violet fire at the plateau's front
-    for x in (-420, -200, 200, 420):
-        m.box(x - 14, 1220, 0, x + 14, 1248, 70, "u_agartha")
-        m.box(x - 20, 1214, 70, x + 20, 1254, 84, "u_brass")
-        m.box(x - 10, 1224, 84, x + 10, 1244, 112, "u_aglow", faces={"yn": ("u_aglow", "fit"), "zp": ("u_aglow", 1, 1)})
-        m.light(x, 1234, 130, 360, VIOLET)
-    m.light(0, 1400, 300, 900, VIOLET)
-    m.light(0, 1250, 420, 800, "0.55 0.75 1.0")
-    m.light(-500, 1350, 300, 500, VIOLET)
-    m.light(500, 1350, 300, 500, VIOLET)
-    m.light(0, 1050, 200, 400, "0.6 0.5 1.0")
-    m.light(0, 1700, 200, 500, VIOLET)
+        for k, (w0, w1, z0, z1) in enumerate(((480, 820, 0, 220), (520, 780, 220, 420), (560, 730, 420, 620), (600, 690, 620, 760))):
+            a, b = sorted((sx * w0, sx * w1))
+            m.box(a, 3600 - k * 14, z0, b, 3920, z1, "u_agartha", scale=2)
+    # Rough excavated basalt boulders pressing in around the monolith base & sides
+    boulders = [
+        (-860, 3520, 220, 190), (-740, 3440, 130, 140), (-560, 3500, 95, 110),
+        (880, 3540, 240, 200), (760, 3460, 150, 150), (580, 3510, 100, 120),
+        (-340, 3920, 1100, 220), (380, 3900, 1140, 210),
+    ]
+    for bx, by, bh, br_ in boulders:
+        if bh < 400:
+            pts = [(bx + br_ * math.cos(a), by + br_ * 0.8 * math.sin(a), -10) for a in np.arange(6) * math.pi / 3]
+            pts += [(bx + br_ * 0.45 * math.cos(a + 0.3), by + br_ * 0.4 * math.sin(a + 0.3), bh) for a in np.arange(6) * math.pi / 3]
+        else:
+            pts = [(bx + br_ * math.cos(a), by + br_ * 0.7 * math.sin(a), bh - 260) for a in np.arange(6) * math.pi / 3]
+            pts += [(bx + br_ * 0.5 * math.cos(a + 0.4), by + br_ * 0.5 * math.sin(a + 0.4), bh + 160) for a in np.arange(6) * math.pi / 3]
+        m.hull(pts, "u_basalt", scale=2)
+
+    # Dark carved stone threshold slab (NO bright glowing pad while locked!)
+    m.box(-200, 3420, 0, 200, 3660, 8, "u_agartha", faces={"zp": ("u_rune", 2, 2)})
+    # EXACT trigger_changelevel contract ("titan": X in [-200, 200], Y in [3420, 3660], Z in [0, 180])
+    m.ent("trigger_changelevel", {"map": "titan"}, [box(-200, 3420, 0, 200, 3660, 180, "trigger")])
+
+    # ---- Switchable Awakened State (hidden by sv_hub.c while locked, revealed on unlock!)
+    glow_br = [
+        # Portal veil inside the archway opening
+        box(-198, 3740, 16, 198, 3760, 744, "u_aglow", faces={"yn": ("u_aglow", "fit")}),
+        # Illuminated keystone sigil
+        box(-110, 3530, 780, 110, 3542, 920, "u_aglow", faces={"yn": ("u_aglow", "fit")}),
+        # Pier illuminated runes (front + inner faces)
+        box(-372, 3546, 180, -308, 3552, 560, "u_arune_on", faces={"yn": ("u_arune_on", 1, 2)}),
+        box(308, 3546, 180, 372, 3552, 560, "u_arune_on", faces={"yn": ("u_arune_on", 1, 2)}),
+        box(-210, 3620, 220, -204, 3710, 560, "u_arune_on", faces={"xp": ("u_arune_on", 1, 2)}),
+        box(204, 3620, 220, 210, 3710, 560, "u_arune_on", faces={"xn": ("u_arune_on", 1, 2)}),
+        # Flanking guardian eye sigils
+        box(-672, 3578, 360, -612, 3586, 440, "u_aglow", faces={"yn": ("u_aglow", "fit")}),
+        box(612, 3578, 360, 672, 3586, 440, "u_aglow", faces={"yn": ("u_aglow", "fit")}),
+        # Glowing threshold pad border (only revealed when awakened!)
+        box(-200, 3420, 8, 200, 3660, 10, "u_agartha", faces={"zp": ("u_pad_titan", "fit")}),
+    ]
+    m.ent("func_wall", {"targetname": "titan_gate_glow"}, glow_br)
+
+    # 8 switchable reveal lights with EXPLICIT "style" "32" (NO targetname! OFF when locked, blazing when awakened!)
+    for lx, ly, lz, lv, lc in (
+        (0, 3680, 360, 1200, VIOLET),
+        (0, 3520, 560, 1000, "0.45 0.78 1.0"),
+        (0, 3420, 140, 900, VIOLET),
+        (-380, 3480, 340, 800, VIOLET),
+        (380, 3480, 340, 800, VIOLET),
+        (0, 3260, 420, 750, "0.45 0.65 1.0"),
+        (-640, 3480, 440, 700, VIOLET),
+        (640, 3480, 440, 700, VIOLET),
+    ):
+        m.light(lx, ly, lz, lv, lc, style=32)
+
+    # Static ambient around dormant gate: ONLY faint cold moonlight rim so dark carved silhouette looms ominously!
+    m.light(0, 3360, 1080, 260, MOON)
+    m.light(-540, 3180, 620, 180, MOON)
+    m.light(540, 3180, 620, 180, MOON)
 
 
-def ledges(m, W):
-    """Three tiers of warm-lit timber ledges with cabins, banners and garland along the east and west walls, braced into the ice."""
-    for side in (-1, 1):
-        for tier, ztop in enumerate((560, 800, 1040)):
-            ys = [y for y in range(-960 + 150 * tier, 1700, 440) if SY0 + 250 < y < SY1 - 250]
-            for yc in ys:
-                xw = W.xin(side, yc, ztop)
-                xf = xw - side * 160          # the front (pit-side) edge of the ledge
-                lo, hi = sorted((xw + side * 30, xf))
-                m.box(lo, yc - 220, ztop - 16, hi, yc + 220, ztop, "u_timber", scale=1)
-                lo2, hi2 = sorted((xf - 6 * side, xf))
-                m.box(lo2, yc - 220, ztop, hi2, yc + 220, ztop + 8, "u_timber")
-                m.box(*sorted((xf, xf - side * 6))[:1], yc - 220, ztop + 8, *sorted((xf, xf - side * 6))[1:], yc + 220, ztop + 40, "u_garland", scale=1)
-                for dy in (-200, 200):  # trestle braces into the wall and a vertical strut
-                    xl = W.xin(side, yc + dy, ztop - 230)
-                    m.seg((xf - side * 14, yc + dy, ztop - 16), (xl + side * 6, yc + dy, ztop - 240), 18, "u_timber")
-                    m.seg((xf - side * 14, yc + dy, ztop - 16), (xf - side * 14, yc + dy, ztop - 150), 12, "u_timber")
-                    lantern(m, xf - side * 12, yc + dy, ztop + 8, h=50, val=300)
-                # the cabin, backed against the wall, with lit windows on its pit-side face
-                cx_back, cx_front = xw + side * 20, xw - side * 130
-                m.box(*sorted((cx_back, cx_front))[:1], yc - 110, ztop, *sorted((cx_back, cx_front))[1:], yc + 110, ztop + 150, "u_timber", scale=1)
-                wf = "xp" if side < 0 else "xn"
-                for wy in (yc - 62, yc + 62):
-                    a, b = sorted((cx_front, cx_front + side * 5))
-                    m.box(a, wy - 28, ztop + 60, b, wy + 28, ztop + 116, "u_window", faces={wf: ("u_window", "fit")})
-                a, b = sorted((cx_front + side * 4, cx_front - side * 20))
-                m.box(a, yc - 124, ztop + 150, b + 0, yc + 124, ztop + 168, "u_candy", scale=1)
-                m.hull([(cx_back, yc - 122, ztop + 150), (cx_front - side * 20, yc - 122, ztop + 150), (cx_back, yc + 122, ztop + 150),
-                        (cx_front - side * 20, yc + 122, ztop + 150), (cx_back, yc, ztop + 232), (cx_front - side * 20, yc, ztop + 232)], "u_timber")
-                m.light(cx_front - side * 60, yc, ztop + 92, 330, WARM)
-                m.light(cx_front - side * 40, yc - 150, ztop + 80, 220, WARM)
-                # snowflake banner hanging from the ledge over the pit
-                a, b = sorted((xf - side * 2, xf + side * 6))
-                bf = "xp" if side > 0 else "xn"
-                m.box(a, yc + 150, ztop - 150, b, yc + 214, ztop - 22, "u_banner", faces={("xn" if side > 0 else "xp"): ("u_banner", "fit")})
-                m.box(a, yc - 214, ztop - 150, b, yc - 150, ztop - 22, "u_banner", faces={("xn" if side > 0 else "xp"): ("u_banner", "fit")})
-    # the south and north ends: a window row each, so the cavern reads as lived in all round
-    for yy, face_ in ((SY0 + 4, "yp"), (SY1 - 4, "yn")):
-        for x in range(-900, 901, 300):
-            for z in (760, 1000):
-                m.box(x - 40, yy - 6 if face_ == "yn" else yy, z, x + 40, yy if face_ == "yn" else yy + 6, z + 60, "u_window", faces={face_: ("u_window", "fit")})
-                if yy < 0:
-                    m.light(x, yy + 60, z + 30, 260, WARM)
+def atmosphere(m):
+    """Sparse, moody cold glacier rim & abyssal depth lighting + subtle distant overlook scale shacks."""
+    # High cold moon/aurora bounce accents widely spaced along the giant blue-ice cliffs
+    for y in (-1200, 400, 2000, 3600):
+        m.light(-3200, y, 1520, 440, CYAN)
+        m.light(2100, y, 1520, 380, CYAN)
+    # Deep icy abyss glow far beneath the deck & Mech chasm for dramatic vertical depth
+    for x, y in ((-1580, -400), (-1580, 1200), (-1580, 2800),
+                 (-600, -400), (-600, 1200), (-600, 2800),
+                 (800, -400), (800, 1200), (800, 2800)):
+        m.light(x, y, -980, 360, DEEP_BLUE)
+
+    # Two small distant warm-windowed quarry watch huts high on the east cliff (epic sense of scale!)
+    for yc, zt in ((640, 1060), (1680, 1260)):
+        m.box(1960, yc - 90, zt - 16, 2240, yc + 90, zt, "u_timber")
+        m.seg((1980, yc - 70, zt - 16), (2220, yc - 70, zt - 220), 16, "u_timber")
+        m.seg((1980, yc + 70, zt - 16), (2220, yc + 70, zt - 220), 16, "u_timber")
+        m.box(2040, yc - 68, zt, 2220, yc + 68, zt + 96, "u_logwall")
+        m.box(2034, yc - 36, zt + 36, 2040, yc + 36, zt + 76, "u_window", faces={"xn": ("u_window", "fit")})
+        m.hull([(2020, yc - 78, zt + 96), (2240, yc - 78, zt + 96), (2130, yc - 78, zt + 150),
+                (2020, yc + 78, zt + 96), (2240, yc + 78, zt + 96), (2130, yc + 78, zt + 150)], "u_timber", top="u_snow")
+        m.light(2000, yc, zt + 62, 200, WARM)
 
 
-def lights(m):
-    # cold glacier light on the ice, from the ceiling and out of the pit
-    for z in (200, 640, 1060):
-        for y in range(-1000, 1700, 360):
-            m.light(-1000, y, z, 300, CYAN)
-            m.light(1000, y, z, 300, CYAN)
-    for x in range(-1000, 1100, 500):
-        for y in range(-1000, 1700, 500):
-            m.light(x, y, 1180, 320, CYAN)
-    for x in range(-900, 1000, 450):
-        for y in range(-900, 1700, 450):
-            m.light(x, y, -200, 220, "0.3 0.55 1.0")
+def spawns_and_safety(m):
+    # Starts INSIDE the cozy classic Santa's Workshop cabin facing straight north toward the reveal tunnel!
+    m.ent("info_player_start", {"origin": "0 -2240 984", "angle": "90"})
+    for x, y in ((-100, -2280), (100, -2280), (-100, -2140), (100, -2140)):
+        m.ent("info_player_coop", {"origin": "%d %d 984" % (x, y), "angle": "90"})
+    # Abyss safety net returns players cleanly inside the cabin
+    m.ent("info_teleport_destination", {"targetname": "rim_return", "origin": "0 -2160 984", "angle": "90"})
+    m.ent("trigger_teleport", {"target": "rim_return"}, [box(-4180, -2980, -1190, 4180, 5180, -1080, "trigger")])
 
 
-def entities(m):
-    # the five starts on the rim, facing north, and the safety net under the pit
-    m.ent("info_player_start", {"origin": "0 -960 %d" % (RIM_Z + 24), "angle": "90"})
-    for x, y in ((-80, -1000), (80, -1000), (-80, -920), (80, -920)):
-        m.ent("info_player_coop", {"origin": "%d %d %d" % (x, y, RIM_Z + 24), "angle": "90"})
-    m.ent("info_teleport_destination", {"targetname": "rim_return", "origin": "0 -900 %d" % (RIM_Z + 24), "angle": "90"})
-    m.ent("trigger_teleport", {"target": "rim_return"}, [box(-1400, -1270, -318, 1400, 1780, -250, "trigger")])
+def verify_lift_corridor(m):
+    """Programmatically assert NO static brush penetrates the swept akira_lift body or +220 u headroom corridor."""
+    hits = []
+    # Quick exact check: sample 3x3x3 interior points inside each swept volume against brush half-spaces (eq[:,:3]·p + eq[:,3] < 0)
+    for t in np.linspace(0.0, 1.0, 41):
+        y0_t = LIFT_Y0 + LIFT_DY * t + 3.0
+        y1_t = LIFT_Y1 + LIFT_DY * t - 3.0
+        z_top = 960.0 + LIFT_DZ * t
+        vols = [
+            ("body", -200.0, y0_t, z_top - 52.0, 200.0, y1_t, z_top + 1.0),
+            ("head", -200.0, y0_t, z_top + 2.0, 200.0, y1_t, z_top + 216.0),
+        ]
+        if 0.22 <= t <= 0.82:
+            vols.append(("corridor", -228.0, y0_t, z_top + 48.0, 228.0, y1_t, z_top + 216.0))
+        for kind, cx0, cy0, cz0, cx1, cy1, cz1 in vols:
+            xs = np.linspace(cx0, cx1, 5)
+            ys = np.linspace(cy0, cy1, 5)
+            zs = np.linspace(cz0, cz1, 4)
+            pts = np.array([(x, y, z) for x in xs for y in ys for z in zs])
+            for tag, (x0, y0, z0, x1, y1, z1), eqs in m.aabbs:
+                if x1 <= cx0 or x0 >= cx1 or y1 <= cy0 or y0 >= cy1 or z1 <= cz0 or z0 >= cz1:
+                    continue
+                if np.any(np.all(pts @ eqs[:, :3].T + eqs[:, 3] < -1e-3, axis=1)):
+                    hits.append((kind, round(float(t), 2), tag, (x0, y0, z0, x1, y1, z1)))
+    if hits:
+        for h in hits[:15]:
+            print("LIFT CORRIDOR COLLISION:", h, file=sys.stderr)
+        sys.exit("FATAL: %d static brush collisions in swept akira_lift corridor" % len(hits))
 
 
 def build():
     m = Map()
-    W = Walls(m.rng)
+    C = Cliffs(m.rng)
     shell(m)
-    cliffs(m, W)
-    icicles(m)
-    rim(m, W)
-    lift(m)
-    deck(m)
-    stair(m)
-    mech_dock(m)
-    bays(m)
-    titan_bay(m)
-    chasm_and_gate(m)
-    ledges(m, W)
-    lights(m)
-    entities(m)
-    head = ('{\n"classname" "worldspawn"\n"message" "Workshop Hub"\n"worldtype" "0"\n"wad" "hub.wad;lobby.wad"\n'
-            '"_minlight" "14"\n"_dirt" "1"\n"_dirtdepth" "256"\n"_dirtgain" "1"\n')
+    build_cliffs(m, C)
+    cabin(m)
+    lift_and_track(m)
+    backup_stair(m)
+    staging_deck(m)
+    santa_mech_drydock(m)
+    sleigh_bays(m)
+    north_agartha_gate(m)
+    atmosphere(m)
+    spawns_and_safety(m)
+    verify_lift_corridor(m)
+    head = (
+        '{\n"classname" "worldspawn"\n'
+        '"message" "Workshop Hub"\n'
+        '"worldtype" "0"\n'
+        '"wad" "hub.wad;lobby.wad"\n'
+        '"sky" "hub_aurora"\n'
+        '"_minlight" "6"\n'
+        '"_dirt" "1"\n'
+        '"_dirtdepth" "384"\n'
+        '"_dirtgain" "0.9"\n'
+        '"_sunlight" "34"\n'
+        '"_sunlight_color" "0.48 0.68 1.0"\n'
+        '"_sun_mangle" "-35 -42 0"\n'
+        '"_sunlight2" "14"\n'
+        '"_sunlight2_color" "0.35 0.58 0.90"\n'
+    )
     text = head + "\n".join(m.B) + "\n}\n" + "\n".join(m.E + m.L) + "\n"
+    assert "u_s_titan" not in text and "GLACIER TITAN" not in text, "Forbidden titan label found!"
     return text, m
 
 
@@ -757,12 +1334,11 @@ def main():
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--bsp-out", default=str(REPO / "Misc/vq_pak/maps"))
     ap.add_argument("--work", default="/tmp/utw-art/hub")
-    ap.add_argument("--full-vis", action="store_true",
-                    help="full vis (about an hour here: the cavern is one big open volume where nearly every leaf sees every other, so -fast loses nothing)")
+    ap.add_argument("--full-vis", action="store_true")
     a = ap.parse_args()
     text, m = build()
     Path(a.out).write_text(HEADER + text)
-    print("wrote %s: %d world brushes, %d entities, %d lights, lift lip %d" % (a.out, len(m.B), len(m.E), len(m.L), m.lift_lip))
+    print("wrote %s: %d world brushes, %d entities, %d lights" % (a.out, len(m.B), len(m.E), len(m.L)))
     if not a.compile:
         return
     work = Path(a.work)
@@ -776,11 +1352,14 @@ def main():
     if Path(a.out).resolve() != stem.resolve():
         stem.write_text(Path(a.out).read_text())
     bsp = stem.with_suffix(".bsp")
+    pts = work / (stem.stem + ".pts")
+    if pts.exists():
+        pts.unlink()
     times = {}
     times["qbsp"] = run([q("qbsp"), "-bsp2", "-threads", "4", "-wadpath", str(work), str(stem)], work / "qbsp.log")
     qlog = (work / "qbsp.log").read_text()
-    if re.search(r"leak", qlog, re.I) and "Leak" in qlog or (work / (stem.stem + ".pts")).exists():
-        sys.exit("LEAK in qbsp: see %s and %s.pts" % (work / "qbsp.log", stem.stem))
+    if re.search(r"\bleak(ed)?\b", qlog, re.I) or pts.exists():
+        sys.exit("LEAK in qbsp: see %s and %s" % (work / "qbsp.log", pts))
     times["vis"] = run([q("vis"), "-threads", "4"] + ([] if a.full_vis else ["-fast"]) + [str(bsp)], work / "vis.log")
     times["light"] = run([q("light"), "-threads", "4", "-bounce", "1", "-extra", str(bsp)], work / "light.log")
     Path(a.bsp_out).mkdir(parents=True, exist_ok=True)
@@ -789,7 +1368,7 @@ def main():
     lit = bsp.with_suffix(".lit")
     if lit.exists():
         (Path(a.bsp_out) / "workhub.lit").write_bytes(lit.read_bytes())
-    print("bsp -> %s (%d bytes); qbsp %.0fs vis %.0fs light %.0fs" % (dest, dest.stat().st_size, times["qbsp"], times["vis"], times["light"]))
+    print("bsp -> %s (%d bytes); qbsp %.1fs vis %.1fs light %.1fs" % (dest, dest.stat().st_size, times["qbsp"], times["vis"], times["light"]))
 
 
 if __name__ == "__main__":

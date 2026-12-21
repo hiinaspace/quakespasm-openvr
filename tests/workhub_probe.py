@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Headless verification of the Workshop hub (workhub) with the packed workhub.bsp and santa_mech.mdl.
+"""Headless verification of Workshop Hub v2 (workhub) with the packed workhub.bsp and santa_mech.mdl.
 
     uv run python tests/workhub_probe.py [--mission-portal drill_medium]
 
 A private basedir under /tmp has pak0, progs and the cave maps (every map of run/id1/maps), but no workhub.bsp, so the engine's
 own vkquake.pak supplies the hub. The engine is driven through tests/run-headless.sh (headless sway, GPU) by a generated gdb
 script that types console commands. Checks, each read back from the engine log:
-  1  hub portals drill_easy, drill_medium, drill_hard and titan register and the Santa mech is docked
-  2  the player spawns on the south rim (origin z 504 = floor 480 + 24, on the ground)
-  3  touching the rim lift button lowers akira_lift smoothly: origin z falls from 0 to -480 in steps with no jump
-  4  touching the deck button brings it back to 0
-  5  hub_portal drill_medium launches a random Survey/Vaults/Holdout cave (never the Worm) at skill 1
+  1  hub portals drill_easy, drill_medium, drill_hard and titan register; Santa mech docked at -2500 1300 -180 yaw -28;
+     Agartha gate starts dormant (dark)
+  2  the player spawns inside the cabin on the south rim (origin z ~984 = floor 960 + 24, on the ground)
+  3  walking into the cabin button drives akira_lift smoothly along the 3D diagonal (origin y: 0 -> +1440, z: 0 -> -960)
+  4  walking into the deck button recalls akira_lift smoothly back to (0, 0, 0)
+  5  hub_unlock_titan prints "hub: Agartha gate AWAKENED (lit)"
+  6  hub_portal drill_medium launches a random Survey/Vaults/Holdout cave on drgtall (never the Worm)
 Run it through sayu-run --small. Prints PASS or FAIL with the reason.
 """
 import argparse
@@ -45,15 +47,17 @@ def main():
          "handle SIG32 SIG33 SIG34 SIG35 SIGPIPE SIGUSR1 nostop noprint pass",
          "break SCR_UpdateScreen", "run", "ignore 1 200", "continue"]
     g += cmd("echo PROBE-START; edict 1; edicts", 10)
-    # a button is SOLID_BSP: it fires when the player walks into it (a stationary player never touches it)
-    g += cmd("echo PROBE-BUTTON; setpos 176 -800 504 0 90 0; noclip; +forward", 40)
+    # Cabin button is at X=204..236, Y=-1968..-1936, Z=960..1012 (angle 90); walk north into it from Y=-2020
+    g += cmd("echo PROBE-BUTTON; setpos 220 -2020 984 0 90 0; noclip; +forward", 40)
     g += cmd("-forward", 5)
-    for i in range(14):                                             # the lift rides down for ~5 s at speed 96
+    for i in range(28):  # allow 1.2s departure grace + full 1731 u diagonal ride
         g += cmd("echo PROBE-LIFT-%d; edicts" % i, 30)
-    g += cmd("echo PROBE-DECKBUTTON; setpos 176 -380 24 0 270 0; noclip; +forward", 40)  # the deck console, walking south into it
+    # Deck recall button is at X=212..244, Y=-232..-200, Z=0..52 (angle 270); walk south into it from Y=-140
+    g += cmd("echo PROBE-DECKBUTTON; setpos 228 -140 24 0 270 0; noclip; +forward", 40)
     g += cmd("-forward", 5)
-    for i in range(14):
+    for i in range(28):
         g += cmd("echo PROBE-LIFTBACK-%d; edicts" % i, 30)
+    g += cmd("echo PROBE-UNLOCK; hub_unlock_titan", 20)
     g += cmd("echo PROBE-PORTAL; hub_portal %s" % a.mission_portal, 400)
     g += cmd("echo PROBE-END; condump; quit", 40)
     (base / "probe.gdb").write_text("\n".join(g) + "\n")
@@ -70,11 +74,11 @@ def main():
 
 def origin(block):
     m = re.search(r"\norigin\s+'\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)", block)
-    return tuple(float(x) for x in m.groups()) if m else (0.0, 0.0, 0.0)  # the dump omits zero fields
+    return tuple(float(x) for x in m.groups()) if m else (0.0, 0.0, 0.0)
 
 
 def samples(text, prefix):
-    """(lift z, player origin) at each PROBE-<prefix>-n marker."""
+    """((lift x, lift y, lift z), player origin) at each PROBE-<prefix>-n marker."""
     out = []
     parts = re.split(r"\n(PROBE-[A-Z0-9-]+) \n", text)
     for i in range(1, len(parts) - 1, 2):
@@ -83,8 +87,8 @@ def samples(text, prefix):
         lift, player = None, None
         blocks = re.split(r"\nEDICT\s+\d+:\n", parts[i + 1])
         for b in blocks[1:]:
-            if "akira_lift" in b and "func_door" in b:
-                lift = origin(b)[2]
+            if "akira_lift" in b and ("func_wall" in b or "func_door" in b):
+                lift = origin(b)
             if "classname      player" in b:
                 player = origin(b)
         out.append((lift, player))
@@ -98,37 +102,56 @@ def check(text):
     for p in ("drill_easy", "drill_medium", "drill_hard", "titan"):
         if not re.search(r"hub: portal %s at edict" % p, text):
             return fail("portal %s did not register" % p)
-    if not re.search(r"hub: Santa mech docked at -720 80 0 yaw -25", text):
-        return fail("Santa mech not docked")
-    print("ok 1: hub: portal drill_easy, drill_medium, drill_hard, titan registered; hub: Santa mech docked at -720 80 0 yaw -25")
+    if not re.search(r"hub: Santa mech docked at -2500 1300 -180 yaw -28", text):
+        return fail("Santa mech not docked at -2500 1300 -180 yaw -28")
+    if "hub: Agartha gate dormant (dark)" not in text:
+        return fail("Agartha gate did not report dormant (dark)")
+    print("ok 1: portals drill_easy, drill_medium, drill_hard, titan registered; Santa mech docked at -2500 1300 -180 yaw -28; Agartha gate dormant (dark)")
+
     start = text.split("PROBE-START", 1)[-1].split("PROBE-BUTTON", 1)[0]
     z = origin(start.split("classname      player")[0].rsplit("EDICT", 1)[-1])[2] if "classname      player" in start else None
     onground = "FL_ONGROUND" in start.split("flags", 1)[-1].split("\n", 1)[0] if "flags" in start else False
-    if z is None or not (500 <= z <= 510) or not onground:
-        return fail("spawn z %s onground %s" % (z, onground))
-    print("ok 2: spawn on the rim: origin z %.0f (floor %.0f), onground 1" % (z, z - 24))
+    if z is None or not (980 <= z <= 990) or not onground:
+        return fail("spawn z %s onground %s (expected ~984 on floor 960)" % (z, onground))
+    print("ok 2: spawn inside cabin on rim: origin z %.0f (floor %.0f), onground 1" % (z, z - 24))
+
     down = [s[0] for s in samples(text, "LIFT")]
     if not down or None in down:
         return fail("the lift edict (akira_lift) was not found in the dumps")
-    print("lift z on the way down:", " ".join("%.0f" % v for v in down))
-    steps = [b - a for a, b in zip(down, down[1:])]
-    if min(down) > -479.5 or max(down) > 0.5:
-        return fail("the lift did not reach z -480 (top of the platform at z 0)")
-    moving = [d for d in steps if abs(d) > 0.01]
-    if any(d > 0.01 for d in steps) or not moving or max(abs(d) for d in moving) > 260:
-        return fail("the lift's z was not a clean descent: steps %s" % steps)
-    print("ok 3: the rim button lowered akira_lift from z 0 to z %.0f (platform top 480 -> %.0f), monotonic, largest step %.0f in one 30-frame sample"
-          % (min(down), 480 + min(down), max(abs(d) for d in moving)))
+    ys = [p[1] for p in down]
+    zs = [p[2] for p in down]
+    print("lift (y,z) on descent:", " ".join("(%.0f,%.0f)" % (p[1], p[2]) for p in down))
+    if max(ys) < 1439.0 or min(ys) > 1.0:
+        return fail("lift y did not sweep 0 -> +1440 (got %.1f .. %.1f)" % (min(ys), max(ys)))
+    if min(zs) > -959.0 or max(zs) > 1.0:
+        return fail("lift z did not sweep 0 -> -960 (got %.1f .. %.1f)" % (min(zs), max(zs)))
+    dys = [b - a for a, b in zip(ys, ys[1:])]
+    dzs = [b - a for a, b in zip(zs, zs[1:])]
+    moving_y = [d for d in dys if abs(d) > 0.01]
+    moving_z = [d for d in dzs if abs(d) > 0.01]
+    if any(d < -0.01 for d in dys) or not moving_y or max(abs(d) for d in moving_y) > 600:
+        return fail("lift y was not a clean monotonic advance: steps %s" % dys)
+    if any(d > 0.01 for d in dzs) or not moving_z or max(abs(d) for d in moving_z) > 600:
+        return fail("lift z was not a clean monotonic descent: steps %s" % dzs)
+    print("ok 3: cabin button drove akira_lift diagonally: y 0 -> %.0f, z 0 -> %.0f, monotonic" % (max(ys), min(zs)))
+
     up = [s[0] for s in samples(text, "LIFTBACK")]
-    print("lift z back up:", " ".join("%.0f" % v for v in up))
-    if not up or None in up or max(up) < -0.5 or up[-1] < -0.5:
-        return fail("the deck button did not recall the lift to z 0")
-    print("ok 4: the deck button recalled the lift to z %.0f" % up[-1])
+    if not up or None in up:
+        return fail("the lift edict (akira_lift) was not found during recall")
+    print("lift (y,z) on recall:", " ".join("(%.0f,%.0f)" % (p[1], p[2]) for p in up))
+    if abs(up[-1][1]) > 1.0 or abs(up[-1][2]) > 1.0:
+        return fail("deck button did not recall lift to (0, 0, 0) (ended at %s)" % (up[-1],))
+    print("ok 4: deck button recalled akira_lift cleanly to (%.0f, %.0f, %.0f)" % up[-1])
+
+    if "hub: Agartha gate AWAKENED (lit)" not in text:
+        return fail("hub_unlock_titan did not print 'hub: Agartha gate AWAKENED (lit)'")
+    print("ok 5: hub_unlock_titan printed 'hub: Agartha gate AWAKENED (lit)'")
+
     m = re.search(r"hub: drill (\w+) -> ([A-Za-z ]+), skill (\d), director (\w+), shell (\w+)", text)
-    n = re.search(r"hub: new (?:Karst cave|\w+ mission) on (\w+), seed (\d+)", text)  # a Survey prints the first form
-    if not m or not n or "Worm" in m.group(2):
-        return fail("the drill portal did not launch a cave mission (%s / %s)" % (m and m.group(0), n and n.group(0)))
-    print("ok 5: %s; %s" % (m.group(0), n.group(0)))
+    n = re.search(r"hub: new (?:Karst cave|\w+ mission) on (\w+), seed (\d+)", text)
+    if not m or not n or "Worm" in m.group(2) or m.group(5) != "drgtall":
+        return fail("drill portal did not launch a drgtall mission (%s / %s)" % (m and m.group(0), n and n.group(0)))
+    print("ok 6: %s; %s" % (m.group(0), n.group(0)))
     print("PASS")
     return 0
 

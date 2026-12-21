@@ -5,7 +5,7 @@
 
 The rig (Forge/Frame, the riveted boiler suit with saw arm, helm and beard) is adapted from the colossus
 branch's tools/giant/{foundry,rigid_titan,duel_models}.py, reduced to one heroic standing pose (the idle pose
-of foundry.build()). The mech is scaled so its boots stand on z = 0 and the hat crest reaches z = 384, centred
+of foundry.build()). The mech is scaled so its boots stand on z = 0 and the hat crest reaches z = 2400, centred
 in XY on 0,0 and facing local +X, so angles[1] turns it. The atlas is 12 materials in a 4 x 3 grid of 64 px
 cells (see the material names below); the glow atlas holds the lamps and the visor.
 """
@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "Misc/workshop_assets"))
 import mdltool  # noqa: E402
 
-HEIGHT = 384.0
+HEIGHT = 2400.0
 RED, GOLD, IRON, WHITE, LAMP, STRIPE, VENT, WINE, EYE, FROST, STEEL, CHAIN = range(12)
 
 

@@ -109,6 +109,38 @@ static double	hub_complete_at; // when the return countdown started
 static double	hub_unlock_at;
 static int		hub_countdown_shown; // the last "Returning to the hub in N" sent
 
+// Diagonal Akira Workshop Lift (driven in C via MOVETYPE_PUSH along akira_lift_top -> akira_lift_bot)
+#define HUB_LIFT_MAX_BTNS 4
+#define HUB_LIFT_SPEED	  220.0f
+#define HUB_LIFT_DELAY	  1.2
+enum
+{
+	HUB_LIFT_TOP,
+	HUB_LIFT_WAIT_DOWN,
+	HUB_LIFT_MOVING_DOWN,
+	HUB_LIFT_BOTTOM,
+	HUB_LIFT_MOVING_UP
+};
+static int		hub_lift_edict;
+static int		hub_lift_state;
+static vec3_t	hub_lift_delta;
+static double	hub_lift_depart_at;
+static int		hub_lift_num_btns;
+static struct
+{
+	int		 edict;
+	vec3_t	 rest_origin;
+	qboolean pressed;
+} hub_lift_btns[HUB_LIFT_MAX_BTNS];
+
+// Dark/unlabeled -> awakened/lit Agartha Titan portal reveal (lightstyle 32 + titan_gate_glow brushes)
+#define HUB_TITAN_MAX_GLOW 8
+#define HUB_TITAN_LIGHTSTYLE 32
+static int hub_titan_glow_edicts[HUB_TITAN_MAX_GLOW];
+static int hub_titan_glow_models[HUB_TITAN_MAX_GLOW];
+static int hub_titan_num_glow;
+static int hub_titan_revealed = -1;
+
 static void Hub_Event (const char *what, const char *detail)
 {
 	tel_json_t *j = Tel_SvEventBegin ("hub");
@@ -300,12 +332,11 @@ static const char *Hub_Label (int entry)
 		return text;
 	}
 	if (Hub_TitanClosed ())
-		return "GLACIER TITAN\nClosed tonight";
+		return NULL;
 	const int left = Hub_MissionsLeft ();
 	if (!left)
-		return "GLACIER TITAN\nThe way is open\nStep in to face it";
-	q_snprintf (text, sizeof (text), "GLACIER TITAN\nLocked: %d more mission%s", left, left == 1 ? "" : "s");
-	return text;
+		return "AGARTHA GATE\nThe seal is broken\nStep in to face the Titan";
+	return NULL;
 }
 
 // The Titan portal: locked until terrain_hub_boss_after missions are done, then it sends everyone to the
@@ -316,14 +347,14 @@ static int Hub_Titan (const hub_entry_t *entry, char *map, size_t size)
 	if (Hub_TitanClosed ())
 	{
 		Con_Printf ("hub: the Glacier Titan is closed (terrain_hub_boss_after < 0)\n");
-		Hub_CenterprintAll ("The Glacier Titan is closed tonight.");
+		Hub_CenterprintAll ("The ancient stone seal is dormant.");
 		return SV_HUB_HANDLED;
 	}
 	const int left = Hub_MissionsLeft ();
 	if (left)
 	{
 		Con_Printf ("hub: the Glacier Titan is locked, %d of %d missions done, %d remaining\n", hub_missions, (int)terrain_hub_boss_after.value, left);
-		Hub_CenterprintAll (va ("The Glacier Titan is locked.\n\n%d mission%s remaining.", left, left == 1 ? "" : "s"));
+		Hub_CenterprintAll ("The ancient stone seal is dormant.");
 		return SV_HUB_HANDLED;
 	}
 	if (!SV_Giant_FinaleAvailable ())
@@ -437,16 +468,247 @@ static void Hub_SpawnMech (void)
 		mech->v.modelindex = SV_Precache_Model (HUB_MECH_MODEL);
 		mech->v.solid = SOLID_BBOX;
 		mech->v.movetype = MOVETYPE_NONE;
-		mech->v.mins[0] = mech->v.mins[1] = -64;
+		mech->v.mins[0] = mech->v.mins[1] = -500;
 		mech->v.mins[2] = 0;
-		mech->v.maxs[0] = mech->v.maxs[1] = 64;
-		mech->v.maxs[2] = 384;
+		mech->v.maxs[0] = mech->v.maxs[1] = 500;
+		mech->v.maxs[2] = 2500;
 		VectorSubtract (mech->v.maxs, mech->v.mins, mech->v.size);
 		VectorCopy (ent->v.origin, mech->v.origin);
 		mech->v.angles[1] = ent->v.angles[1];
 		SV_LinkEdict (mech, false);
 		Con_Printf ("hub: Santa mech docked at %.0f %.0f %.0f yaw %.0f\n", mech->v.origin[0], mech->v.origin[1], mech->v.origin[2], mech->v.angles[1]);
 	}
+}
+
+static void Hub_SetLightstyle (int style, const char *val)
+{
+	if (style < 0 || style >= MAX_LIGHTSTYLES)
+		return;
+	sv.lightstyles[style] = val;
+	if (sv.state != ss_active)
+		return;
+	for (int j = 0; j < svs.maxclients; ++j)
+	{
+		client_t *client = &svs.clients[j];
+		if (client->active || client->spawned)
+		{
+			MSG_WriteChar (&client->message, svc_lightstyle);
+			MSG_WriteChar (&client->message, style);
+			MSG_WriteString (&client->message, val);
+		}
+	}
+}
+
+static void Hub_UpdateTitanReveal (void)
+{
+	const qboolean open = !Hub_TitanClosed () && Hub_MissionsLeft () == 0;
+	if ((int)open == hub_titan_revealed)
+		return;
+	hub_titan_revealed = (int)open;
+	Hub_SetLightstyle (HUB_TITAN_LIGHTSTYLE, open ? "klmnonmlk" : "a");
+	const qboolean switched = (qcvm != &sv.qcvm);
+	if (switched)
+		PR_SwitchQCVM (&sv.qcvm);
+	for (int i = 0; i < hub_titan_num_glow; ++i)
+	{
+		edict_t *ent = EDICT_NUM (hub_titan_glow_edicts[i]);
+		if (ent->free)
+			continue;
+		ent->v.solid = SOLID_NOT;
+		ent->v.modelindex = open ? hub_titan_glow_models[i] : 0;
+		SV_LinkEdict (ent, false);
+	}
+	if (switched)
+		PR_SwitchQCVM (NULL);
+	if (hub_num_portals || hub_titan_num_glow)
+		Con_Printf ("hub: Agartha gate %s\n", open ? "AWAKENED (lit)" : "dormant (dark)");
+}
+
+static void Hub_InitTitanReveal (void)
+{
+	hub_titan_num_glow = 0;
+	hub_titan_revealed = -1;
+	for (int e = svs.maxclients + 1; e < qcvm->num_edicts && hub_titan_num_glow < HUB_TITAN_MAX_GLOW; ++e)
+	{
+		edict_t *ent = EDICT_NUM (e);
+		if (ent->free || strcmp (Hub_FieldString (ent, "targetname"), "titan_gate_glow"))
+			continue;
+		hub_titan_glow_edicts[hub_titan_num_glow] = e;
+		hub_titan_glow_models[hub_titan_num_glow] = (int)ent->v.modelindex;
+		++hub_titan_num_glow;
+	}
+	Hub_UpdateTitanReveal ();
+}
+
+static void Hub_InitLift (void)
+{
+	hub_lift_edict = 0;
+	hub_lift_state = HUB_LIFT_TOP;
+	VectorCopy (vec3_origin, hub_lift_delta);
+	hub_lift_depart_at = 0;
+	hub_lift_num_btns = 0;
+	qboolean has_top = false, has_bot = false;
+	vec3_t	 top_pos = {0, 0, 0}, bot_pos = {0, 0, 0};
+
+	for (int e = svs.maxclients + 1; e < qcvm->num_edicts; ++e)
+	{
+		edict_t	   *ent = EDICT_NUM (e);
+		if (ent->free)
+			continue;
+		const char *cls = PR_GetString (ent->v.classname);
+		const char *tname = Hub_FieldString (ent, "targetname");
+		if (!strcmp (tname, "akira_lift"))
+			hub_lift_edict = e;
+		else if (!strcmp (tname, "akira_lift_top"))
+		{
+			VectorCopy (ent->v.origin, top_pos);
+			has_top = true;
+		}
+		else if (!strcmp (tname, "akira_lift_bot"))
+		{
+			VectorCopy (ent->v.origin, bot_pos);
+			has_bot = true;
+		}
+		else if (!strcmp (cls, "func_button") && !strcmp (Hub_FieldString (ent, "target"), "akira_lift") && hub_lift_num_btns < HUB_LIFT_MAX_BTNS)
+		{
+			hub_lift_btns[hub_lift_num_btns].edict = e;
+			VectorCopy (ent->v.origin, hub_lift_btns[hub_lift_num_btns].rest_origin);
+			hub_lift_btns[hub_lift_num_btns].pressed = false;
+			++hub_lift_num_btns;
+		}
+	}
+	if (!hub_lift_edict || !has_top || !has_bot)
+	{
+		hub_lift_edict = 0;
+		return;
+	}
+	VectorSubtract (bot_pos, top_pos, hub_lift_delta);
+	SV_Precache_Sound ("doors/hydro1.wav");
+	SV_Precache_Sound ("doors/hydro2.wav");
+	edict_t *lift = EDICT_NUM (hub_lift_edict);
+	lift->v.movetype = MOVETYPE_PUSH;
+	lift->v.solid = SOLID_BSP;
+	VectorCopy (vec3_origin, lift->v.velocity);
+	lift->v.nextthink = 0;
+	lift->v.think = 0;
+	SV_LinkEdict (lift, false);
+	Con_Printf ("hub: diagonal Akira lift ready (edict %d, delta %.0f %.0f %.0f, %d buttons)\n", hub_lift_edict, hub_lift_delta[0], hub_lift_delta[1],
+				hub_lift_delta[2], hub_lift_num_btns);
+}
+
+static void Hub_TriggerLift (qboolean with_delay)
+{
+	if (!hub_lift_edict)
+		return;
+	const qboolean switched = (qcvm != &sv.qcvm);
+	if (switched)
+		PR_SwitchQCVM (&sv.qcvm);
+	edict_t *lift = EDICT_NUM (hub_lift_edict);
+	if (!lift->free)
+	{
+		if (hub_lift_state == HUB_LIFT_TOP)
+		{
+			if (with_delay)
+			{
+				hub_lift_state = HUB_LIFT_WAIT_DOWN;
+				hub_lift_depart_at = Sys_DoubleTime () + HUB_LIFT_DELAY;
+				Hub_CenterprintAll ("Workshop Lift departing...");
+			}
+			else
+			{
+				hub_lift_state = HUB_LIFT_MOVING_DOWN;
+				SV_StartSound (lift, NULL, 2, "doors/hydro2.wav", 255, 1.0f);
+			}
+		}
+		else if (hub_lift_state == HUB_LIFT_BOTTOM)
+		{
+			hub_lift_state = HUB_LIFT_MOVING_UP;
+			SV_StartSound (lift, NULL, 2, "doors/hydro2.wav", 255, 1.0f);
+		}
+	}
+	if (switched)
+		PR_SwitchQCVM (NULL);
+}
+
+static void Hub_UpdateLift (void)
+{
+	if (!hub_lift_edict)
+		return;
+	edict_t *lift = EDICT_NUM (hub_lift_edict);
+	if (lift->free)
+	{
+		hub_lift_edict = 0;
+		return;
+	}
+	for (int i = 0; i < hub_lift_num_btns; ++i)
+	{
+		edict_t *btn = EDICT_NUM (hub_lift_btns[i].edict);
+		if (btn->free)
+			continue;
+		vec3_t diff;
+		VectorSubtract (btn->v.origin, hub_lift_btns[i].rest_origin, diff);
+		const qboolean down = VectorLength (diff) > 0.5f;
+		if (down && !hub_lift_btns[i].pressed)
+			Hub_TriggerLift (hub_lift_state == HUB_LIFT_TOP);
+		hub_lift_btns[i].pressed = down;
+	}
+	const double now = Sys_DoubleTime ();
+	if (hub_lift_state == HUB_LIFT_WAIT_DOWN && now >= hub_lift_depart_at)
+	{
+		hub_lift_state = HUB_LIFT_MOVING_DOWN;
+		SV_StartSound (lift, NULL, 2, "doors/hydro2.wav", 255, 1.0f);
+	}
+	if (hub_lift_state == HUB_LIFT_MOVING_DOWN || hub_lift_state == HUB_LIFT_MOVING_UP)
+	{
+		vec3_t target, diff, dir;
+		if (hub_lift_state == HUB_LIFT_MOVING_DOWN)
+			VectorCopy (hub_lift_delta, target);
+		else
+			VectorCopy (vec3_origin, target);
+		VectorSubtract (target, lift->v.origin, diff);
+		const float dist = VectorLength (diff);
+		vec3_t		travel;
+		if (hub_lift_state == HUB_LIFT_MOVING_DOWN)
+			VectorCopy (hub_lift_delta, travel);
+		else
+			VectorScale (hub_lift_delta, -1.0f, travel);
+		if (dist <= HUB_LIFT_SPEED * 0.08f || DotProduct (diff, travel) <= 0.0f)
+		{
+			VectorCopy (target, lift->v.origin);
+			VectorCopy (vec3_origin, lift->v.velocity);
+			lift->v.nextthink = 0;
+			SV_LinkEdict (lift, false);
+			SV_StartSound (lift, NULL, 2, "doors/hydro1.wav", 255, 1.0f);
+			hub_lift_state = (hub_lift_state == HUB_LIFT_MOVING_DOWN) ? HUB_LIFT_BOTTOM : HUB_LIFT_TOP;
+		}
+		else
+		{
+			VectorScale (diff, 1.0f / dist, dir);
+			VectorScale (dir, HUB_LIFT_SPEED, lift->v.velocity);
+			lift->v.nextthink = lift->v.ltime + 1.0f;
+		}
+	}
+}
+
+static void Hub_Lift_f (void)
+{
+	if (!sv.active || !hub_lift_edict)
+	{
+		Con_Printf ("hub_lift: no diagonal lift on this map\n");
+		return;
+	}
+	Hub_TriggerLift (false);
+}
+
+static void Hub_UnlockTitan_f (void)
+{
+	if (!sv.active)
+	{
+		Con_Printf ("hub_unlock_titan: no server\n");
+		return;
+	}
+	hub_missions = q_max (hub_missions, q_max (0, (int)terrain_hub_boss_after.value));
+	Hub_UpdateTitanReveal ();
 }
 
 void SV_Hub_NewMap (void)
@@ -478,6 +740,8 @@ void SV_Hub_NewMap (void)
 		}
 	}
 	Hub_SpawnMech ();
+	Hub_InitLift ();
+	Hub_InitTitanReveal ();
 	if (hub_run)
 		Con_Printf ("hub: this level was entered from the hub; the end of it returns to \"%s\"\n", terrain_hub.string);
 }
@@ -510,7 +774,9 @@ static void Hub_Labels (void)
 			}
 			if (now - hub_last_label[c][p] >= HUB_LABEL_REPEAT)
 			{
-				Hub_Centerprint (client, Hub_Label (hub_portals[p].entry));
+				const char *label = Hub_Label (hub_portals[p].entry);
+				if (label && *label)
+					Hub_Centerprint (client, label);
 				hub_last_label[c][p] = now;
 			}
 		}
@@ -534,7 +800,11 @@ void SV_Hub_Frame (void)
 		svs.changelevel_issued = false; // a portal that stayed on the level can be used again
 	}
 	if (hub_num_portals)
+	{
 		Hub_Labels ();
+		Hub_UpdateTitanReveal ();
+	}
+	Hub_UpdateLift ();
 	if (!hub_run || hub_returning)
 		return;
 	const qboolean titan = SV_Giant_TitanDefeated ();
@@ -771,11 +1041,11 @@ qboolean SV_Hub_Objective (obj_snapshot_t *o)
 	if (left)
 	{
 		o->phase = OBJ_PHASE_HUB_PICK;
-		q_snprintf (o->action, sizeof (o->action), "Pick a portal - Titan after %d more", left);
+		q_strlcpy (o->action, "Pick a Sleigh Drill", sizeof (o->action));
 		return true;
 	}
 	o->phase = OBJ_PHASE_HUB_TITAN;
-	q_strlcpy (o->action, "Titan portal open - step in together", sizeof (o->action));
+	q_strlcpy (o->action, "Agartha gate awakened - step in together", sizeof (o->action));
 	for (int p = 0; p < hub_num_portals && o->num_targets < OBJ_MAX_TARGETS; ++p)
 	{
 		edict_t *portal = EDICT_NUM (hub_portals[p].edict);
@@ -819,4 +1089,6 @@ void SV_Hub_Init (void)
 	Cmd_AddCommand ("hub_loadout", Hub_Loadout_f);
 	Cmd_AddCommand ("hub_return", Hub_Return_f);
 	Cmd_AddCommand ("hub_portal", Hub_Portal_f);
+	Cmd_AddCommand ("hub_lift", Hub_Lift_f);
+	Cmd_AddCommand ("hub_unlock_titan", Hub_UnlockTitan_f);
 }
