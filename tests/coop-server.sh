@@ -8,7 +8,7 @@ set -euo pipefail
 port="${1:-26000}"
 shift || true
 cd "$(dirname "$0")/.."
-for m in workhub drgbox; do
+for m in drgbox; do
 	[ -e "run/id1/maps/$m.bsp" ] || { echo "run/id1/maps/$m.bsp is missing (see docs/coop.md)" >&2; exit 1; }
 done
 # Telemetry (docs/telemetry.md): the server writes one MCAP per map into run/id1/sessions/<stamp>/,

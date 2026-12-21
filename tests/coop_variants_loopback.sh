@@ -20,7 +20,7 @@ set -uo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 port="${1:-27964}"
 shift || true
-variants=("$@"); [ ${#variants[@]} -eq 0 ] && variants=(vaults holdout worm)
+variants=("$@"); [ ${#variants[@]} -eq 0 ] && variants=(vaults holdout)
 T="$(mktemp -d "${HUB_TEST_DIR:-${TMPDIR:-/tmp}}/coop-variants.XXXX")"
 srv="$T/server.log"
 fifo="$T/server.in"
@@ -68,9 +68,9 @@ exec 3<> "$fifo"
 	-ip 127.0.0.1 -port "$port" +sys_ticrate .02 +deathmatch 0 +coop 1 +skill 1 +terrain_hub workhub +terrain_hub_dwell 2 \
 	+terrain_expedition "${EXPEDITION:-0}" +terrain_hub_boss_after 2 +mission_hold_time 30 ${VARIANT_ARGS:-} +map workhub < "$fifo" > "$srv" 2>&1 ) &
 pids+=($!)
-wait_for "$srv" "hub: portal karst_new" 120 || fail "a: server did not reach the hub"
-for v in vaults holdout worm; do grep -a -q "hub: portal ${v}_new" "$srv" || fail "a: the hub map has no ${v}_new portal"; done
-echo "ok a: the hub has the karst_new, vaults_new, holdout_new and worm_new portals"
+wait_for "$srv" "hub: portal drill_medium" 120 || fail "a: server did not reach the hub"
+for v in drill_easy drill_medium drill_hard titan; do grep -a -q "hub: portal ${v}" "$srv" || fail "a: the hub map has no ${v} portal"; done
+echo "ok a: the hub has the drill_easy, drill_medium, drill_hard and titan portals"
 
 mkbase "$T/clientA"; mkbase "$T/clientB"
 cat > "$T/clients.sh" <<J

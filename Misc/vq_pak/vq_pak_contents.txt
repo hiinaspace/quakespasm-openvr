@@ -94,3 +94,8 @@ maps/kit/kit_rim_walkway.bsp
 maps/kit/kit_temple_cloister.bsp
 maps/kit/kit_temple_stairhall.bsp
 maps/kit/kit_temple_vault.bsp
+maps/workhub.bsp
+maps/workhub.lit
+progs/hub/santa_mech.mdl
+progs/hub/santa_mech.mdl_0.png
+progs/hub/santa_mech.mdl_0_glow.png
