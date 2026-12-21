@@ -114,3 +114,28 @@ These drive aim and inputs and reposition players for repeatable views.
 The solo probe disables waves and speeds up missed strikes to test repair.
 The dedicated test requires player one to ride and player two to hook
 the winch and checks that both clients receive victory.
+
+## Clash at the North Pole (giant_duel)
+
+Use the same local run/id1 and engine build as giant_rig. Run
+`tests/play-duel.sh` to generate the separate BSP, scaled Titan and two
+sprites. Each machine needs its own pak0.pak. The engine builds the giant
+festive ogre from that local data when the map loads. Use the same build
+and generated files on all peers. For the dedicated server use
+`+coop 1 +deathmatch 0 +terrain_escape 1 +map giant_duel`.
+
+* 9 selects the grapple. Hold fire on a pier, pillar or the Titan. Santa
+  is visual only. The brass ring has firing piers and repair pads, the
+  middle galleries face the arms and the high white balcony faces the back.
+* 3 selects the double shotgun. After the chainsaw lands, shoot the white
+  rings within nine seconds. Both knees, then both arms, then the back.
+  Damage carries over. A new group opens only on the next swing.
+* Counterattacks light a cross on Santa's side. Stand beneath it for two
+  player-seconds to repair. Two faults stop swings until one is repaired.
+  Knights target players on the galleries or floor. F2 restarts the trial.
+
+The local Vulkan tests use scripted positioning and aiming. Run
+`nix develop -c bash tests/duel-solo.sh` for all five hits, repair,
+stall, raid, grapple and victory. It uses god mode and accelerates waits.
+`nix develop -c bash tests/duel-loopback.sh` checks two independent
+shooters, a two-knight raid, repair and a forced finish on both clients.

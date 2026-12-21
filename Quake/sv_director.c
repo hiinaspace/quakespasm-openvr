@@ -3056,7 +3056,7 @@ void SV_Director_Init (void)
 }
 
 // A fixed BSP has no terrain walk grid. Use the same monster factory with
-// two authored approaches, a live cap and a short grace zone at each door.
+// authored approaches, a live cap and a short grace zone at each door.
 void SV_Director_RigRaid (int players)
 {
 	if (!terrain_director.value)
@@ -3066,7 +3066,18 @@ void SV_Director_RigRaid (int players)
 		++type;
 	if (type == NUM_TYPES)
 		return;
-	static const vec3_t doors[] = {{1632,-2304,544},{1648,512,544},{1920,-2256,544},{1940,768,544}};
+	static const vec3_t rig_doors[] = {{1632,-2304,544},{1648,512,544},{1920,-2256,544},{1940,768,544}};
+	static const vec3_t duel_doors[] = {
+		{-1120,-3020,1352}, {1120,-3020,1352}, {-1120,3020,1352}, {1120,3020,1352},
+		{-3000,-990,1352}, {-3000,990,1352}, {3000,-990,1352}, {3000,990,1352},
+		{-2480,-720,608}, {2480,720,608}, {-2480,720,608}, {2480,-720,608},
+		{-930,-2490,608}, {930,-2490,608}, {-930,2490,608}, {930,2490,608},
+		{-3020,1020,2088}, {-3020,-1020,2088}, {2520,2250,2088}, {2520,-2250,2088},
+		{-800,1080,32}, {800,-1080,32}, {-800,-1080,32}, {800,1080,32}
+	};
+	const qboolean duel = !strcmp (sv.name, "giant_duel");
+	const vec3_t *doors = duel ? duel_doors : rig_doors;
+	const int door_count = duel ? countof (duel_doors) : countof (rig_doors);
 	if (!players)
 	{
 		const float total = pr_global_struct->total_monsters;
@@ -3084,9 +3095,9 @@ void SV_Director_RigRaid (int players)
 			++alive;
 	}
 	int budget = q_min (players, q_min (6, 2*players) - alive), made = 0;
-	for (int i = 0; i < countof (doors) && made < budget; ++i)
+	for (int i = 0; i < door_count && made < budget; ++i)
 	{
-		const int side = (i + ((int)qcvm->time & 1)) % countof (doors);
+		const int side = (i + ((int)qcvm->time & 1)) % door_count;
 		vec3_t spot, mins, maxs;
 		VectorCopy (doors[side], spot);
 		VectorCopy (dtypes[type].mins, mins);
@@ -3100,15 +3111,19 @@ void SV_Director_RigRaid (int players)
 				continue;
 			vec3_t d;
 			VectorSubtract (p->v.origin, spot, d);
+			if (duel && fabsf (d[2]) > 200)
+				continue;
 			if (VectorLength (d) < closest)
 				closest = VectorLength (d), best = p;
 		}
-		if (!best || closest < 320)
+		if (!best || closest < 320 || (duel && closest > 1650))
 			continue;
 		trace_t tr = SV_Move (spot, mins, maxs, spot, MOVE_NORMAL, NULL);
 		if (tr.startsolid || tr.allsolid)
 			continue;
-		edict_t *ed = SpawnOne (type, spot, spot[1] < -1000 ? 90 : 270);
+		vec3_t dir;
+		VectorSubtract (best->v.origin, spot, dir);
+		edict_t *ed = SpawnOne (type, spot, duel ? atan2f (dir[1],dir[0]) * 180 / M_PI : spot[1] < -1000 ? 90 : 270);
 		if (!ed)
 			continue;
 		// Let walkmonster_start finish before acquisition. Calling

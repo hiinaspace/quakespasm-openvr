@@ -91,7 +91,8 @@ static struct
 {
 	qboolean active;
 	qboolean finale;
-	qboolean rig;
+	qboolean rig, duel;
+	edict_t *santa, *repair[2];
 	edict_t *palm;
 	struct
 	{
@@ -744,6 +745,7 @@ static void Titan_ShowLifts (int phase)
 }
 
 #include "titan_rig.inc"
+#include "titan_duel.inc"
 
 static void Titan_Frame (void)
 {
@@ -797,6 +799,8 @@ qboolean SV_Giant_Objective (obj_snapshot_t *o)
 {
 	if (!giant.finale || !SV_Giant_Active ())
 		return false;
+	if (giant.duel)
+		return Duel_Objective (o);
 	if (giant.rig)
 		return Rig_Objective (o);
 	for (int i = 0; i < NUM_WEAK; ++i)
@@ -860,7 +864,9 @@ void SV_Giant_Frame (void)
 		return;
 	if (giant.finale)
 	{
-		if (giant.rig)
+		if (giant.duel)
+			Duel_Frame ();
+		else if (giant.rig)
 			Rig_Frame ();
 		else
 			Titan_Frame ();
@@ -894,8 +900,9 @@ void SV_Giant_PlaceEntities (void)
 	if (strncmp (sv.name, "giant", 5))
 		return;
 	giant.rig = !strcmp (sv.name, "giant_rig");
-	giant.finale = giant.rig || !strcmp (sv.name, TITAN_MAP);
-	const char *model = giant.rig ? RIG_MODEL : giant.finale ? TITAN_MODEL : GIANT_MODEL;
+	giant.duel = !strcmp (sv.name, "giant_duel");
+	giant.finale = giant.duel || giant.rig || !strcmp (sv.name, TITAN_MAP);
+	const char *model = (giant.rig || giant.duel) ? RIG_MODEL : giant.finale ? TITAN_MODEL : GIANT_MODEL;
 	if (!Giant_LoadModel (model))
 		return;
 	if (giant.finale)
@@ -909,7 +916,7 @@ void SV_Giant_PlaceEntities (void)
 			if (count != lengths[i])
 				Host_Error ("Glacier Titan: invalid %s animation", prefixes[i]);
 		}
-		if (!giant.rig)
+		if (!giant.rig && !giant.duel)
 		{
 			Titan_ReadDecks (false);
 			for (int i = 0; i < TITAN_DECKS; ++i)
@@ -972,6 +979,8 @@ void SV_Giant_PlaceEntities (void)
 	giant.frame = giant.prev_frame = q_max (0, giant.script_first[0]);
 	Giant_StartFrame (giant.frame);
 	Giant_Place ();
+	if (giant.duel)
+		e->v.origin[0] = -1440;
 	SV_LinkEdict (e, false);
 	giant.world_time = -1;
 	Giant_UpdateWorld ();
@@ -981,7 +990,9 @@ void SV_Giant_PlaceEntities (void)
 		return;
 	}
 	Giant_SpawnWeakPoints ();
-	if (giant.finale)
+	if (giant.duel)
+		Duel_Init ();
+	else if (giant.finale)
 		Titan_WeakPoints (0);
 	else
 		Giant_UpdateWeakPoints ();
@@ -1001,7 +1012,8 @@ void SV_Giant_RestoreFinale (void)
 		giant.decks[i].ent = NULL;
 	for (int i = 0; i < NUM_WEAK; ++i)
 		giant.weak[i].ent = NULL;
-	if (!giant.rig)
+	giant.santa = giant.repair[0] = giant.repair[1] = NULL;
+	if (!giant.rig && !giant.duel)
 		Titan_ReadDecks (true);
 	for (int n = svs.maxclients + 1; n < qcvm->num_edicts; ++n)
 	{
@@ -1011,6 +1023,10 @@ void SV_Giant_RestoreFinale (void)
 		const char *classname = PR_GetString (e->v.classname);
 		if (!strcmp (classname, "glacier_titan"))
 			giant.ent = e;
+		else if (giant.duel && !strcmp (classname, "duel_santa"))
+			giant.santa = e;
+		else if (giant.duel && !strcmp (classname, "duel_repair"))
+			giant.repair[e->v.origin[1] > 0] = e;
 		else if (giant.rig && !strcmp (classname, "rig_palm"))
 			giant.palm = e;
 		else if (!strcmp (classname, "giant_weakpoint"))
@@ -1019,7 +1035,9 @@ void SV_Giant_RestoreFinale (void)
 					giant.weak[i].ent = e;
 	}
 	giant.active = giant.ent != NULL && (!giant.rig || giant.palm != NULL);
-	for (int i = 0; !giant.rig && i < TITAN_DECKS; ++i)
+	if (giant.duel)
+		giant.active = giant.active && giant.santa && giant.repair[0] && giant.repair[1];
+	for (int i = 0; !giant.rig && !giant.duel && i < TITAN_DECKS; ++i)
 		giant.active = giant.active && giant.decks[i].ent != NULL;
 	for (int i = 0; !giant.rig && i < NUM_WEAK; ++i)
 		giant.active = giant.active && giant.weak[i].ent != NULL;
@@ -1122,6 +1140,8 @@ static void SV_Giant_Info_f (void)
 	if (giant.rig)
 		Con_Printf ("rig: phase %.0f drill %.0f hand %.0f %.0f %.0f\n", giant.ent->v.frags, giant.ent->v.armorvalue,
 					giant.palm->v.origin[0], giant.palm->v.origin[1], giant.palm->v.origin[2]);
+	else if (giant.duel)
+		Con_Printf ("duel: stage %.0f Santa pose %.0f\n", giant.ent->v.frags, giant.santa->v.frame);
 	else if (giant.finale)
 	{
 		Con_Printf ("titan: phase %d\n", Titan_Phase ());

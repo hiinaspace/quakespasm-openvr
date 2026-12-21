@@ -711,6 +711,39 @@ byte *Mod_GenerateFestiveModel (const char *name, unsigned int *path_id, size_t 
 	for (size_t i = 0; i < countof (elf_recipes); ++i)
 		if (!strcmp (name, elf_recipes[i].name))
 			return Festive_Elf (&elf_recipes[i], path_id, generated_size);
+	// Fit the dressed standing pose (including the hat) to the rig Titan.
+	// Transform only this private generated copy, never the regular elves.
+	if (!strcmp (name, DUEL_SANTA))
+	{
+		byte *buf = Mod_GenerateFestiveModel (ELF_OGRE, path_id, generated_size);
+		mdl_layout_t l;
+		if (!buf)
+			return NULL;
+		if (!Festive_Layout (buf, *generated_size, &l) || !l.num_poses)
+		{
+			free (l.pose_at);
+			free (buf);
+			return NULL;
+		}
+		mdl_t *hdr = (mdl_t *)buf;
+		int lo = 255, hi = 0;
+		for (int i = 0; i < l.numverts; ++i)
+		{
+			int z = buf[l.pose_at[0] + 4*i + 2];
+			lo = q_min (lo, z);
+			hi = q_max (hi, z);
+		}
+		free (l.pose_at);
+		const float factor = 3200.f / (q_max (hi-lo, 1) * LittleFloat (hdr->scale[2]));
+		for (int i = 0; i < 3; ++i)
+		{
+			hdr->scale[i] = LittleFloat (factor * LittleFloat (hdr->scale[i]));
+			hdr->scale_origin[i] = LittleFloat (factor * LittleFloat (hdr->scale_origin[i]));
+		}
+		hdr->scale_origin[2] = LittleFloat (-lo * LittleFloat (hdr->scale[2]) - 1056.f);
+		hdr->boundingradius = LittleFloat (factor * LittleFloat (hdr->boundingradius));
+		return buf;
+	}
 	if (!strcmp (name, SEAL_BOLT))
 		return Festive_SealBolt (path_id, generated_size);
 	return NULL;
