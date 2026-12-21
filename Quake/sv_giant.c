@@ -91,6 +91,8 @@ static struct
 {
 	qboolean active;
 	qboolean finale;
+	qboolean rig;
+	edict_t *palm;
 	struct
 	{
 		edict_t *ent;
@@ -741,6 +743,8 @@ static void Titan_ShowLifts (int phase)
 	}
 }
 
+#include "titan_rig.inc"
+
 static void Titan_Frame (void)
 {
 	edict_t	 *boss = giant.ent;
@@ -793,6 +797,8 @@ qboolean SV_Giant_Objective (obj_snapshot_t *o)
 {
 	if (!giant.finale || !SV_Giant_Active ())
 		return false;
+	if (giant.rig)
+		return Rig_Objective (o);
 	for (int i = 0; i < NUM_WEAK; ++i)
 		if (!giant.weak[i].ent || giant.weak[i].ent->free)
 			return false;
@@ -854,7 +860,10 @@ void SV_Giant_Frame (void)
 		return;
 	if (giant.finale)
 	{
-		Titan_Frame ();
+		if (giant.rig)
+			Rig_Frame ();
+		else
+			Titan_Frame ();
 		return;
 	}
 	const float dt = (float)host_frametime;
@@ -884,8 +893,9 @@ void SV_Giant_PlaceEntities (void)
 {
 	if (strncmp (sv.name, "giant", 5))
 		return;
-	giant.finale = !strcmp (sv.name, TITAN_MAP);
-	const char *model = giant.finale ? TITAN_MODEL : GIANT_MODEL;
+	giant.rig = !strcmp (sv.name, "giant_rig");
+	giant.finale = giant.rig || !strcmp (sv.name, TITAN_MAP);
+	const char *model = giant.rig ? RIG_MODEL : giant.finale ? TITAN_MODEL : GIANT_MODEL;
 	if (!Giant_LoadModel (model))
 		return;
 	if (giant.finale)
@@ -899,10 +909,15 @@ void SV_Giant_PlaceEntities (void)
 			if (count != lengths[i])
 				Host_Error ("Glacier Titan: invalid %s animation", prefixes[i]);
 		}
-		Titan_ReadDecks (false);
-		for (int i = 0; i < TITAN_DECKS; ++i)
-			if (!giant.decks[i].ent)
-				Host_Error ("Glacier Titan: deck %d is missing", i);
+		if (!giant.rig)
+		{
+			Titan_ReadDecks (false);
+			for (int i = 0; i < TITAN_DECKS; ++i)
+				if (!giant.decks[i].ent)
+					Host_Error ("Glacier Titan: deck %d is missing", i);
+		}
+		else if (giant.numtris <= 143)
+			Host_Error ("Rig: incompatible Titan mesh");
 		SV_Precache_Sound ("titan/charge.wav");
 		SV_Precache_Sound ("titan/strike.wav");
 		SV_Precache_Sound ("misc/r_tele1.wav");
@@ -960,6 +975,11 @@ void SV_Giant_PlaceEntities (void)
 	SV_LinkEdict (e, false);
 	giant.world_time = -1;
 	Giant_UpdateWorld ();
+	if (giant.rig)
+	{
+		Rig_Init ();
+		return;
+	}
 	Giant_SpawnWeakPoints ();
 	if (giant.finale)
 		Titan_WeakPoints (0);
@@ -976,11 +996,13 @@ void SV_Giant_RestoreFinale (void)
 	if (!giant.finale || !giant.active)
 		return;
 	giant.ent = NULL;
+	giant.palm = NULL;
 	for (int i = 0; i < TITAN_DECKS; ++i)
 		giant.decks[i].ent = NULL;
 	for (int i = 0; i < NUM_WEAK; ++i)
 		giant.weak[i].ent = NULL;
-	Titan_ReadDecks (true);
+	if (!giant.rig)
+		Titan_ReadDecks (true);
 	for (int n = svs.maxclients + 1; n < qcvm->num_edicts; ++n)
 	{
 		edict_t *e = EDICT_NUM (n);
@@ -989,15 +1011,17 @@ void SV_Giant_RestoreFinale (void)
 		const char *classname = PR_GetString (e->v.classname);
 		if (!strcmp (classname, "glacier_titan"))
 			giant.ent = e;
+		else if (giant.rig && !strcmp (classname, "rig_palm"))
+			giant.palm = e;
 		else if (!strcmp (classname, "giant_weakpoint"))
 			for (int i = 0; i < NUM_WEAK; ++i)
 				if (!strcmp (PR_GetString (e->v.targetname), titan_lock_tags[i]))
 					giant.weak[i].ent = e;
 	}
-	giant.active = giant.ent != NULL;
-	for (int i = 0; i < TITAN_DECKS; ++i)
+	giant.active = giant.ent != NULL && (!giant.rig || giant.palm != NULL);
+	for (int i = 0; !giant.rig && i < TITAN_DECKS; ++i)
 		giant.active = giant.active && giant.decks[i].ent != NULL;
-	for (int i = 0; i < NUM_WEAK; ++i)
+	for (int i = 0; !giant.rig && i < NUM_WEAK; ++i)
 		giant.active = giant.active && giant.weak[i].ent != NULL;
 	if (!giant.active)
 	{
@@ -1095,7 +1119,10 @@ static void SV_Giant_Info_f (void)
 			Con_Printf (
 				"giant: weak %s at %.0f %.0f %.0f hits %d\n", giant.finale ? titan_names[w] : giant_weak_spots[w].name, giant.weak[w].ent->v.origin[0],
 				giant.weak[w].ent->v.origin[1], giant.weak[w].ent->v.origin[2], giant.weak[w].hits);
-	if (giant.finale)
+	if (giant.rig)
+		Con_Printf ("rig: phase %.0f drill %.0f hand %.0f %.0f %.0f\n", giant.ent->v.frags, giant.ent->v.armorvalue,
+					giant.palm->v.origin[0], giant.palm->v.origin[1], giant.palm->v.origin[2]);
+	else if (giant.finale)
 	{
 		Con_Printf ("titan: phase %d\n", Titan_Phase ());
 		for (int i = 0; i < TITAN_DECKS; ++i)
@@ -1108,7 +1135,7 @@ done:
 	PR_SwitchQCVM (NULL);
 }
 
-/* giant_aim <weak point number | -1 for the chest>: turns player 1 to face it (for tests and pictures). */
+/* giant_aim <target> [client slot]: turns a player to face it (for tests and pictures). */
 static void SV_Giant_Aim_f (void)
 {
 	if (!sv.active)
@@ -1118,24 +1145,34 @@ static void SV_Giant_Aim_f (void)
 		goto done;
 	const int w = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) : -1;
 	vec3_t	  target;
-	if (w >= 0 && w < NUM_WEAK && giant.weak[w].ent)
+	if (giant.rig && w == 0)
+		VectorCopy (giant.palm->v.origin, target);
+	else if (giant.rig && w == 1)
+	{
+		const vec3_t receiver = RIG_RECEIVER;
+		VectorCopy (receiver, target);
+	}
+	else if (w >= 0 && w < NUM_WEAK && giant.weak[w].ent)
 		VectorCopy (giant.weak[w].ent->v.origin, target);
 	else
 	{
 		VectorCopy (giant.ent->v.origin, target);
 		target[2] += giant.ent->v.mins[2] + 0.6f * (giant.ent->v.maxs[2] - giant.ent->v.mins[2]);
 	}
-	edict_t *p = EDICT_NUM (1);
+	const int slot = Cmd_Argc () > 2 ? atoi (Cmd_Argv (2)) : 1;
+	if (slot < 1 || slot > svs.maxclients)
+		goto done;
+	edict_t *p = EDICT_NUM (slot);
 	vec3_t	 eye, d, ang;
 	VectorAdd (p->v.origin, p->v.view_ofs, eye);
 	VectorSubtract (target, eye, d);
 	VectorAngles (d, NULL, ang);
-	client_t *client = &svs.clients[0];
+	client_t *client = &svs.clients[slot - 1];
 	if (!client->active || !client->spawned || client->message.cursize + 7 > client->message.maxsize)
 		goto done;
 	// Send the view angles directly. Player physics rewrites the model's
 	// pitch before fixangle is serialized.
-	if (cls.state == ca_connected && cl.viewentity == 1)
+	if (cls.state == ca_connected && cl.viewentity == slot)
 		V_StopPitchDrift ();
 	MSG_WriteByte (&client->message, svc_setangle);
 	for (int axis = 0; axis < 3; ++axis)

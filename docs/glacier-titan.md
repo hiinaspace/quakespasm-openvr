@@ -79,3 +79,38 @@ gdb -batch -x tests/glacier-titan.gdb --args build-drg/vkquake \
 
 The check covers pulse damage, the locked first jump, shotgun damage,
 fastload, landing on all six moving decks, phase gates, and victory.
+
+## Rig the Titan (standalone greybox)
+
+Run `tests/play-rig.sh` with a built `build-drg/vkquake` and a local
+`run/id1/pak0.pak`. The launcher generates the separate `giant_rig` BSP,
+model and skins using uv and the lab qbsp tool. F2 restarts this map.
+The hub still goes to `giant_glacier`. For LAN play, generate the assets on
+each machine, start the same build on the server with `+coop 1 +deathmatch 0
++terrain_escape 1 +map giant_rig` and connect with the same game data.
+
+1. Select grapple with 9. Hold fire on the purple disk in the open palm.
+   Ride close enough to hear the catch. Turn toward the striped winch while
+   still holding. Release and fire again at the winch. A teammate can also
+   connect this end. A missed return leaves the hand attached.
+2. Watch for the Christmas lights and guard the drill for 16 powered seconds.
+   Switch to the double shotgun with 3. Knights near the pad drain integrity,
+   as do the Titan's blows. Standing on the green cross pad behind the winch
+   repairs the drill. A stall pauses progress until there is power again.
+3. Falls land on a recovery floor. Hook the gallery or use the two stairways.
+   The test ends with the first takedown. No terrain or additional boss phases.
+
+`terrain_director 0` disables the knight waves for traversal practice.
+On this fixed map the director uses authored approaches and the stock knight
+spawn function. It sends up to one knight per living player per wave, up
+to four per wave and six alive, with fewer enemies and longer gaps solo.
+The map uses ordinary entity updates and the objective snapshot. The
+client reconstructs a decorative light string from the relay skin and
+position. There is no rope simulation.
+
+Use `nix develop -c bash tests/rig-solo.sh` and
+`nix develop -c bash tests/rig-loopback.sh` with Vulkan and headless sway.
+These drive aim and inputs and reposition players for repeatable views.
+The solo probe disables waves and speeds up missed strikes to test repair.
+The dedicated test requires player one to ride and player two to hook
+the winch and checks that both clients receive victory.

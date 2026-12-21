@@ -3054,3 +3054,66 @@ void SV_Director_Init (void)
 	Cmd_AddCommand ("director_goto", Director_Goto_f);
 	Cmd_AddCommand ("director_kill", Director_Kill_f);
 }
+
+// A fixed BSP has no terrain walk grid. Use the same monster factory with
+// two authored approaches, a live cap and a short grace zone at each door.
+void SV_Director_RigRaid (int players)
+{
+	if (!terrain_director.value)
+		return;
+	int type = 0;
+	while (type < NUM_TYPES && strcmp (dtypes[type].classname, "monster_knight"))
+		++type;
+	if (type == NUM_TYPES)
+		return;
+	static const vec3_t doors[] = {{1632,-2304,544},{1648,512,544},{1920,-2256,544},{1940,768,544}};
+	if (!players)
+	{
+		const float total = pr_global_struct->total_monsters;
+		edict_t *ed = SpawnOne (type, doors[0], 90);
+		if (ed)
+			ED_Free (ed);
+		pr_global_struct->total_monsters = total;
+		return;
+	}
+	int alive = 0;
+	for (int i = svs.maxclients+1; i < qcvm->num_edicts; ++i)
+	{
+		const edict_t *ed = EDICT_NUM (i);
+		if (!ed->free && ed->v.health > 0 && ((int)ed->v.flags & FL_MONSTER))
+			++alive;
+	}
+	int budget = q_min (players, q_min (6, 2*players) - alive), made = 0;
+	for (int i = 0; i < countof (doors) && made < budget; ++i)
+	{
+		const int side = (i + ((int)qcvm->time & 1)) % countof (doors);
+		vec3_t spot, mins, maxs;
+		VectorCopy (doors[side], spot);
+		VectorCopy (dtypes[type].mins, mins);
+		VectorCopy (dtypes[type].maxs, maxs);
+		edict_t *best = NULL;
+		float closest = 1e9f;
+		for (int c = 0; c < svs.maxclients; ++c)
+		{
+			edict_t *p = svs.clients[c].edict;
+			if (!svs.clients[c].spawned || !p || p->free || p->v.health <= 0)
+				continue;
+			vec3_t d;
+			VectorSubtract (p->v.origin, spot, d);
+			if (VectorLength (d) < closest)
+				closest = VectorLength (d), best = p;
+		}
+		if (!best || closest < 320)
+			continue;
+		trace_t tr = SV_Move (spot, mins, maxs, spot, MOVE_NORMAL, NULL);
+		if (tr.startsolid || tr.allsolid)
+			continue;
+		edict_t *ed = SpawnOne (type, spot, spot[1] < -1000 ? 90 : 270);
+		if (!ed)
+			continue;
+		// Let walkmonster_start finish before acquisition. Calling
+		// FoundTarget immediately replaces its scheduled initialization.
+		++made;
+	}
+	Con_Printf ("rig: raid players %d spawned %d alive %d\n", players, made, alive);
+}

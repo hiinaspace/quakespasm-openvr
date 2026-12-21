@@ -430,6 +430,11 @@ typedef struct
 	int	  tri;
 	float u, v, side;
 } giant_attach_t;
+#define RIG_MODEL "progs/titan/rig.mdl"
+#define RIG_RIDER_OFFSET {72, 0, -96}
+#define RIG_RECEIVER {1000, -696, 736}
+void SV_Giant_RigHook (struct edict_s *player, const float *anchor, qboolean on_giant);
+void SV_Director_RigRaid (int players);
 void SV_Giant_Init (void);
 void SV_Giant_NewMap (void);
 void SV_Giant_PlaceEntities (void);

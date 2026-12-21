@@ -573,6 +573,7 @@ static void Grapple_HookFrame (int num, ws_player_t *p)
 		for (int a = 0; a < 3; ++a)
 			p->anchor_vel[a] = dt > 0 ? (now[a] - p->anchor[a]) / dt : 0;
 		VectorCopy (now, p->anchor);
+		SV_Giant_RigHook (player, now, true);
 		VectorCopy (now, hook->v.origin);
 		SV_LinkEdict (hook, false);
 		return;
@@ -617,6 +618,8 @@ static int Grapple_Sweep (edict_t *player, ws_player_t *p, edict_t *hook, vec3_t
 		}
 		VectorCopy (tr.endpos, hook->v.origin);
 		VectorCopy (tr.endpos, p->anchor);
+		if (tr.ent == qcvm->edicts)
+			SV_Giant_RigHook (player, tr.endpos, false);
 		p->hook_state = 2;
 		SV_LinkEdict (hook, false);
 		SV_StartSound (hook, NULL, CHAN_AUTO, "weapons/tink1.wav", 255, ATTN_NORM);
@@ -638,6 +641,13 @@ static void Grapple_Pull (edict_t *player, ws_player_t *p)
 	vec3_t eye, to;
 	VectorAdd (player->v.origin, player->v.view_ofs, eye);
 	VectorSubtract (p->anchor, eye, to);
+	// Leave room for the rider to look back under the curled fingers.
+	// The cable still ends on the actual animated surface.
+	if (p->on_giant && !strcmp (sv.name, "giant_rig"))
+	{
+		const vec3_t offset = RIG_RIDER_OFFSET;
+		VectorAdd (to, offset, to);
+	}
 	const float dist = VectorNormalize (to);
 	player->v.flags = (int)player->v.flags & ~FL_ONGROUND;
 	if (dist > 48.0f)

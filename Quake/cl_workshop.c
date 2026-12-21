@@ -142,15 +142,21 @@ static void LightStringStart (int owner, vec3_t start)
 static void AddLightString (const entity_t *hook, int owner, int which)
 {
 	vec3_t start, end, span;
-	LightStringStart (owner, start);
+	if (owner)
+		LightStringStart (owner, start);
+	else
+	{
+		const vec3_t receiver = RIG_RECEIVER;
+		VectorCopy (receiver, start);
+	}
 	VectorCopy (hook->origin, end);
 	VectorSubtract (end, start, span);
 	const float length = VectorLength (span);
 	if (length < 8.0f)
 		return;
 	qmodel_t   *bulb = WS_ClientModel (BULB_MODEL);
-	const int	count = q_min ((int)(length / 14.0f), 96); // temporary entities are shared with props and beams
-	const float sag = q_min (length * 0.04f, 20.0f); // a little slack between the hands and the hook
+	const int	count = owner ? q_min ((int)(length / 14.0f), 96) : 36; // temporary entities are shared with props and beams
+	const float sag = owner ? q_min (length * 0.04f, 20.0f) : 75.f; // a little slack between the hands and the hook
 	for (int i = 1; i <= count && bulb; ++i)
 	{
 		const float t = (float)i / (float)(count + 1);
@@ -164,7 +170,7 @@ static void AddLightString (const entity_t *hook, int owner, int which)
 		// bulbs are a few units tall: farther down the string they are drawn bigger so it still reads
 		vec3_t to_eye;
 		VectorSubtract (ent->origin, r_refdef.vieworg, to_eye);
-		ent->netstate.scale = ENTSCALE_ENCODE (CLAMP (1.0f, VectorLength (to_eye) / 160.0f, 3.0f));
+		ent->netstate.scale = ENTSCALE_ENCODE (owner ? CLAMP (1.0f, VectorLength (to_eye) / 160.0f, 3.0f) : 9.f);
 		ent->angles[1] = (float)(i * 47 % 360);
 		ent->angles[0] = 180.0f; // hanging down from the wire
 	}
@@ -192,6 +198,21 @@ static void AddLightStrings (void)
 	if (!hook)
 		return;
 	int which = 0;
+	// The rig relay's second skin marks a ratcheted team cable. Ordinary
+	// entity updates carry both pose and state, including for late joiners.
+	if (!strcmp (cl.mapname, "giant_rig"))
+	{
+		qmodel_t *relay = WS_ClientModel ("progs/titan/relay.mdl");
+		for (int i = 1; relay && i < cl.num_entities; ++i)
+		{
+			const entity_t *e = &cl.entities[i];
+			if (e->model == relay && e->msgtime == cl.mtime[0] && e->skinnum == 1)
+			{
+				AddLightString (e, 0, which++);
+				break;
+			}
+		}
+	}
 	for (int i = 1; i < cl.num_entities && which < 8; ++i)
 	{
 		const entity_t *ent = &cl.entities[i];

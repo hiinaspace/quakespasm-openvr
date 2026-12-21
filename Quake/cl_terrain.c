@@ -548,8 +548,30 @@ void CL_Objective_DrawLine (cb_context_t *cbx)
 	if (!l)
 		return;
 	GL_SetCanvas (cbx, CANVAS_MENU);
-	Draw_SetOpacity (0.8f);
 	int x = (320 - l * 8) / 2;
+	if (!strcmp (cl.mapname, "giant_rig"))
+	{
+		Draw_Fill (cbx, x - 2, 183, l * 8 + 4, 14, 0, .85f);
+		// Once on the hand the next target is behind and below the rider.
+		// Keep the view entirely player-controlled.
+		if (cl_obj.num_targets && cl_obj.targets[0].type == OBJ_TARGET_LIFT)
+		{
+			vec3_t delta, forward, right, up;
+			AngleVectors (cl.viewangles, forward, right, up);
+			VectorSubtract (cl_obj.targets[0].pos, r_refdef.vieworg, delta);
+			VectorNormalize (delta);
+			const float side = DotProduct (delta, right), high = DotProduct (delta, up);
+			if (DotProduct (delta, forward) < .96f)
+			{
+				const char *hint = fabsf (side) > fabsf (high) ? (side > 0 ? "TURN RIGHT" : "TURN LEFT") :
+								   (high > 0 ? "LOOK UP" : "LOOK DOWN");
+				Draw_Fill (cbx, 116, 167, 88, 12, 0, .8f);
+				Draw_String (cbx, 160 - 4*(int)strlen (hint), 169, hint);
+			}
+		}
+	}
+	else
+		Draw_SetOpacity (0.8f);
 	for (int j = 0; j < l; ++j, x += 8)
 		Draw_Character (cbx, x, 200 - 14, (unsigned char)text[j]);
 	Draw_SetOpacity (1.0f);
