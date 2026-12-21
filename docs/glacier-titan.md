@@ -119,8 +119,8 @@ the winch and checks that both clients receive victory.
 
 Use the same local run/id1 and engine build as giant_rig. Run
 `tests/play-duel.sh` to generate the separate BSP, scaled Titan and two
-sprites. Each machine needs its own pak0.pak. The engine builds the giant
-festive ogre from that local data when the map loads. Use the same build
+sprites. Each machine needs its own pak0.pak. The launcher bakes the armored
+Santa from local ogre motion and the Titan from its glTF source. Use the same build
 and generated files on all peers. For the dedicated server use
 `+coop 1 +deathmatch 0 +terrain_escape 1 +map giant_duel`.
 
@@ -139,3 +139,20 @@ The local Vulkan tests use scripted positioning and aiming. Run
 stall, raid, grapple and victory. It uses god mode and accelerates waits.
 `nix develop -c bash tests/duel-loopback.sh` checks two independent
 shooters, a two-knight raid, repair and a forced finish on both clients.
+
+### Duel art sources
+
+The duel launcher needs NumPy and Pillow through uv. Generated MDLs and
+textures stay in run/id1/progs/titan. Keep the original Glacier and rig
+models separate. Santa uses new hard-surface geometry driven by vertex
+landmarks from the local Quake ogre. The layout is nine idle poses, fourteen
+swing poses and five impact poses. The Titan keeps its original rig and skin.
+Its body braces during the jab and has three additional recoil frames.
+
+The four upper-arm and forearm direction tracks in tools/giant/duel_motion.json
+come from UnarmedAttackR2 and UnarmedGetHitF1 in Explosive LLC's
+[RPG Animations GLB FREE](https://store.godotengine.org/asset/explosive-llc/rpg-character-animations-pack-free/).
+Include [the MIT notice](../tools/giant/duel_motion.LICENSE) with derived builds.
+To resample from the original Unarmed.glb, use
+`uv run --no-project --with numpy --with pillow python tools/giant/sample_duel.py /path/to/Unarmed.glb`.
+The baked poses keep the target's bind twist and use authored torso movement.

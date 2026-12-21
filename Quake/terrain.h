@@ -430,7 +430,7 @@ typedef struct
 	int	  tri;
 	float u, v, side;
 } giant_attach_t;
-#define DUEL_SANTA "progs/workshop/santa_mech.mdl"
+#define DUEL_SANTA "progs/titan/santa.mdl"
 #define RIG_MODEL "progs/titan/rig.mdl"
 #define RIG_RIDER_OFFSET {72, 0, -96}
 #define RIG_RECEIVER {1000, -696, 736}

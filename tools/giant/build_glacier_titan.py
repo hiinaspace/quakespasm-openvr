@@ -93,7 +93,7 @@ def axis_rotation(axis, degrees):
     return quat_matrix(q)
 
 
-def skin_poses(positions, nodes, joints, joint_ids, weights, inverse_bind):
+def skin_poses(positions, nodes, joints, joint_ids, weights, inverse_bind, duel=None):
     # Rig moves in glTF axes (+X forward, +Y up, +Z lateral). Convert
     # these world-space directions to each joint's bind axes for posing.
     rest_local = []
@@ -130,6 +130,8 @@ def skin_poses(positions, nodes, joints, joint_ids, weights, inverse_bind):
         "fall": [(3,0,2,8,5,-.01), (9,2,-9,6,11,-.035),
                  (18,4,-18,4,17,-.065), (30,6,-27,2,24,-.125)],
     }
+    if duel:
+        sequences["recoil"] = [(-14,-11,0,0,-12,-.02),(-9,-7,0,0,-7,-.03),(-3,0,0,0,-2,0)]
     for prefix, keys in sequences.items():
         for frame, (pitch, yaw, swing, elbow, chin, drop) in enumerate(keys, start=1):
             local = [m.copy() for m in rest_local]
@@ -146,6 +148,23 @@ def skin_poses(positions, nodes, joints, joint_ids, weights, inverse_bind):
                 turn(side + "ForeArm", 2, elbow)
             i = names["Spine"]
             local[i][:3, 3] += np.linalg.solve(rest[parents[i], :3, :3], (0, drop, 0))
+            if duel and prefix in duel:
+                # Swing each bone toward a sampled world direction. Retain
+                # the Titan bind twist, planted feet and authored torso keys.
+                for k, (side, bone, child) in enumerate(
+                        (s,b,c) for s in ("Left","Right") for b,c in (("Arm","ForeArm"),("ForeArm","Hand"))):
+                    world = hierarchy(local)
+                    j = names[side+bone]
+                    u = world[names[side+child],:3,3] - world[j,:3,3]
+                    u /= np.linalg.norm(u)
+                    v = np.array(duel[prefix][frame-1][k])
+                    v[2] *= np.sign(rest[names["LeftArm"],2,3] - rest[names["RightArm"],2,3])
+                    v = .85*v + .15*u
+                    v /= np.linalg.norm(v)
+                    x,y,z = np.cross(u,v)
+                    skew = np.array([[0,-z,y],[z,0,-x],[-y,x,0]])
+                    swing_matrix = np.eye(3) + skew + skew@skew / max(1e-6,1+u@v)
+                    local[j][:3,:3] = np.linalg.solve(world[parents[j],:3,:3], swing_matrix @ world[j,:3,:3])
             transforms = hierarchy(local)[joints] @ inverse_bind
             points = (np.einsum("nkij,nj->nki", transforms[joint_ids], homogeneous) * weights[:, :, None]).sum(axis=1)
             # Preserve winding while mapping left and up to Quake Y and Z.

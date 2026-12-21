@@ -56,6 +56,7 @@ send screenshot
 send 'setpos 1952 -1820 615 0 180 0;noclip'
 waitfor 'repaired 0'
 waitfor 'exposed back'
+sleep 1
 shoot 4 -3060 128 2086
 waitfor 'Santa wins'
 send "developer 1;setpos 0 -2810 1350 0 270 0;noclip;impulse 71"

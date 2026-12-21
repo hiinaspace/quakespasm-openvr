@@ -902,7 +902,7 @@ void SV_Giant_PlaceEntities (void)
 	giant.rig = !strcmp (sv.name, "giant_rig");
 	giant.duel = !strcmp (sv.name, "giant_duel");
 	giant.finale = giant.duel || giant.rig || !strcmp (sv.name, TITAN_MAP);
-	const char *model = (giant.rig || giant.duel) ? RIG_MODEL : giant.finale ? TITAN_MODEL : GIANT_MODEL;
+	const char *model = giant.duel ? "progs/titan/duel.mdl" : giant.rig ? RIG_MODEL : giant.finale ? TITAN_MODEL : GIANT_MODEL;
 	if (!Giant_LoadModel (model))
 		return;
 	if (giant.finale)
@@ -991,7 +991,12 @@ void SV_Giant_PlaceEntities (void)
 	}
 	Giant_SpawnWeakPoints ();
 	if (giant.duel)
+	{
+		int count;
+		if (Giant_FindFrames ("recoil", &count) != giant.titan_frames[3]+4 || count != 3)
+			Host_Error ("Rebuild the Titan duel poses");
 		Duel_Init ();
+	}
 	else if (giant.finale)
 		Titan_WeakPoints (0);
 	else

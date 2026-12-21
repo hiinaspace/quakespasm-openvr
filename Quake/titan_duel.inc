@@ -10,6 +10,38 @@ static const vec3_t duel_mounts[] = {
 	{100,-720,710}, {100,720,710}, {0,-1540,1840}, {0,1540,1840}, {-760,0,2220}
 };
 
+static void Duel_Burst (vec3_t p, qboolean debris)
+{
+	if (sv.datagram.maxsize - sv.datagram.cursize >= 16)
+	{
+		MSG_WriteByte (&sv.datagram, svc_temp_entity);
+		MSG_WriteByte (&sv.datagram, TE_EXPLOSION);
+		for (int a = 0; a < 3; a++)
+			MSG_WriteCoord (&sv.datagram, p[a], sv.protocolflags);
+	}
+	vec3_t up = {0,0,12};
+	SV_StartParticle (p, up, 232, 200);
+	dfunction_t *remove = ED_FindFunction ("SUB_Remove");
+	for (int i = 0; debris && remove && i < 4; i++)
+	{
+		edict_t *e = ED_Alloc ();
+		e->v.classname = PR_SetEngineString ("duel_fragment");
+		e->v.model = PR_SetEngineString (TITAN_LOCK);
+		e->v.modelindex = SV_ModelIndex (TITAN_LOCK);
+		e->v.skin = 1;
+		e->v.movetype = MOVETYPE_TOSS;
+		VectorCopy (p, e->v.origin);
+		e->v.velocity[0] = i & 1 ? 310 : -310;
+		e->v.velocity[1] = i & 2 ? 410 : -410;
+		e->v.velocity[2] = 270 + 90*i;
+		e->v.avelocity[0] = 275;
+		e->v.avelocity[1] = 135 + 70*i;
+		e->v.think = remove - qcvm->functions;
+		e->v.nextthink = qcvm->time + 1.4f;
+		SV_LinkEdict (e, false);
+	}
+}
+
 static void Duel_Init (void)
 {
 	SV_Precache_Model (DUEL_SANTA);
@@ -116,9 +148,15 @@ static void Duel_Animate (float now)
 	int pose = (int)(now/.55f)%9;
 	// Stock swing1..14. The saw crosses the centre on swing5 and swing13.
 	if (stage == DUEL_SWING)
-		pose = 33 + CLAMP (0, (int)((2.f-left)/.4f), 4);
-	else if (stage == DUEL_OPEN && left > 5.4f)
-		pose = 38 + CLAMP (0, (int)((9.f-left)/.4f), 8);
+		pose = 9 + CLAMP (0, (int)((2.f-left)/.4f), 4);
+	else if (stage == DUEL_OPEN)
+	{
+		float elapsed = 9.f - left;
+		if (elapsed < 3.6f)
+			pose = 14 + CLAMP (0, (int)(elapsed/.4f), 8);
+		if (elapsed < 1.35f)
+			frame = giant.titan_frames[3] + 4 + CLAMP (0, (int)(elapsed/.45f), 2);
+	}
 	else if (stage == DUEL_COUNTER)
 		frame = giant.titan_frames[1] + CLAMP (0, (int)((2.f-left)/.66f), 2);
 	else if (stage == DUEL_READY && left > 2.65f)
@@ -126,21 +164,24 @@ static void Duel_Animate (float now)
 	else if (stage == DUEL_DOWN)
 		frame = giant.titan_frames[3] + CLAMP (0, (int)(-left/.45f), 3);
 	if (stage == DUEL_STALL)
-		pose = 40;
+		pose = 25;
+	else if (stage == DUEL_READY && left > 2.65f)
+		pose = left > 3.55f ? 0 : 23 + CLAMP (0, (int)((3.55f-left)/.18f), 4);
 	if (s->v.frame != pose)
 	{
 		s->oldframe = s->v.frame;
 		s->oldthinktime = now;
 		s->v.frame = pose;
-		s->v.nextthink = now + .4f;
+		s->v.nextthink = now + (pose >= 23 ? .18f : .4f);
 	}
-	// Drive the strike into Santa, then recover before the next shot.
-	// The body and all grapple anchors translate together.
-	float reach = 0;
-	if (stage == DUEL_READY && left > 2.65f)
-		reach = sinf ((4.f-left) * M_PI / 1.35f);
-	boss->v.origin[0] = -1440 + 1190 * reach;
-	SV_LinkEdict (boss, false);
+	// The lunge is baked into the upper body. Time the impact to full
+	// extension, after the charge has blended into the first strike.
+	if (frame == giant.titan_frames[2] + 1 && giant.frame != frame)
+	{
+		vec3_t impact = {780, -470, 1960};
+		Duel_Burst (impact, false);
+		SV_StartSound (boss, NULL, 0, "titan/strike.wav", 255, 0);
+	}
 	if (frame != giant.frame)
 		Giant_StartFrame (frame);
 	giant.world_time = -1;
@@ -153,7 +194,7 @@ static void Duel_Animate (float now)
 		if (!live && e->v.modelindex)
 		{
 			Con_Printf ("duel: socket %d broken\n", i);
-			SV_StartParticle (e->v.origin, vec3_origin, 144, 96);
+			Duel_Burst (e->v.origin, true);
 			SV_StartSound (e, NULL, 0, "hknight/pain1.wav", 255, 0);
 		}
 		// A bright concentric reticle separates vulnerable sockets from
@@ -241,6 +282,10 @@ static void Duel_Frame (void)
 			boss->v.frags = DUEL_OPEN;
 			boss->v.armorvalue = Duel_Bank ();
 			boss->v.ltime = now + 9;
+			{
+				vec3_t impact = {-970, -420, 1890};
+				Duel_Burst (impact, false);
+			}
 			Con_Printf ("duel: exposed %s\n", duel_banks[(int)boss->v.armorvalue]);
 			SV_StartSound (boss, NULL, 0, "titan/strike.wav", 255, 0);
 			break;
@@ -253,7 +298,6 @@ static void Duel_Frame (void)
 			giant.repair[giant.repair[0]->v.health > 0 ? 1 : 0]->v.health = 2;
 			boss->v.frags = DUEL_READY;
 			boss->v.ltime = now + 4;
-			SV_StartSound (boss, NULL, 0, "titan/strike.wav", 255, 0);
 			break;
 		}
 	}

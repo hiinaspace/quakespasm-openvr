@@ -42,6 +42,9 @@ if name == "giant_duel":
     parts[0] = parts[0].replace("Rig the Titan", "Clash at the North Pole")
     arena(parts, box, entity)
     duel_sprites(target.parent)
+    from duel_models import titan, santa
+    titan(target.parent)
+    santa(target.parent, game)
 else:
     # Fixed arena with a recovery floor, two stairways and room for the fall.
     box(-2560,-2560,-64,3072,2560,0,tex="ice",scale=4)
