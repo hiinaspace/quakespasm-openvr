@@ -125,6 +125,10 @@ static int		hub_lift_edict;
 static int		hub_lift_state;
 static vec3_t	hub_lift_delta;
 static double	hub_lift_depart_at;
+static double	hub_lift_cooldown_until;
+static qboolean hub_lift_has_onboard;
+static vec3_t	hub_lift_onboard_local;
+static qboolean hub_lift_onboard_pressed;
 static int		hub_lift_num_btns;
 static struct
 {
@@ -518,6 +522,16 @@ static void Hub_UpdateTitanReveal (void)
 		ent->v.modelindex = open ? hub_titan_glow_models[i] : 0;
 		SV_LinkEdict (ent, false);
 	}
+	for (int p = 0; p < hub_num_portals; ++p)
+	{
+		if (hub_table[hub_portals[p].entry].action != Hub_Titan)
+			continue;
+		edict_t *portal = EDICT_NUM (hub_portals[p].edict);
+		if (portal->free)
+			continue;
+		portal->v.solid = open ? SOLID_TRIGGER : SOLID_NOT;
+		SV_LinkEdict (portal, false);
+	}
 	if (switched)
 		PR_SwitchQCVM (NULL);
 	if (hub_num_portals || hub_titan_num_glow)
@@ -546,6 +560,10 @@ static void Hub_InitLift (void)
 	hub_lift_state = HUB_LIFT_TOP;
 	VectorCopy (vec3_origin, hub_lift_delta);
 	hub_lift_depart_at = 0;
+	hub_lift_cooldown_until = 0;
+	hub_lift_has_onboard = false;
+	VectorCopy (vec3_origin, hub_lift_onboard_local);
+	hub_lift_onboard_pressed = false;
 	hub_lift_num_btns = 0;
 	qboolean has_top = false, has_bot = false;
 	vec3_t	 top_pos = {0, 0, 0}, bot_pos = {0, 0, 0};
@@ -569,6 +587,11 @@ static void Hub_InitLift (void)
 			VectorCopy (ent->v.origin, bot_pos);
 			has_bot = true;
 		}
+		else if (!strcmp (tname, "akira_lift_onboard"))
+		{
+			VectorCopy (ent->v.origin, hub_lift_onboard_local);
+			hub_lift_has_onboard = true;
+		}
 		else if (!strcmp (cls, "func_button") && !strcmp (Hub_FieldString (ent, "target"), "akira_lift") && hub_lift_num_btns < HUB_LIFT_MAX_BTNS)
 		{
 			hub_lift_btns[hub_lift_num_btns].edict = e;
@@ -585,6 +608,7 @@ static void Hub_InitLift (void)
 	VectorSubtract (bot_pos, top_pos, hub_lift_delta);
 	SV_Precache_Sound ("doors/hydro1.wav");
 	SV_Precache_Sound ("doors/hydro2.wav");
+	SV_Precache_Sound ("buttons/airbut1.wav");
 	edict_t *lift = EDICT_NUM (hub_lift_edict);
 	lift->v.movetype = MOVETYPE_PUSH;
 	lift->v.solid = SOLID_BSP;
@@ -592,8 +616,8 @@ static void Hub_InitLift (void)
 	lift->v.nextthink = 0;
 	lift->v.think = 0;
 	SV_LinkEdict (lift, false);
-	Con_Printf ("hub: diagonal Akira lift ready (edict %d, delta %.0f %.0f %.0f, %d buttons)\n", hub_lift_edict, hub_lift_delta[0], hub_lift_delta[1],
-				hub_lift_delta[2], hub_lift_num_btns);
+	Con_Printf ("hub: diagonal Akira lift ready (edict %d, delta %.0f %.0f %.0f, %d station buttons%s)\n", hub_lift_edict, hub_lift_delta[0],
+				hub_lift_delta[1], hub_lift_delta[2], hub_lift_num_btns, hub_lift_has_onboard ? " + onboard console" : "");
 }
 
 static void Hub_TriggerLift (qboolean with_delay)
@@ -653,6 +677,31 @@ static void Hub_UpdateLift (void)
 		hub_lift_btns[i].pressed = down;
 	}
 	const double now = Sys_DoubleTime ();
+	if (hub_lift_has_onboard)
+	{
+		vec3_t console_pos;
+		VectorAdd (lift->v.origin, hub_lift_onboard_local, console_pos);
+		qboolean touching = false;
+		for (int c = 0; c < svs.maxclients; ++c)
+		{
+			client_t *cl = &svs.clients[c];
+			if (!cl->active || !cl->spawned || !cl->edict || cl->edict->v.health <= 0)
+				continue;
+			const float *o = cl->edict->v.origin;
+			if (fabsf (o[0] - console_pos[0]) <= 40.0f && fabsf (o[1] - console_pos[1]) <= 44.0f && fabsf (o[2] - console_pos[2]) <= 56.0f)
+			{
+				touching = true;
+				break;
+			}
+		}
+		if (touching && !hub_lift_onboard_pressed && now >= hub_lift_cooldown_until &&
+			(hub_lift_state == HUB_LIFT_TOP || hub_lift_state == HUB_LIFT_BOTTOM))
+		{
+			SV_StartSound (lift, console_pos, 2, "buttons/airbut1.wav", 255, 1.0f);
+			Hub_TriggerLift (false);
+		}
+		hub_lift_onboard_pressed = touching;
+	}
 	if (hub_lift_state == HUB_LIFT_WAIT_DOWN && now >= hub_lift_depart_at)
 	{
 		hub_lift_state = HUB_LIFT_MOVING_DOWN;
@@ -680,6 +729,7 @@ static void Hub_UpdateLift (void)
 			SV_LinkEdict (lift, false);
 			SV_StartSound (lift, NULL, 2, "doors/hydro1.wav", 255, 1.0f);
 			hub_lift_state = (hub_lift_state == HUB_LIFT_MOVING_DOWN) ? HUB_LIFT_BOTTOM : HUB_LIFT_TOP;
+			hub_lift_cooldown_until = now + 1.5;
 		}
 		else
 		{

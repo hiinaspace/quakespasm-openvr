@@ -773,11 +773,45 @@ def tex_pad(accent, w=64, h=64):
     return img, mask
 
 
-# Intentionally NO u_s_titan / GLACIER TITAN sign in Workshop Hub v2 (the north gate is unlabeled & mysterious)
+def _mech_plate(base, *, rivets=True, seed=1, mask_border=None, fullbright=False, stripe=False, vent=False, frost=False):
+    def make(w=64, h=64):
+        r = np.random.default_rng(seed)
+        yy, xx = np.mgrid[0:h, 0:w]
+        edge = np.minimum.reduce([xx, w - 1 - xx, yy, h - 1 - yy])
+        img = canvas(w, h, base).astype(float)
+        n = r.normal(size=(h, w))
+        if stripe:
+            img[((xx + yy) // 13) % 2 == 0] = [232, 158, 40]
+        if vent:
+            img[(yy % 8 < 4) & (xx > 8) & (xx < w - 8)] *= 0.24
+        img *= (0.98 + 0.06 * n + 0.08 * np.cos(yy / 14.0) + 0.02 * np.sin(xx * 1.6))[:, :, None]
+        if not fullbright:
+            img[edge < 3] *= 0.48
+            img[(edge == 3) | (edge == 8)] *= 1.24
+        if rivets:
+            riv = (np.minimum(xx, w - 1 - xx) - 7) ** 2 + (np.minimum(yy, h - 1 - yy) - 7) ** 2 < 9
+            img[riv] = [118, 112, 102]
+            img[riv & (yy % 49 <= 7)] = [196, 186, 160]
+        if frost:
+            img[:] = [116, 2, 2]
+            for angle in np.arange(6) * np.pi / 3:
+                u = (xx - 32) * np.cos(angle) + (yy - 32) * np.sin(angle)
+                v = (xx - 32) * np.sin(angle) - (yy - 32) * np.cos(angle)
+                img[(u > 0) & (u < 25) & ((np.abs(v) < 2.4) | ((np.abs(np.abs(v) - u + 12) < 2.1) & (u < 20)))] = [233, 232, 213]
+            img[np.hypot(xx - 32, yy - 32) < 4] = [233, 232, 213]
+        mask = None
+        if fullbright:
+            mask = np.zeros((h, w), dtype=bool)
+            b = mask_border or 4
+            img[b:h - b, b:w - b] = base
+            mask[b:h - b, b:w - b] = True
+            img[edge < b] = np.clip(np.array(base) * 0.25, 0, 255)
+        return np.clip(img, 0, 255).astype(int), mask
+    return make
+
+
+# Intentionally NO u_s_titan / GLACIER TITAN sign, and NO overhead drill bay signs in Workshop Hub v3
 SIGNS = [
-    ("s_easy", "EASY DRILL", (70, 210, 110)),
-    ("s_med", "MEDIUM DRILL", (240, 180, 50)),
-    ("s_hard", "HARD DRILL", (230, 50, 40)),
     ("s_lift", "PIT ELEVATOR", (255, 190, 90)),
 ]
 
@@ -797,6 +831,19 @@ TEXTURES = {
     "u_agartha": tex_agartha, "u_rune": tex_rune, "u_arune_on": tex_arune_on, "u_acryst": tex_acryst, "u_aglow": tex_aglow,
     "u_lamp": tex_lamp_amber, "u_flood": tex_flood, "u_redlamp": tex_redlamp,
     "u_rail": tex_rail, "u_brass": tex_brass, "u_bulbs": tex_bulbs, "u_tie": tex_tie, "u_cable": tex_cable,
+    # Baked static Santa Mech materials (names <= 11 chars; non-fullbright reds map to Quake palette 64..79!)
+    "u_m_red": _mech_plate((126, 2, 2), rivets=True, seed=201),
+    "u_m_wine": _mech_plate((76, 2, 2), rivets=True, seed=202),
+    "u_m_gold": _mech_plate((205, 134, 46), rivets=True, seed=203),
+    "u_m_iron": _mech_plate((52, 55, 61), rivets=True, seed=204),
+    "u_m_steel": _mech_plate((108, 114, 122), rivets=False, seed=205),
+    "u_m_white": _mech_plate((208, 204, 188), rivets=False, seed=206),
+    "u_m_stripe": _mech_plate((45, 43, 38), rivets=False, seed=207, stripe=True),
+    "u_m_vent": _mech_plate((102, 114, 117), rivets=True, seed=208, vent=True),
+    "u_m_frost": _mech_plate((116, 2, 2), rivets=False, seed=209, frost=True),
+    "u_m_lamp": _mech_plate((255, 146, 33), rivets=False, seed=210, fullbright=True, mask_border=2),
+    "u_m_eye": _mech_plate((255, 225, 136), rivets=False, seed=211, fullbright=True, mask_border=1),
+    "u_m_saw_r": _mech_plate((127, 0, 0), rivets=False, seed=212),
 }
 for _n, _c in (("easy", (100, 235, 165)), ("med", (255, 196, 68)), ("hard", (255, 36, 20)), ("titan", (170, 130, 255))):
     TEXTURES["u_pad_" + _n] = (lambda c=_c: tex_pad(c))

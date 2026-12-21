@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes and compiles Workshop Hub v2 ("Grand Quarry & Cabin Reveal"):
+"""Writes and compiles Workshop Hub v3 ("Grand Quarry, Baked Mech & Tiered Drills"):
 tests/maps/workhub.map (-> Misc/vq_pak/maps/workhub.bsp + .lit).
 
     uv run --with pillow --with numpy --with scipy python tools/utw_art/build_lobby.py [--out tests/maps/workhub.map] [--compile]
@@ -9,11 +9,15 @@ Layout (exact engine contract with Quake/sv_hub.c):
   - Act 1 — Classic cozy Santa's Workshop log cabin on the South Rim: X in [-540, 540], Y in [-2520, -1620], floor Z=+960.
   - Diagonal Akira Workshop Lift: func_wall "akira_lift" at X in [-200, 200], Y in [-1920, -1680], top flush Z=+960.
       info_notnull "akira_lift_top" at (0, -1800, 960), "akira_lift_bot" at (0, -360, 0) (delta = 0, +1440, -960).
-      Two func_buttons targeting "akira_lift" at cabin (204..236, -1820..-1788, 960..1012) and deck (204..236, -380..-348, 0..52).
+      Onboard glowing console inside akira_lift + info_notnull "akira_lift_onboard" at (166, -1800, 996).
+      Two recall func_buttons targeting "akira_lift" at cabin (204..236, -1968..-1936, 960..1012) and deck (212..244, -232..-200, 0..52).
   - Backup east cliffside stair descending from cabin east exit (X=540, Z=960) to SE staging deck apron (Z=0).
-  - Colossal Santa mech: info_notnull "hub_santa_mech" at (-2500, 1300, -180) yaw -28, HEIGHT=2400 -> Z=+2220, in west dry-dock.
-  - Staging deck (Z=0): X in [-1300, 1700], Y in [-240, 2500] with 3 spaced Sleigh Drills (Y=200, 1050, 1900):
-      drill_easy (festive red/gold), drill_medium (military olive bolted armor), drill_hard (scorched siege + Agartha incursion).
+  - Colossal baked static Santa mech (func_detail, _phong=1, _phong_angle=65, _dirt=1) at (-2500, 1300, -180) yaw -28, HEIGHT=2400,
+      lit by 6 dramatic upward tungsten spotlights from the dry-dock rim + 2 restrained cool cyan shoulder rim lights.
+  - Tiered Classic-Quake Drill Progression (no overhead drill signs!):
+      drill_easy (Z=0 main staging deck, Y=200) -> wide industrial stair (X=100..280, Y=740..1124, Z=0 -> -192)
+      -> drill_medium (Z=-192 lower terrace, Y=1160) -> broken-platform jump path (Z=-288/-320/-352/-384, 104 u gaps)
+      -> drill_hard (Z=-384 hidden lower basalt-and-ice fissure alcove, X=1268..2600, Y=2340).
   - North excavated dark basalt cliff face (Y~3600..3940): unlabeled dormant Agartha stone archway with trigger_changelevel "titan"
       at X in [-200, 200], Y in [3420, 3660], Z in [0, 180]. Switchable func_wall "titan_gate_glow" + style-32 reveal lights.
 
@@ -44,7 +48,7 @@ TEX_SIZE = {
     "u_gift_b": (64, 64), "u_ammo": (64, 64), "u_drum": (64, 64), "u_acryst": (64, 64),
 }
 TEX_SIZE.update({"u_pad_" + n: (64, 64) for n in ("easy", "med", "hard", "titan")})
-TEX_SIZE.update({"u_s_" + n: (256, 64) for n in ("easy", "med", "hard", "lift")})
+TEX_SIZE["u_s_lift"] = (256, 64)
 
 
 def fmt(p):
@@ -95,7 +99,7 @@ def box(x0, y0, z0, x1, y1, z1, tex, faces=None, scale=1.0):
     return "{\n" + "\n".join(face(a, b, c, *tx) for a, b, c, tx in pl) + "\n}"
 
 
-def hull_pts(points, tex, top=None, scale=1.0):
+def hull_pts(points, tex, top=None, scale=1.0, cap=None):
     pts = np.array(points, dtype=float)
     h = ConvexHull(pts)
     seen = {}
@@ -105,13 +109,37 @@ def hull_pts(points, tex, top=None, scale=1.0):
             continue
         a, b, c = pts[simplex]
         n = np.cross(a - b, c - b)
+        if np.linalg.norm(n) < 1e-4:
+            continue
         if np.dot(n, eq[:3]) < 0:
             b, c = c, b
         seen[key] = (a, b, c, eq[:3])
+    if len(seen) < 4:
+        return None, None, None
     lines = []
     for a, b, c, n in seen.values():
-        tx = top if (top and n[2] > 0.65) else tex
-        lines.append(face(a, b, c, tx, scale, scale))
+        if cap is not None and np.dot(n, cap[5]) > 0.75:
+            ctex, ctr, _, _, rad, _ = cap
+            an = np.abs(n)
+            if an[1] >= an[0] and an[1] >= an[2]:
+                sx = (2.0 * rad * max(float(an[1]), 0.5)) / 64.0
+                sy = (2.0 * rad) / 64.0
+                ox = 32.0 - ctr[0] / sx
+                oy = 32.0 + ctr[2] / sy
+            elif an[0] >= an[2]:
+                sx = (2.0 * rad * max(float(an[0]), 0.5)) / 64.0
+                sy = (2.0 * rad) / 64.0
+                ox = 32.0 - ctr[1] / sx
+                oy = 32.0 + ctr[2] / sy
+            else:
+                sx = (2.0 * rad) / 64.0
+                sy = (2.0 * rad) / 64.0
+                ox = 32.0 - ctr[0] / sx
+                oy = 32.0 + ctr[1] / sy
+            lines.append(face(a, b, c, ctex, sx, sy, ox, oy))
+        else:
+            tx = top if (top and n[2] > 0.65) else tex
+            lines.append(face(a, b, c, tx, scale, scale))
     aabb = (float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 2].min()),
             float(pts[:, 0].max()), float(pts[:, 1].max()), float(pts[:, 2].max()))
     return "{\n" + "\n".join(lines) + "\n}", aabb, h.equations
@@ -160,8 +188,8 @@ def seg_pts(p0, p1, th):
     return [p + side * sx * th / 2 + nrm * sz * th / 2 for p in (p0, p1) for sx in (-1, 1) for sz in (-1, 1)]
 
 
-HEADER = """// Workshop Hub v2 ("Grand Quarry & Cabin Reveal"): open aurora sky, cozy start cabin, diagonal Akira lift,
-// colossal distant Santa mech, 3 spaced Sleigh Drills, and dark unlabeled Agartha monolith portal.
+HEADER = """// Workshop Hub v3 ("Grand Quarry, Baked Mech & Tiered Drills"): open aurora sky, cozy start cabin, diagonal Akira lift
+// with onboard console, baked static Santa mech with dramatic uplighting, tiered Easy/Med/Hard drills, and dormant Agartha gate.
 // GENERATED by tools/utw_art/build_lobby.py. Do not hand-edit: change the script.
 // Build: ERICW=<ericw-tools 2.0 bin> uv run --with pillow --with numpy --with scipy python tools/utw_art/build_lobby.py --compile
 """
@@ -197,12 +225,17 @@ LIFT_DZ = LIFT_BOT[2] - LIFT_TOP[2]   # -960
 LIFT_LEN = math.hypot(LIFT_DY, LIFT_DZ)
 LIFT_PITCH_DEG = math.degrees(math.atan2(LIFT_DZ, LIFT_DY))  # -33.6901 deg
 
-# Playable Staging Deck (Z=0) and 3 spaced Sleigh Drill bays (850 u apart)
+# Playable Staging Deck tiers:
+#   Easy   Z=0    (main staging deck, Y=200)
+#   Medium Z=-192 (stepped lower industrial terrace, Y=1160)
+#   Hard   Z=-384 (hidden lower basalt-and-ice fissure alcove, X=1268..2600, Y=2340)
 DECK_X0, DECK_X1, DECK_Y0, DECK_Y1 = -1300, 1700, -240, 2500
+MED_Z = -192
+HARD_Z = -384
 BAYS = [
-    ("easy", "drill_easy", 200, "u_s_easy", "0.45 1.0 0.72"),
-    ("med", "drill_medium", 1050, "u_s_med", "1.0 0.76 0.30"),
-    ("hard", "drill_hard", 1900, "u_s_hard", "1.0 0.24 0.18"),
+    ("easy", "drill_easy", 200, 0, 0, "0.45 1.0 0.72"),
+    ("med", "drill_medium", 1160, 0, MED_Z, "1.0 0.76 0.30"),
+    ("hard", "drill_hard", 2340, 900, HARD_Z, "1.0 0.24 0.18"),
 ]
 
 # East/West cliff grids
@@ -211,11 +244,13 @@ Y_EDGES_W = [-3000, -2400, -1620, -900, -200, 500, 1200, 1900, 2600, 3200, 3900,
 X_BASE_W = [3560, 3620, 3680, 3760, 3880, 4020]
 X_JIT_W = [60, 70, 80, 90, 100, 70]
 
-Y_EDGES_E = [-3000, -2200, -1500, -500, 10, 390, 860, 1240, 1710, 2090, 2600, 3300, 4100, 5200]
+Y_EDGES_E = [-3000, -2200, -1500, -500, 10, 390, 970, 1350, 1960, 2740, 3300, 4100, 5200]
 X_BASE_E = [1780, 1830, 1920, 2120, 2380, 2720]
 X_JIT_E = [25, 30, 45, 75, 95, 110]
 ALCOVE_X = 2180
-ALCOVES_E = [(10, 390), (860, 1240), (1710, 2090)]
+ALCOVE_X_HARD = 3040
+ALCOVES_E = [(10, 390), (970, 1350)]
+ALCOVE_HARD_E = (1960, 2740)
 
 # North cliff grid (raw dark basalt central excavation)
 X_EDGES_N = [-4200, -3200, -2200, -1400, -820, -480, 480, 820, 1400, 2200, 3200, 4200]
@@ -227,6 +262,9 @@ class Map:
     def __init__(self):
         self.B, self.L, self.E = [], [], []
         self.aabbs = []  # (tag, x0, y0, z0, x1, y1, z1) for lift-corridor clearance checks
+        self.light_pts = []  # (x, y, z) for verifying lights aren't buried inside solid mech hulls
+        self.mech_eqs = []   # (aabb, equations) for Santa Mech hulls
+        self.spot_idx = 0
         self.rng = np.random.default_rng(2112)
 
     def box(self, x0, y0, z0, x1, y1, z1, tex, faces=None, scale=1.0, check=True):
@@ -252,12 +290,32 @@ class Map:
 
     def light(self, x, y, z, val, color=None, style=None):
         assert SX0 < x < SX1 and SY0 < y < SY1 and SZ0 < z < SZ1, (x, y, z)
+        self.light_pts.append((float(x), float(y), float(z)))
         s = '{\n"classname" "light"\n"origin" "%d %d %d"\n"light" "%d"\n' % (round(x), round(y), round(z), val)
         if color:
             s += '"_color" "%s"\n' % color
         if style is not None:
             s += '"style" "%d"\n' % style
         self.L.append(s + "}")
+
+    def light_spot(self, x, y, z, tx, ty, tz, val, color=WARM, angle=70, softangle=28, wait=0.55):
+        assert SX0 < x < SX1 and SY0 < y < SY1 and SZ0 < z < SZ1, (x, y, z)
+        self.light_pts.append((float(x), float(y), float(z)))
+        self.spot_idx += 1
+        tname = "hub_spot_%d" % self.spot_idx
+        self.E.append('{\n"classname" "info_null"\n"targetname" "%s"\n"origin" "%d %d %d"\n}' % (tname, round(tx), round(ty), round(tz)))
+        s = (
+            '{\n"classname" "light"\n'
+            '"origin" "%d %d %d"\n'
+            '"target" "%s"\n'
+            '"light" "%d"\n'
+            '"_color" "%s"\n'
+            '"angle" "%d"\n'
+            '"_softangle" "%d"\n'
+            '"wait" "%.2f"\n'
+            "}"
+        ) % (round(x), round(y), round(z), tname, val, color, angle, softangle, wait)
+        self.L.append(s)
 
     def ent(self, cls, keys, brushes=()):
         kv = "".join('"%s" "%s"\n' % kv for kv in [("classname", cls)] + list(keys.items()))
@@ -310,19 +368,22 @@ def build_cliffs(m, C):
                     pts += [(-4216, y, zz), (-C.w[jy][jz], y, zz)]
             m.hull(pts, "u_icecliff", top=("u_snow" if iz == len(Z_EDGES) - 2 else None), scale=2.5, check=False)
 
-    # East faceted blue-ice cliffs with deep bore alcoves behind the 3 Sleigh Drills
+    # East faceted blue-ice cliffs with deep bore alcoves (deeper basalt cavern for hidden Hard Drill!)
     for iy in range(len(Y_EDGES_E) - 1):
         ya, yb = Y_EDGES_E[iy], Y_EDGES_E[iy + 1]
         for iz in range(len(Z_EDGES) - 1):
             z0, z1 = Z_EDGES[iz], Z_EDGES[iz + 1]
+            is_hard = (ya, yb) == ALCOVE_HARD_E
             alcove = iz <= 2 and (ya, yb) in ALCOVES_E
+            hard_alcove = iz <= 2 and is_hard
             pts = []
             for y, jy in ((ya, iy), (yb, iy + 1)):
                 for z, jz in ((z0, iz), (z1, iz + 1)):
                     zz = C.e_top[jy] if iz == len(Z_EDGES) - 2 and jz == iz + 1 else z
-                    xi = ALCOVE_X if alcove else C.e[jy][jz]
+                    xi = ALCOVE_X_HARD if hard_alcove else (ALCOVE_X if alcove else C.e[jy][jz])
                     pts += [(4216, y, zz), (xi, y, zz)]
-            m.hull(pts, "u_icecliff", top=("u_snow" if iz == len(Z_EDGES) - 2 else None), scale=2.5, check=False)
+            tex = "u_basalt" if (is_hard and iz <= 2) else "u_icecliff"
+            m.hull(pts, tex, top=("u_snow" if iz == len(Z_EDGES) - 2 else None), scale=2.5, check=False)
 
     # North cliff: raw dark basalt excavation around the Agartha gate transitioning to blue-ice flanks
     for ix in range(len(X_EDGES_N) - 1):
@@ -659,11 +720,17 @@ def lift_and_track(m):
         br.append(box(a, y0 + 18, 976, b, y1 - 18, 1004, "u_garland", scale=1))
         fc = "xp" if sx > 0 else "xn"
         br.append(box(a, -1828, 962, b, -1772, 1014, "u_timber", faces={fc: ("u_wreath", "fit")}))
+    # Onboard glowing control console mounted neatly on the inner east side rail (immediate launch with zero delay!)
+    br.append(box(166, -1824, 960, 188, -1776, 1012, "u_iron"))
+    br.append(box(166, -1824, 1012, 188, -1776, 1018, "u_brass"))
+    br.append(box(164, -1816, 984, 168, -1784, 1016, "u_lamp",
+                  faces={"xn": ("u_lamp", "fit"), "zp": ("u_lamp", "fit"), "yn": ("u_lamp", "fit"), "yp": ("u_lamp", "fit")}))
     m.ent("func_wall", {"targetname": "akira_lift"}, br)
 
-    # Exact engine anchor markers (delta = 0, +1440, -960)
+    # Exact engine anchor markers (delta = 0, +1440, -960) + onboard console touch anchor
     m.ent("info_notnull", {"targetname": "akira_lift_top", "origin": "%d %d %d" % LIFT_TOP})
     m.ent("info_notnull", {"targetname": "akira_lift_bot", "origin": "%d %d %d" % LIFT_BOT})
+    m.ent("info_notnull", {"targetname": "akira_lift_onboard", "origin": "166 -1800 996"})
 
     # Exact func_buttons (placed cleanly outside the lift side rails so players walk straight into them!)
     for name, (bx0, by0, bz0, bx1, by1, bz1), ang in (
@@ -785,22 +852,172 @@ def backup_stair(m):
     m.light(1450, -820, 240, 220, WARM)
 
 
+def _hazard_rail(m, x0, y0, x1, y1, z0, posts=True, tex="u_hazard"):
+    """Low curb + iron handrail + clip wall along an exposed deck edge."""
+    m.box(x0, y0, z0, x1, y1, z0 + 28, tex)
+    m.box(x0, y0, z0 + 44, x1, y1, z0 + 52, "u_iron")
+    cx0, cy0, cx1, cy1 = x0, y0, x1, y1
+    if x1 - x0 <= 20:
+        cx0 -= 4
+        cx1 += 4
+    else:
+        cy0 -= 4
+        cy1 += 4
+    m.box(cx0, cy0, z0, cx1, cy1, z0 + 220, "clip")
+    if posts:
+        if x1 - x0 > y1 - y0:
+            n = max(2, int((x1 - x0) // 240) + 1)
+            for xp in np.linspace(x0 + 12, x1 - 12, n):
+                m.box(xp - 7, y0 - 2, z0 + 24, xp + 7, y1 + 2, z0 + 58, "u_iron")
+        else:
+            n = max(2, int((y1 - y0) // 240) + 1)
+            for yp in np.linspace(y0 + 12, y1 - 12, n):
+                m.box(x0 - 2, yp - 7, z0 + 24, x1 + 2, yp + 7, z0 + 58, "u_iron")
+
+
 def staging_deck(m):
-    """Spacious 3x industrial staging deck (Z=0), lift bottom apron, SE stair apron, and west chasm parapet."""
-    # Main staging deck slab
-    m.box(DECK_X0, DECK_Y0, -72, DECK_X1, DECK_Y1, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)}, scale=1)
+    """Tiered 3-level classic-Quake staging deck: Easy (Z=0) -> stair -> Medium (Z=-192) -> broken-platform jump -> Hard (Z=-384)."""
+    # ---- Tier 1: Main Staging Deck (Z=0)
+    # South full-width apron (hosts drill_easy at Y=200)
+    m.box(DECK_X0, DECK_Y0, -72, DECK_X1, 740, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)}, scale=1)
+    # West/Center spine walkway all the way north to the Agartha bridge (X=-1300..100, Y=740..2500)
+    m.box(DECK_X0, 740, -72, 100, DECK_Y1, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)}, scale=1)
+    # North-east cap connecting spine cleanly across Y=1660..2500 (leaves stair & Medium landing open to sky!)
+    m.box(100, 1660, -72, 280, DECK_Y1, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)}, scale=1)
     # Lift bottom apron (Y in [-480, -240]) with EXACT flush cutout X in [-202, +202]
     m.box(-380, -480, -72, LIFT_X0 - 2, -240, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)})
     m.box(LIFT_X1 + 2, -480, -72, 380, -240, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)})
     # SE stair landing apron connecting Flight 3 (Y=-516, X=1380..1524) seamlessly onto deck
     m.box(1180, -516, -72, DECK_X1, -240, 0, "u_iron", faces={"zp": ("u_deck", 1, 1)})
 
-    # Trestle piers plunging down into the icy abyss (Z=-1200)
-    for x in (-1240, -640, -80, 520, 1120, 1640):
-        for y in (-200, 680, 1560, 2460):
-            m.box(x - 18, y - 18, SZ0, x + 18, y + 18, -72, "u_iron")
+    # ---- Wide Industrial Staircase descending from Z=0 (Y=740) -> Medium Terrace Z=-192 (Y=1124)
+    # 12 clean steps of 16 u rise x 32 u tread = 384 u run, 180 u wide (X=100..280)
+    for i in range(12):
+        ty0 = 740 + i * 32
+        top = -16 * (i + 1)
+        m.box(100, ty0, -264, 280, ty0 + 32, top, "u_timber", faces={"zp": ("u_deck", 1, 1)})
+    # East stair stringer & hazard handrail (ends at Y=1124 so players turn right into Medium bay!)
+    m.hull([(280, 740, 48), (292, 740, 48), (280, 1124, MED_Z + 48), (292, 1124, MED_Z + 48),
+            (280, 740, -264), (292, 740, -264), (280, 1124, -264), (292, 1124, -264)], "u_iron")
+    m.hull([(280, 740, 56), (294, 740, 56), (280, 1124, MED_Z + 56), (294, 1124, MED_Z + 56),
+            (280, 740, 44), (294, 740, 44), (280, 1124, MED_Z + 44), (294, 1124, MED_Z + 44)], "u_hazard")
+    # Welcoming amber work lanterns flanking top & bottom of the Medium staircase
+    lantern_post(m, 88, 728, 0, h=86, val=280, color=AMBER)
+    lantern_post(m, 296, 728, 0, h=86, val=280, color=AMBER)
+    lantern_post(m, 116, 1138, MED_Z, h=86, val=260, color=AMBER)
+    lantern_post(m, 296, 1138, MED_Z, h=86, val=260, color=AMBER)
+    m.light(190, 932, 40, 260, AMBER)
+
+    # ---- Tier 2: Stepped Industrial Medium Terrace (Z=-192)
+    m.box(280, 740, -264, DECK_X1, 1660, MED_Z, "u_iron", faces={"zp": ("u_deck", 1, 1)}, scale=1)
+    m.box(100, 1124, -264, 280, 1660, MED_Z, "u_iron", faces={"zp": ("u_deck", 1, 1)}, scale=1)
+    # Solid retaining walls beneath Z=0 deck slabs facing into the sunken Medium bay
+    m.box(280, 716, MED_Z, DECK_X1, 740, -72, "u_iron", scale=1)
+    m.box(76, 1124, MED_Z, 100, 1660, -72, "u_iron", scale=1)
+    m.box(100, 1660, MED_Z, 280, 1684, -72, "u_iron", scale=1)
+    # Subtle floor caution stripe marking the Medium-to-Hard broken catwalk exit (X=556..820, Y=1660)
+    m.box(556, 1636, MED_Z - 2, 820, 1660, MED_Z + 1, "u_caution", scale=1)
+    _hazard_rail(m, 280, 1646, 556, 1660, MED_Z, tex="u_caution")
+    _hazard_rail(m, 820, 1646, DECK_X1, 1660, MED_Z, tex="u_caution")
+    # Beckoning amber/red work posts framing the fissure passage lip
+    for lx in (546, 830):
+        m.box(lx - 6, 1644, MED_Z, lx + 6, 1656, MED_Z + 78, "u_iron")
+        m.box(lx - 10, 1640, MED_Z + 78, lx + 10, 1660, MED_Z + 98, "u_redlamp" if lx > 700 else "u_lamp", scale=1)
+        m.light(lx, 1650, MED_Z + 118, 220, RED if lx > 700 else AMBER)
+
+    # ---- Broken-Platform Jump Path from Medium (Z=-192) down into the Hidden Hard Fissure (Z=-384)
+    # Side steel/rubble return steps hugging west edge (+32 u each: -288 -> -256 -> -224 -> -192, bidirectional!)
+    m.box(556, 1660, -336, 620, 1740, -224, "u_iron", faces={"zp": ("u_deck", 1, 1)})
+    m.box(556, 1660, -234, 620, 1668, -224, "u_caution")
+    m.box(556, 1740, -336, 620, 1820, -256, "u_iron", faces={"zp": ("u_deck", 1, 1)})
+    m.box(556, 1812, -266, 620, 1820, -256, "u_caution")
+    # Drop-ledge walkway (Z=-288)
+    m.box(620, 1660, -336, 820, 1820, -288, "u_iron", faces={"zp": ("u_deck", 1, 1)})
+    m.box(620, 1808, -300, 820, 1820, -288, "u_hazard")
+    m.box(710, 1730, SZ0, 742, 1762, -336, "u_basalt", scale=2)
+
+    # 3 generous broken steel-and-concrete stepping slabs (180x180 u, 104 u gaps, -32 u gentle drop each!)
+    slabs = [
+        (640, 1924, 820, 2104, -320, "u_lamp", AMBER, 160),
+        (700, 2208, 880, 2388, -352, "u_lamp", AMBER, 170),
+        (984, 2228, 1164, 2408, -384, "u_redlamp", RED, 180),
+    ]
+    for sx0, sy0, sx1, sy1, sz, ltex, lcol, lval in slabs:
+        m.box(sx0, sy0, sz - 36, sx1, sy1, sz, "u_basalt", faces={"zp": ("u_deck", 1, 1)}, scale=1.5)
+        # Crisp hazard/caution edge band on sides (keeps top flat & snag-free for jumping and VR teleport!)
+        m.box(sx0 - 4, sy0 - 4, sz - 12, sx1 + 4, sy0, sz, "u_hazard")
+        m.box(sx0 - 4, sy1, sz - 12, sx1 + 4, sy1 + 4, sz, "u_hazard")
+        m.box(sx0 - 4, sy0, sz - 12, sx0, sy1, sz, "u_hazard")
+        m.box(sx1, sy0, sz - 12, sx1 + 4, sy1, sz, "u_hazard")
+        # Jagged basalt pedestal / rebar fragment underneath each floating slab
+        cx_, cy_ = (sx0 + sx1) / 2, (sy0 + sy1) / 2
+        pts = [(cx_ + 58 * math.cos(a), cy_ + 58 * math.sin(a), sz - 36) for a in np.arange(5) * 2 * math.pi / 5]
+        pts += [(cx_ + 22 * math.cos(a + 0.5), cy_ + 22 * math.sin(a + 0.5), sz - 150) for a in np.arange(5) * 2 * math.pi / 5]
+        m.hull(pts, "u_basalt", scale=1.5)
+        # Low glowing corner beacon so every landing stone reads crisply over the abyss
+        m.box(sx1 - 16, sy1 - 16, sz, sx1 - 4, sy1 - 4, sz + 26, "u_iron")
+        m.box(sx1 - 18, sy1 - 18, sz + 26, sx1 - 2, sy1 - 2, sz + 40, ltex, scale=1)
+        m.light(sx1 - 10, sy1 - 10, sz + 64, lval, lcol)
+    # Hint of red/violet chasm glow rising beneath the hidden fissure route
+    m.light(760, 2120, -450, 260, VIOLET)
+    m.light(1080, 2320, -280, 240, RED)
+
+    # ---- Tier 3: Hidden Lower Hard Drill Fissure Shelf (Z=-384, tucked east of basalt rock spur!)
+    m.box(1268, 1960, -456, 2600, 2740, HARD_Z, "u_basalt", faces={"zp": ("u_deck", 1, 1)}, scale=1.5)
+    # Safety curbs/clips around outer abyss edges (leaving west jump entrance Y=2228..2408 wide open!)
+    _hazard_rail(m, 1268, 2726, 2600, 2740, HARD_Z, tex="u_caution")
+    _hazard_rail(m, 1268, 1960, 1280, 2228, HARD_Z, tex="u_caution")
+    _hazard_rail(m, 1268, 2408, 1280, 2740, HARD_Z, tex="u_caution")
+    m.box(1268, 2228, HARD_Z - 12, 1276, 2408, HARD_Z + 1, "u_hazard")
+    for ly in (2216, 2420):
+        m.box(1266, ly - 6, HARD_Z, 1278, ly + 6, HARD_Z + 56, "u_iron")
+        m.box(1262, ly - 10, HARD_Z + 56, 1282, ly + 10, HARD_Z + 74, "u_redlamp", scale=1)
+        m.light(1272, ly, HARD_Z + 96, 200, RED)
+
+    # ---- Screening Jagged Basalt & Ice Outcrop Walls hiding drill_hard from Lift, Easy & Main Deck!
+    # 1. Massive spur between Medium/Easy/Lift and Hard shelf (X=900..1860, Y=1660..1960, SZ0..680)
+    spur_segs = [
+        (900, 1660, 1240, 1960, SZ0, 660, "u_basalt"),
+        (1240, 1660, 1620, 1960, SZ0, 580, "u_basalt"),
+        (1620, 1660, 2040, 1960, SZ0, 500, "u_icecliff"),
+    ]
+    for x0, y0, x1, y1, z0, z1, tex in spur_segs:
+        m.hull([(x0, y0, z0), (x1, y0, z0), (x0, y1, z0), (x1, y1, z0),
+                (x0 + 30, y0 + 24, z1), (x1 - 24, y0 + 18, z1 - 50),
+                (x0 + 18, y1 - 28, z1 - 30), (x1 - 32, y1 - 22, z1 + 30)],
+               tex, top="u_snow", scale=2.5)
+    # 2. Rugged overhanging basalt arch bridging over the jump entry (X=480..920, Y=1660..1940, Z=-40..560)
+    # Clears Medium lip (-192) by 152 u and drop-ledge (-288) by 248 u!
+    m.hull([(480, 1660, -40), (920, 1660, -40), (480, 1940, -40), (920, 1940, -40),
+            (510, 1680, 540), (900, 1690, 580), (500, 1920, 480), (890, 1910, 520)],
+           "u_basalt", top="u_snow", scale=2.5)
+    # 3. West screening basalt fin wall separating north main deck spine/bridge (X<=280) from Hard fissure (X>=556)
+    fin_segs = [
+        (280, 1660, 480, 2020, SZ0, 560),
+        (280, 2020, 480, 2380, SZ0, 460),
+        (280, 2380, 480, 2760, SZ0, 380),
+    ]
+    for x0, y0, x1, y1, z0, z1 in fin_segs:
+        m.hull([(x0, y0, z0), (x1, y0, z0), (x0, y1, z0), (x1, y1, z0),
+                (x0 + 20, y0 + 20, z1), (x1 - 20, y0 + 16, z1 - 60),
+                (x0 + 16, y1 - 24, z1 - 40), (x1 - 24, y1 - 20, z1 + 20)],
+               "u_basalt", top="u_snow", scale=2.5)
+
+    # Trestle piers plunging down into the icy abyss (exact tops per deck tier so NONE poke through!)
+    for x, y in [
+        (-1240, -200), (-1240, 680), (-1240, 1560), (-1240, 2460),
+        (-640, -200), (-640, 680), (-640, 1560), (-640, 2460),
+        (-80, -200), (-80, 680), (-80, 1560), (-80, 2460),
+        (520, -200), (520, 680), (1120, -200), (1120, 680), (1640, -200), (1640, 680),
+    ]:
+        m.box(x - 18, y - 18, SZ0, x + 18, y + 18, -72, "u_iron")
+    for x, y in [(520, 1560), (1120, 1560), (1640, 1560)]:
+        m.box(x - 18, y - 18, SZ0, x + 18, y + 18, -264, "u_iron")
+    for x, y in [(1380, 2060), (1380, 2640), (1960, 2060), (1960, 2640)]:
+        m.box(x - 18, y - 18, SZ0, x + 18, y + 18, -456, "u_iron")
     for x in (-1240, -640, 520, 1120):
         m.seg((x, -220, -72), (x + 220, -220, -560), 20, "u_timber")
+    for x in (-1240, -640):
         m.seg((x, 2480, -72), (x + 220, 2480, -560), 20, "u_timber")
 
     # Hazard curb + west observation parapet & clip wall (admire the Mech across the chasm, cannot walk to his boots!)
@@ -817,13 +1034,17 @@ def staging_deck(m):
         m.box(DECK_X0 + 2, y - 6, 0, DECK_X0 + 14, y + 6, 250, "u_iron")
         m.box(DECK_X0 + 14, y - 38, 130, DECK_X0 + 22, y + 38, 240, "u_banner", faces={"xp": ("u_banner", "fit")})
 
-    # South & North hazard edges + clips (leaving lift, stair apron, and north bridge open!)
+    # South & North hazard edges + balcony rails overlooking the Medium pit!
     for x0, x1 in ((DECK_X0, -380), (380, 1180)):
         m.box(x0, DECK_Y0, 0, x1, DECK_Y0 + 14, 30, "u_hazard")
         m.box(x0, DECK_Y0 - 6, 0, x1, DECK_Y0 + 14, 220, "clip")
-    for x0, x1 in ((DECK_X0, -160), (160, DECK_X1)):
+    for x0, x1 in ((DECK_X0, -160), (160, 280)):
         m.box(x0, DECK_Y1 - 14, 0, x1, DECK_Y1, 30, "u_hazard")
         m.box(x0, DECK_Y1 - 14, 0, x1, DECK_Y1 + 6, 220, "clip")
+    _hazard_rail(m, 280, 726, DECK_X1, 740, 0)
+    _hazard_rail(m, 86, 740, 100, 1660, 0)
+    _hazard_rail(m, 100, 1660, 280, 1674, 0)
+    _hazard_rail(m, 266, 1660, 280, DECK_Y1, 0)
     # Lift apron outer edge clips
     m.box(-380, -480, 0, -202, -468, 30, "u_hazard")
     m.box(-380, -480, 0, -368, -240, 30, "u_hazard")
@@ -843,15 +1064,27 @@ def staging_deck(m):
     m.box(1532, -522, 0, DECK_X1, -504, 220, "clip")
 
     # Moody localized warm walkway pools (NO uniform floodlight blanket!)
-    for lx, ly, lv in ((0, -80, 340), (-420, 200, 280), (-420, 1050, 260), (-420, 1900, 240),
-                       (180, 620, 220), (180, 1480, 220), (1450, -360, 240)):
-        m.light(lx, ly, 210, lv, WARM)
+    for lx, ly, lz, lv in ((0, -80, 210, 340), (-420, 200, 210, 280), (-420, 1050, 210, 260), (-420, 1900, 210, 240),
+                           (180, 620, 210, 220), (190, 1400, 30, 220), (1450, -360, 210, 240)):
+        m.light(lx, ly, lz, lv, WARM)
 
 
 def santa_mech_drydock(m):
-    """Colossal distant Santa Mech (HEIGHT=2400 -> Z=-180..+2220) in west quarry dry-dock basin."""
-    # Exact engine anchor (origin at boots, angle -28 facing lift & center deck!)
-    m.ent("info_notnull", {"targetname": "hub_santa_mech", "origin": "-2500 1300 -180", "angle": "-28"})
+    """Colossal baked lightmapped Santa Mech (HEIGHT=2400 -> Z=-180..+2220) in west quarry dry-dock basin."""
+    sys.path.insert(0, str(THIS))
+    from build_hub_mech import mech_bsp_hulls  # noqa: E402
+
+    # Build Astra's exact STANCE rig as ONE func_detail entity with Phong smooth shading & AO dirt!
+    hulls, anchors = mech_bsp_hulls((-2500, 1300, -180), yaw_deg=-28.0, height=2400.0)
+    mech_br = []
+    for h in hulls:
+        br, aabb, eqs = hull_pts(h["points"], h["tex"], scale=1.0, cap=h["cap"])
+        if br is None:
+            continue
+        mech_br.append(br)
+        m.mech_eqs.append((aabb, eqs))
+    m.ent("func_detail", {"_phong": "1", "_phong_angle": "65", "_dirt": "1"}, mech_br)
+    print("santa_mech func_detail: %d convex hulls" % len(mech_br))
 
     # Monumental steel-clad dry-dock basin pedestal rising from the abyss (600 u chasm separates it from deck!)
     m.box(-3180, 640, SZ0, -1800, 1940, -180, "u_iron", faces={"zp": ("u_deck", 2, 2)}, scale=2)
@@ -880,7 +1113,7 @@ def santa_mech_drydock(m):
         # Red aviation beacon on top of tower
         mx, my = (x0 + x1) / 2, (y0 + y1) / 2
         m.box(mx - 18, my - 18, ztop, mx + 18, my + 18, ztop + 36, "u_redlamp", scale=1)
-        m.light(mx, my, ztop + 72, 420, RED)
+        m.light(mx, my, ztop + 72, 340, RED)
 
     # Positioned cleanly outside upper body world slice bounds (X -3201..-1564, Y -350..2216)
     tower(-3460, 220, -3280, 400, 2140)      # South-West spine tower
@@ -901,33 +1134,33 @@ def santa_mech_drydock(m):
         m.seg((-3360, cy, 2260), (x_reach - 80, cy, 2168), 12, "u_cable")
         m.box(x_reach - 18, cy - 18, 1740, x_reach + 18, cy + 18, 2108, "u_cable", scale=2)
 
-    # Low upward floodlight banks on the dry-dock east rim (visual fixtures + powerful light entities)
-    for fy in (820, 1300, 1780):
-        m.box(-1828, fy - 42, -148, -1800, fy + 42, -84, "u_iron")
-        m.box(-1842, fy - 34, -138, -1828, fy + 34, -92, "u_flood", faces={"xn": ("u_flood", "fit")})
-    # Mid-air gantry floodlight pylons framing north/south flanks (clear of sightline!)
-    for px, py in ((-1740, 2120), (-1960, 2360)):
-        m.box(px - 22, py - 22, 600, px + 22, py + 22, 720, "u_iron")
-        m.box(px - 36, py - 32, 620, px - 22, py + 32, 700, "u_flood", faces={"xn": ("u_flood", "fit")})
+    # 6 dramatic industrial upward floodlight banks at dry-dock rim & low flanking pedestals (Z=-120..+120!)
+    # Aimed UP at boiler chest, beard/jaw, pauldrons, waist/boots, candy saw blade, and right snowflake badge!
+    floods = [
+        # (housing x, y, z_top, light x, y, z, target, val, angle, softangle, wait)
+        (-1800, 1080, -148, -1720, 1080, -56, anchors["boiler"], 2600, 72, 28, 0.55),
+        (-1800, 720, -148, -1720, 720, -56, anchors["helm"] + np.array([0, 0, -80]), 2400, 66, 24, 0.55),
+        (-1800, 1520, -148, -1720, 1520, -56, anchors["pauldron1"], 2200, 72, 26, 0.55),
+        (-1800, 1280, -148, -1710, 1280, -56, anchors["waist"], 1900, 82, 34, 0.65),
+        (-1680, 260, -140, -1660, 260, -52, anchors["saw"] + np.array([0, 0, 80]), 1900, 78, 30, 0.65),
+        (-2920, 420, -140, -2920, 420, -48, anchors["pauldron-1"], 2000, 72, 25, 0.60),
+    ]
+    for hx, hy, hz, lx, ly, lz, tgt, val, ang, soft, wt in floods:
+        # Grounded pedestal plunging down whenever housing overhangs or sits outside the basin rim
+        if hx + 34 > -1800 or hy - 46 < 640:
+            m.box(hx - 40, hy - 40, SZ0, hx + 40, hy + 40, hz, "u_iron")
+        m.box(hx - 34, hy - 46, hz, hx + 34, hy + 46, hz + 52, "u_iron")
+        m.box(hx - 28, hy - 38, hz + 52, hx + 28, hy + 38, hz + 64, "u_flood", faces={"zp": ("u_flood", "fit")})
+        m.light_spot(lx, ly, lz, tgt[0], tgt[1], tgt[2], val, "1.0 0.72 0.36", angle=ang, softangle=soft, wait=wt)
 
-    # CRITICAL: strong light directly over his origin (-2500, 1300, -180) so R_LightPoint illuminates santa_mech.mdl!
-    m.light(-2500, 1300, 220, 1600, TUNGSTEN)
-    m.light(-2150, 1150, 160, 1200, WARM)
-    # Dramatic upward tungsten hero floodlights carving his torso, shoulders, beard, and hat
-    m.light(-1780, 900, 520, 1800, TUNGSTEN)
-    m.light(-1720, 1300, 960, 1800, TUNGSTEN)
-    m.light(-1840, 1650, 1320, 1600, TUNGSTEN)
-    m.light(-1880, 1220, 1860, 1700, "1.0 0.88 0.66")
-    m.light(-2060, 1080, 2120, 1200, "1.0 0.90 0.72")
-    # Strong cool Arctic cyan rim lights behind him separating his colossal silhouette from the dark west cliff!
-    m.light(-3480, 1300, 1100, 1600, CYAN)
-    m.light(-3480, 700, 1750, 1300, CYAN)
-    m.light(-3480, 1900, 1750, 1300, CYAN)
+    # 2 restrained cool Arctic cyan rim lights high behind his shoulders (deep dramatic shadows above brow & back!)
+    m.light(-3480, 750, 1900, 450, CYAN)
+    m.light(-3480, 1850, 1900, 450, CYAN)
 
 
 def sleigh_bays(m):
-    """3 distinct, richly contrasted Sleigh Drills spaced 850 u apart along the east flank."""
-    for name, mp, cy, sign, col in BAYS:
+    """3 distinct, tiered Sleigh Drills (Easy Z=0, Med Z=-192, Hard Z=-384 hidden fissure) with NO overhead signs."""
+    for name, mp, cy, dx, dz, col in BAYS:
         k = ("easy", "med", "hard").index(name)
         hull_tex = ("u_sleigh", "u_mil_armor", "u_scorched")[k]
         trim_tex = ("u_candy", "u_hazard", "u_hazard")[k]
@@ -936,142 +1169,131 @@ def sleigh_bays(m):
         tiers = (3, 4, 5)[k]
 
         # Boarding pad & trigger_changelevel (exact 1:1 aligned footprint: 160 x 180 u)
-        px0, px1, py0, py1 = 440, 600, cy - 90, cy + 90
-        m.box(px0, py0, 0, px1, py1, 8, "u_deck", faces={"zp": ("u_pad_" + name, "fit")})
-        m.ent("trigger_changelevel", {"map": mp}, [box(px0, py0, 8, px1, py1, 140, "trigger")])
+        px0, px1, py0, py1 = 440 + dx, 600 + dx, cy - 90, cy + 90
+        m.box(px0, py0, dz, px1, py1, dz + 8, "u_deck", faces={"zp": ("u_pad_" + name, "fit")})
+        m.ent("trigger_changelevel", {"map": mp}, [box(px0, py0, dz + 8, px1, py1, dz + 140, "trigger")])
 
         # Skids (bulkier on Med/Hard)
         sk_h = (28, 34, 40)[k]
         sk_w = (12, 16, 18)[k]
         for sy in (-1, 1):
             yy = cy + sy * (112 + k * 8)
-            m.hull([(630, yy - sk_w, 0), (1020, yy - sk_w, 0), (630, yy + sk_w, 0), (1020, yy + sk_w, 0),
-                    (650, yy - sk_w, sk_h), (1020, yy - sk_w, sk_h), (650, yy + sk_w, sk_h), (1020, yy + sk_w, sk_h),
-                    (596, yy - sk_w, sk_h + 18), (596, yy + sk_w, sk_h + 18)], "u_iron")
+            m.hull([(630 + dx, yy - sk_w, dz), (1020 + dx, yy - sk_w, dz), (630 + dx, yy + sk_w, dz), (1020 + dx, yy + sk_w, dz),
+                    (650 + dx, yy - sk_w, dz + sk_h), (1020 + dx, yy - sk_w, dz + sk_h), (650 + dx, yy + sk_w, dz + sk_h), (1020 + dx, yy + sk_w, dz + sk_h),
+                    (596 + dx, yy - sk_w, dz + sk_h + 18), (596 + dx, yy + sk_w, dz + sk_h + 18)], "u_iron")
 
         # Main sleigh hull & cabin
         hw = 118 + k * 10
-        z_deck = sk_h
-        z_hull = 104 + k * 12
-        z_cab = 188 + k * 18
-        m.box(646, cy - hw, z_deck, 1020, cy + hw, z_hull, hull_tex, scale=1)
+        z_deck = dz + sk_h
+        z_hull = dz + 104 + k * 12
+        z_cab = dz + 188 + k * 18
+        m.box(646 + dx, cy - hw, z_deck, 1020 + dx, cy + hw, z_hull, hull_tex, scale=1)
         for yy in (cy - hw - 3, cy + hw - 1):
-            m.box(646, yy, z_hull - 28, 1020, yy + 4, z_hull - 14, "u_brass")
-        m.box(676, cy - (hw - 26), z_hull, 880, cy + (hw - 26), z_cab, hull_tex, scale=1)
-        m.box(668, cy - (hw - 18), z_cab - 6, 888, cy + (hw - 18), z_cab + 14, trim_tex, scale=1)
+            m.box(646 + dx, yy, z_hull - 28, 1020 + dx, yy + 4, z_hull - 14, "u_brass")
+        m.box(676 + dx, cy - (hw - 26), z_hull, 880 + dx, cy + (hw - 26), z_cab, hull_tex, scale=1)
+        m.box(668 + dx, cy - (hw - 18), z_cab - 6, 888 + dx, cy + (hw - 18), z_cab + 14, trim_tex, scale=1)
 
         # Cab windows (bright & warm on Easy/Med, cracked/dim on Hard!)
         if name == "hard":
-            # Only one dim cracked amber pane on south side; front/north dark scorched iron plates
-            m.box(672, cy - 62, z_hull + 18, 678, cy + 62, z_cab - 18, "u_scorched")
-            m.box(676, cy - (hw - 20), z_hull + 20, 760, cy - (hw - 26), z_cab - 20, "u_window", faces={"yn": ("u_window", "fit")})
-            m.box(780, cy - (hw - 20), z_hull + 20, 870, cy - (hw - 26), z_cab - 20, "u_iron")
+            m.box(672 + dx, cy - 62, z_hull + 18, 678 + dx, cy + 62, z_cab - 18, "u_scorched")
+            m.box(676 + dx, cy - (hw - 20), z_hull + 20, 760 + dx, cy - (hw - 26), z_cab - 20, "u_window", faces={"yn": ("u_window", "fit")})
+            m.box(780 + dx, cy - (hw - 20), z_hull + 20, 870 + dx, cy - (hw - 26), z_cab - 20, "u_iron")
         else:
-            m.box(668, cy - 66, z_hull + 18, 676, cy + 66, z_cab - 18, win_tex, faces={"xn": (win_tex, "fit")})
-            m.box(676, cy - (hw - 20), z_hull + 20, 880, cy - (hw - 26), z_cab - 20, win_tex, faces={"yn": (win_tex, "fit")})
-            m.box(676, cy + (hw - 26), z_hull + 20, 880, cy + (hw - 20), z_cab - 20, win_tex, faces={"yp": (win_tex, "fit")})
+            m.box(668 + dx, cy - 66, z_hull + 18, 676 + dx, cy + 66, z_cab - 18, win_tex, faces={"xn": (win_tex, "fit")})
+            m.box(676 + dx, cy - (hw - 20), z_hull + 20, 880 + dx, cy - (hw - 26), z_cab - 20, win_tex, faces={"yn": (win_tex, "fit")})
+            m.box(676 + dx, cy + (hw - 26), z_hull + 20, 880 + dx, cy + (hw - 20), z_cab - 20, win_tex, faces={"yp": (win_tex, "fit")})
 
         # Side conduits & bay-specific armor/festive identity
-        m.cyl((836, cy - hw - 10, z_deck + 48), 0, 0, 11 + k * 2, 340, 8,
+        m.cyl((836 + dx, cy - hw - 10, z_deck + 48), 0, 0, 11 + k * 2, 340, 8,
               "u_pipe_r" if name == "easy" else "u_iron", spin=0.2)
-        m.cyl((836, cy + hw + 10, z_deck + 48), 0, 0, 11 + k * 2, 340, 8,
+        m.cyl((836 + dx, cy + hw + 10, z_deck + 48), 0, 0, 11 + k * 2, 340, 8,
               "u_pipe_g" if name == "easy" else "u_iron", spin=0.2)
 
         if name == "easy":
-            # Pristine wreath + neatly stacked colorful wrapped presents + festive lanterns
-            m.box(640, cy - 32, z_deck + 12, 646, cy + 32, z_deck + 76, "u_sleigh", faces={"xn": ("u_wreath", "fit")})
+            m.box(640 + dx, cy - 32, z_deck + 12, 646 + dx, cy + 32, z_deck + 76, "u_sleigh", faces={"xn": ("u_wreath", "fit")})
             for p in [
-                (560, cy - 160, 0, 38, 38, 32, "u_gift_r", 10),
-                (610, cy - 178, 0, 32, 32, 26, "u_gift_g", -18),
-                (576, cy - 166, 32, 24, 24, 20, "u_gift_b", 22),
-                (564, cy + 162, 0, 36, 36, 28, "u_gift_b", -10),
-                (616, cy + 174, 0, 30, 30, 24, "u_gift_r", 14),
+                (560 + dx, cy - 160, dz, 38, 38, 32, "u_gift_r", 10),
+                (610 + dx, cy - 178, dz, 32, 32, 26, "u_gift_g", -18),
+                (576 + dx, cy - 166, dz + 32, 24, 24, 20, "u_gift_b", 22),
+                (564 + dx, cy + 162, dz, 36, 36, 28, "u_gift_b", -10),
+                (616 + dx, cy + 174, dz, 30, 30, 24, "u_gift_r", 14),
             ]:
                 gift_box(m, *p)
-            lantern_post(m, 412, cy - 148, 0, h=86, val=260)
-            lantern_post(m, 412, cy + 148, 0, h=86, val=260)
+            lantern_post(m, 412 + dx, cy - 148, dz, h=86, val=260)
+            lantern_post(m, 412 + dx, cy + 148, dz, h=86, val=260)
 
         elif name == "med":
-            # Heavy riveted steel plow bumper / bull-bar flanking front + overhead steel roll-cage
-            m.hull([(614, cy - hw - 12, 12), (648, cy - hw - 12, 12), (648, cy - hw - 12, 92),
-                    (614, cy + hw + 12, 12), (648, cy + hw + 12, 12), (648, cy + hw + 12, 92)], "u_iron", scale=1)
-            m.box(608, cy - hw - 16, 46, 622, cy + hw + 16, 64, "u_hazard")
+            m.hull([(614 + dx, cy - hw - 12, dz + 12), (648 + dx, cy - hw - 12, dz + 12), (648 + dx, cy - hw - 12, dz + 92),
+                    (614 + dx, cy + hw + 12, dz + 12), (648 + dx, cy + hw + 12, dz + 12), (648 + dx, cy + hw + 12, dz + 92)], "u_iron", scale=1)
+            m.box(608 + dx, cy - hw - 16, dz + 46, 622 + dx, cy + hw + 16, dz + 64, "u_hazard")
             for sx in (-1, 1):
-                m.box(656, cy + sx * (hw - 4) - 8, z_hull, 672, cy + sx * (hw - 4) + 8, z_cab + 38, "u_iron")
-                m.box(880, cy + sx * (hw - 4) - 8, z_hull, 896, cy + sx * (hw - 4) + 8, z_cab + 38, "u_iron")
-                m.box(656, cy + sx * (hw - 4) - 8, z_cab + 26, 896, cy + sx * (hw - 4) + 8, z_cab + 42, "u_iron")
-            m.box(656, cy - hw, z_cab + 26, 672, cy + hw, z_cab + 42, "u_iron")
-            m.box(880, cy - hw, z_cab + 26, 896, cy + hw, z_cab + 42, "u_iron")
-            # Military ammo crates & industrial fuel barrels
+                m.box(656 + dx, cy + sx * (hw - 4) - 8, z_hull, 672 + dx, cy + sx * (hw - 4) + 8, z_cab + 38, "u_iron")
+                m.box(880 + dx, cy + sx * (hw - 4) - 8, z_hull, 896 + dx, cy + sx * (hw - 4) + 8, z_cab + 38, "u_iron")
+                m.box(656 + dx, cy + sx * (hw - 4) - 8, z_cab + 26, 896 + dx, cy + sx * (hw - 4) + 8, z_cab + 42, "u_iron")
+            m.box(656 + dx, cy - hw, z_cab + 26, 672 + dx, cy + hw, z_cab + 42, "u_iron")
+            m.box(880 + dx, cy - hw, z_cab + 26, 896 + dx, cy + hw, z_cab + 42, "u_iron")
             for p in [
-                (556, cy - 178, 0, 48, 34, 30, "u_ammo", 8),
-                (612, cy - 190, 0, 44, 32, 28, "u_ammo", -12),
-                (564, cy - 180, 30, 36, 28, 24, "u_ammo", 22),
-                (570, cy + 178, 0, 48, 34, 30, "u_ammo", -6),
+                (556 + dx, cy - 178, dz, 48, 34, 30, "u_ammo", 8),
+                (612 + dx, cy - 190, dz, 44, 32, 28, "u_ammo", -12),
+                (564 + dx, cy - 180, dz + 30, 36, 28, 24, "u_ammo", 22),
+                (570 + dx, cy + 178, dz, 48, 34, 30, "u_ammo", -6),
             ]:
                 gift_box(m, *p)
-            for dx, dy in ((650, cy + 186), (696, cy + 204), (960, cy - 196)):
-                m.cyl((dx, dy, 28), 0, 90, 18, 56, 8, "u_drum")
-            # Amber caged work floodlights
+            for cx_, dy_ in ((650, cy + 186), (696, cy + 204), (960, cy - 196)):
+                m.cyl((cx_ + dx, dy_, dz + 28), 0, 90, 18, 56, 8, "u_drum")
             for ly in (cy - 166, cy + 166):
-                lantern_post(m, 412, ly, 0, h=104, val=280, color=AMBER)
+                lantern_post(m, 412 + dx, ly, dz, h=104, val=280, color=AMBER)
 
         else:  # hard — heavily battered siege rig + battle wreckage + creeping Agartha incursion!
-            # Brutal spiked siege plow nose + heavy diagonal X-bracing across hull
-            m.hull([(596, cy - hw - 16, 8), (648, cy - hw - 16, 8), (648, cy - hw - 16, 114),
-                    (596, cy + hw + 16, 8), (648, cy + hw + 16, 8), (648, cy + hw + 16, 114)], "u_scorched", scale=1)
-            m.seg((654, cy - hw - 4, z_deck + 10), (960, cy + hw + 4, z_cab), 16, "u_hazard")
-            m.seg((654, cy + hw + 4, z_deck + 10), (960, cy - hw - 4, z_cab), 16, "u_hazard")
-            m.box(920, cy - hw - 4, z_hull, 1020, cy + hw + 4, z_hull + 20, "u_hazard")
-            # Tilted/damaged leaning stanchion + scattered debris & tipped fuel barrel
-            fr_bent = Frame((412, cy + 156, 0), 32.0, 68.0)
+            m.hull([(596 + dx, cy - hw - 16, dz + 8), (648 + dx, cy - hw - 16, dz + 8), (648 + dx, cy - hw - 16, dz + 114),
+                    (596 + dx, cy + hw + 16, dz + 8), (648 + dx, cy + hw + 16, dz + 8), (648 + dx, cy + hw + 16, dz + 114)], "u_scorched", scale=1)
+            m.seg((654 + dx, cy - hw - 4, z_deck + 10), (960 + dx, cy + hw + 4, z_cab), 16, "u_hazard")
+            m.seg((654 + dx, cy + hw + 4, z_deck + 10), (960 + dx, cy - hw - 4, z_cab), 16, "u_hazard")
+            m.box(920 + dx, cy - hw - 4, z_hull, 1020 + dx, cy + hw + 4, z_hull + 20, "u_hazard")
+            fr_bent = Frame((412 + dx, cy + 156, dz), 32.0, 68.0)
             m.obox(fr_bent, 0, 260, -12, 12, -12, 12, "u_iron")
-            m.cyl((720, cy - 220, 18), 35.0, 0.0, 18, 56, 8, "u_drum")  # knocked-over fuel drum
-            m.seg((540, cy - 188, 6), (628, cy - 216, 14), 10, "u_timber")
-            m.seg((572, cy - 222, 6), (618, cy - 168, 12), 10, "u_iron")
-            gift_box(m, 536, cy + 196, 0, 42, 32, 26, "u_ammo", 38)
-            # Creeping Agarthan incursion: jagged basalt spikes, eerie violet/cyan crystals, dormant rune slab!
+            m.cyl((720 + dx, cy - 220, dz + 18), 35.0, 0.0, 18, 56, 8, "u_drum")
+            m.seg((540 + dx, cy - 188, dz + 6), (628 + dx, cy - 216, dz + 14), 10, "u_timber")
+            m.seg((572 + dx, cy - 222, dz + 6), (618 + dx, cy - 168, dz + 12), 10, "u_iron")
+            gift_box(m, 536 + dx, cy + 196, dz, 42, 32, 26, "u_ammo", 38)
             spikes = [
-                (1480, cy - 196, 0, 180, 48, -18, 22),
-                (1560, cy - 238, 0, 240, 60, -24, 15),
-                (1510, cy + 190, 0, 210, 52, 20, -18),
-                (1630, cy + 230, 0, 290, 68, 16, -26),
-                (1660, cy - 170, 0, 260, 58, -12, -14),
+                (1480 + dx, cy - 196, dz, 180, 48, -18, 22),
+                (1560 + dx, cy - 238, dz, 240, 60, -24, 15),
+                (1510 + dx, cy + 190, dz, 210, 52, 20, -18),
+                (1630 + dx, cy + 230, dz, 290, 68, 16, -26),
+                (1660 + dx, cy - 170, dz, 260, 58, -12, -14),
             ]
             for sx_, sy_, sz_, h_, rad_, lean_x, lean_y in spikes:
                 pts = [(sx_ + rad_ * math.cos(a), sy_ + rad_ * math.sin(a), sz_ - 10) for a in np.arange(5) * 2 * math.pi / 5]
                 pts.append((sx_ + lean_x, sy_ + lean_y, sz_ + h_))
                 m.hull(pts, "u_agartha", scale=1.5)
-            # Faintly glowing violet/cyan crystal shards bursting around the bore mouth!
             for cx_, cy_, ch_, cr_, tx_, ty_ in (
-                (1460, cy - 160, 120, 18, -18, -10),
-                (1540, cy - 180, 165, 22, -22, 14),
-                (1520, cy + 162, 140, 20, -14, 18),
-                (1610, cy + 194, 195, 24, -24, -12),
-                (1640, cy - 150, 95, 16, -12, 8),
+                (1460 + dx, cy - 160, 120, 18, -18, -10),
+                (1540 + dx, cy - 180, 165, 22, -22, 14),
+                (1520 + dx, cy + 162, 140, 20, -14, 18),
+                (1610 + dx, cy + 194, 195, 24, -24, -12),
+                (1640 + dx, cy - 150, 95, 16, -12, 8),
             ):
-                pts = [(cx_ + cr_ * math.cos(a), cy_ + cr_ * math.sin(a), 0) for a in np.arange(5) * 2 * math.pi / 5]
-                pts.append((cx_ + tx_, cy_ + ty_, ch_))
+                pts = [(cx_ + cr_ * math.cos(a), cy_ + cr_ * math.sin(a), dz) for a in np.arange(5) * 2 * math.pi / 5]
+                pts.append((cx_ + tx_, cy_ + ty_, dz + ch_))
                 m.hull(pts, "u_acryst", scale=1)
-            # Ancient carved rune stone fragment protruding out of the bore edge
-            fr_rune = Frame((1636, cy - 164, 48), 22.0, -18.0)
+            fr_rune = Frame((1636 + dx, cy - 164, dz + 48), 22.0, -18.0)
             m.obox(fr_rune, -14, 14, -44, 44, -56, 78, "u_rune", scale=1)
-            # Crimson warning beacons + subtle eerie violet incursion rim glow
             for by in (cy - 148, cy + 148):
-                m.box(406, by - 6, 0, 418, by + 6, 118, "u_iron")
-                m.box(400, by - 12, 118, 424, by + 12, 144, "u_redlamp", scale=1)
-                m.light(412, by, 168, 320, RED)
-            m.light(1580, cy, 130, 280, VIOLET)
+                m.box(406 + dx, by - 6, dz, 418 + dx, by + 6, dz + 118, "u_iron")
+                m.box(400 + dx, by - 12, dz + 118, 424 + dx, by + 12, dz + 144, "u_redlamp", scale=1)
+                m.light(412 + dx, by, dz + 168, 320, RED)
+            m.light(1580 + dx, cy, dz + 130, 320, VIOLET)
 
         # Drive collar & tiered Christmas-tree drill bit pointing into the glacier bore!
-        zc = 138 + k * 8
-        m.cyl((1064, cy, zc), 0, 0, 46 + k * 6, 110, 8, "u_iron")
-        m.cyl((1034, cy, zc), 0, 0, 58 + k * 6, 26, 8, "u_brass")
-        x = 1096
+        zc = dz + 138 + k * 8
+        m.cyl((1064 + dx, cy, zc), 0, 0, 46 + k * 6, 110, 8, "u_iron")
+        m.cyl((1034 + dx, cy, zc), 0, 0, 58 + k * 6, 26, 8, "u_brass")
+        x = 1096 + dx
         for t in range(tiers):
             ra = R * (1.0 - (0.17 if name == "hard" else 0.19) * t)
             if name == "hard" and t % 2 == 1:
-                ra *= 1.12  # brutal serrated saw profile
+                ra *= 1.12
             rb = ra * 0.48
             L = 96
             pts = []
@@ -1079,37 +1301,26 @@ def sleigh_bays(m):
                 pts.append((x, cy + ra * math.cos(ang), zc + ra * math.sin(ang)))
                 pts.append((x + L, cy + rb * math.cos(ang), zc + rb * math.sin(ang)))
             m.hull(pts, "u_pine", scale=1)
-            if name == "med":  # brass armored collar rings between tiers
+            if name == "med":
                 m.cyl((x + 12, cy, zc), 0, 0, ra * 0.72, 14, 8, "u_brass")
             x += 78
         tip = x + 30
-        m.hull([(tip + dx, cy + dy, zc + dz) for dx, dy, dz in
+        m.hull([(tip + ddx, cy + ddy, zc + ddz) for ddx, ddy, ddz in
                 ((0, 0, 0), (36, 0, 0), (18, 18, 0), (18, -18, 0), (18, 0, 18), (18, 0, -18))],
                "u_star" if name != "hard" else "u_redlamp", scale=1)
         m.light(tip + 48, cy, zc + 68, 260, "1.0 0.88 0.46" if name != "hard" else RED)
 
-        # Bore mouth iron arch into the east glacier cliff (X=1672..1700)
+        # Bore mouth iron arch into the east cliff (X=1668+dx .. 1700+dx)
         for sy in (-1, 1):
-            m.box(1668, cy + sy * 176 - 16, 0, 1700, cy + sy * 176 + 16, 390, "u_iron")
-        m.box(1668, cy - 192, 362, 1700, cy + 192, 394, "u_iron")
-        m.box(1672, cy - 176, 352, 1696, cy + 176, 362, "u_hazard")
-        m.light(1780, cy, 260, 340 if name != "hard" else 240, WARM if name != "hard" else "0.7 0.35 0.65")
+            m.box(1668 + dx, cy + sy * 176 - 16, dz, 1700 + dx, cy + sy * 176 + 16, dz + 390, "u_iron")
+        m.box(1668 + dx, cy - 192, dz + 362, 1700 + dx, cy + 192, dz + 394, "u_iron")
+        m.box(1672 + dx, cy - 176, dz + 352, 1696 + dx, cy + 176, dz + 362, "u_hazard")
+        m.light(1780 + dx, cy, dz + 260, 340 if name != "hard" else 280, WARM if name != "hard" else "0.75 0.32 0.72")
 
-        # Gantry over the boarding pad with crisp bay sign (facing west toward deck + south toward lift!)
-        for sy in (-1, 1):
-            m.box(436, cy + sy * 108 - 12, 0, 460, cy + sy * 108 + 12, 300, "u_iron")
-            m.box(430, cy + sy * 108 - 16, 300, 466, cy + sy * 108 + 16, 312, "u_brass")
-        m.box(436, cy - 120, 280, 460, cy + 120, 304, trim_tex)
-        m.box(444, cy - 148, 312, 460, cy + 148, 386, "u_iron", faces={"xn": (sign, "fit")})
-        # Secondary side sign facing south (so players see all 3 bays cleanly walking north!)
-        m.box(460, cy - 156, 326, 716, cy - 140, 390, "u_iron", faces={"yn": (sign, "fit")})
-        for xx in (482, 694):
-            m.box(xx - 8, cy - 156, 0, xx + 8, cy - 140, 326, "u_iron")
-
-        # Distinct localized bay lighting
-        m.light((px0 + px1) / 2, cy, 96, 380, col)
-        m.light(520, cy, 230, 380 if name == "easy" else 310, WARM if name == "easy" else col)
-        m.light(780, cy, z_cab + 68, 300 if name != "hard" else 180, WARM if name != "hard" else RED)
+        # Distinct localized bay lighting (NO overhead drill signs or gantries!)
+        m.light((px0 + px1) / 2, cy, dz + 96, 380, col)
+        m.light(520 + dx, cy, dz + 230, 380 if name == "easy" else 310, WARM if name == "easy" else col)
+        m.light(780 + dx, cy, z_cab + 68, 300 if name != "hard" else 200, WARM if name != "hard" else RED)
 
 
 def north_agartha_gate(m):
@@ -1285,6 +1496,22 @@ def verify_lift_corridor(m):
         sys.exit("FATAL: %d static brush collisions in swept akira_lift corridor" % len(hits))
 
 
+def verify_lights_clear_of_mech(m):
+    """Assert NO light entity sits inside any Santa Mech convex hull."""
+    bad = []
+    for lp in m.light_pts:
+        p = np.array(lp, dtype=float)
+        for (x0, y0, z0, x1, y1, z1), eqs in m.mech_eqs:
+            if not (x0 - 2 <= p[0] <= x1 + 2 and y0 - 2 <= p[1] <= y1 + 2 and z0 - 2 <= p[2] <= z1 + 2):
+                continue
+            if np.all(eqs[:, :3] @ p + eqs[:, 3] < 2.0):
+                bad.append((lp, (x0, y0, z0, x1, y1, z1)))
+    if bad:
+        for item in bad[:10]:
+            print("LIGHT INSIDE MECH:", item, file=sys.stderr)
+        sys.exit("FATAL: %d lights inside Santa Mech hulls" % len(bad))
+
+
 def build():
     m = Map()
     C = Cliffs(m.rng)
@@ -1300,6 +1527,7 @@ def build():
     atmosphere(m)
     spawns_and_safety(m)
     verify_lift_corridor(m)
+    verify_lights_clear_of_mech(m)
     head = (
         '{\n"classname" "worldspawn"\n'
         '"message" "Workshop Hub"\n'
@@ -1317,7 +1545,8 @@ def build():
         '"_sunlight2_color" "0.35 0.58 0.90"\n'
     )
     text = head + "\n".join(m.B) + "\n}\n" + "\n".join(m.E + m.L) + "\n"
-    assert "u_s_titan" not in text and "GLACIER TITAN" not in text, "Forbidden titan label found!"
+    for forbidden in ("u_s_titan", "GLACIER TITAN", "u_s_easy", "u_s_med", "u_s_hard", "hub_santa_mech"):
+        assert forbidden not in text, "Forbidden token found: %s" % forbidden
     return text, m
 
 
