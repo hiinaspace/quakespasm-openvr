@@ -90,3 +90,6 @@ maps/kit/kit_agartha_shrine.bsp
 maps/kit/kit_scaffold_tower.bsp
 maps/kit/kit_stair_flight.bsp
 maps/kit/kit_rim_walkway.bsp
+maps/kit/kit_temple_cloister.bsp
+maps/kit/kit_temple_stairhall.bsp
+maps/kit/kit_temple_vault.bsp

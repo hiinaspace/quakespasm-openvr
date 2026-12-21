@@ -44,7 +44,7 @@ static unsigned PresetFeatures (const char *preset, int macro, bool tall, int32_
 
 typedef struct
 {
-	int	   connected, attempts, rank, points, reached, mpoints, mreached, blocked, tested, helix, drop, throat, merged, weave, nook;
+	int	   connected, attempts, rank, points, reached, mpoints, mreached, blocked, tested, helix, drop, throat, merged, weave, nook, temple;
 	int	   rooms[MK_COUNT];
 	int	   sub[SB_COUNT];
 	long   basalt;				// solid basalt samples in the finished field
@@ -524,7 +524,7 @@ static int Run (unsigned seed, unsigned features, const int32_t size[3], result_
 				fprintf (stderr, "  dig-immunity: basalt %d->%d (mat %d->%d), neighbour %d->%d, %d detach ops (seeds %s), basalt voxels %ld->%ld\n", sb0, sb1, mb0, mb1, sn0, sn1, islands, det_ok ? "ok" : "BASALT", out->basalt, basalt_after);
 		}
 	}
-	out->helix = t->plan->macro_tunnels[0], out->drop = t->plan->macro_tunnels[1], out->throat = t->plan->macro_tunnels[2], out->merged = t->plan->macro_merged, out->weave = t->plan->macro_weaves, out->nook = t->plan->macro_nooks;
+	out->helix = t->plan->macro_tunnels[0], out->drop = t->plan->macro_tunnels[1], out->throat = t->plan->macro_tunnels[2], out->merged = t->plan->macro_merged, out->weave = t->plan->macro_weaves, out->nook = t->plan->macro_nooks, out->temple = t->plan->macro_temples;
 	CaveFree (c);
 	Terrain_Free (t);
 	return 0;
@@ -561,11 +561,11 @@ int main (int argc, char **argv)
 		result_t a, b;
 		Run (seed, features, size, &a, true);
 		if (getenv ("NODET")) b = a; else Run (seed, features, size, &b, false);
-		const bool det = a.hash == b.hash, ok = a.connected && (macro == 0 || (a.merged >= 1 && a.weave >= 1 && a.nook >= 4)) && a.mreached == a.mpoints && det && (!a.basalt || (a.dig_found && a.dig_ok));
+		const bool det = a.hash == b.hash, ok = a.connected && (macro == 0 || (a.merged >= 1 && a.weave >= 1 && a.nook >= 4 && a.temple >= 1)) && a.mreached == a.mpoints && det && (!a.basalt || (a.dig_found && a.dig_ok));
 		printf ("%s%s macro %d seed %2u: anchors %s (attempt %d rank %d), macro-room points %d/%d (all rooms %d/%d), sightlines %d/%d blocked, rooms T%d C%d W%d X%d S%d, connectors helix %d drop %d "
-				"throat %d merged %d weave %d nook %d, zspan %.0f, xyspan %.0f, aspect %.2f, sockets %d, subbiomes W%d C%d B%d A%d, basalt %ld vox, dig-immunity %s, %.0f ms, hash %016" PRIx64 " %s\n",
+				"throat %d merged %d weave %d nook %d temple %d, zspan %.0f, xyspan %.0f, aspect %.2f, sockets %d, subbiomes W%d C%d B%d A%d, basalt %ld vox, dig-immunity %s, %.0f ms, hash %016" PRIx64 " %s\n",
 				preset, tall ? " tall" : "", macro, seed, a.connected ? "ok" : "FAIL", a.attempts, a.rank, a.mreached, a.mpoints, a.reached, a.points, a.blocked, a.tested, a.rooms[1], a.rooms[2], a.rooms[3],
-				a.rooms[4], a.rooms[5], a.helix, a.drop, a.throat, a.merged, a.weave, a.nook, a.zspan, a.xyspan, a.xyspan > 0 ? a.zspan / a.xyspan : 0, a.sockets, a.sub[SB_WORKSHOP], a.sub[SB_CREVASSE], a.sub[SB_BASALT], a.sub[SB_AGARTHA], a.basalt,
+				a.rooms[4], a.rooms[5], a.helix, a.drop, a.throat, a.merged, a.weave, a.nook, a.temple, a.zspan, a.xyspan, a.xyspan > 0 ? a.zspan / a.xyspan : 0, a.sockets, a.sub[SB_WORKSHOP], a.sub[SB_CREVASSE], a.sub[SB_BASALT], a.sub[SB_AGARTHA], a.basalt,
 				!a.basalt ? "n/a" : a.dig_found && a.dig_ok ? "ok" : a.dig_found ? "FAIL" : "NO-CASE", a.ms, a.hash, det ? "deterministic" : "NONDETERMINISTIC");
 		bad += !ok;
 	}

@@ -84,6 +84,7 @@ typedef struct
 	int macro_merged;	  // merged double-chamber breaches (one per macro cave)
 	int macro_weaves;	  // connector stretches split into two woven strands
 	int macro_nooks;	  // recessed cover cubbies and raised enemy perches along connectors
+	int macro_temples;	  // buried Seal Cult temple connectors (kit_temple_*), at most two per macro cave
 	int num_rooms;
 	terrain_plan_room_t rooms[TERRAIN_PLAN_ROOMS];
 	float chords[64][2][3];
@@ -104,6 +105,9 @@ typedef enum
 	TERRAIN_KIT_SCAFFOLD_TOWER,
 	TERRAIN_KIT_STAIR_FLIGHT,
 	TERRAIN_KIT_RIM_WALKWAY,
+	TERRAIN_KIT_TEMPLE_CLOISTER,
+	TERRAIN_KIT_TEMPLE_STAIRHALL,
+	TERRAIN_KIT_TEMPLE_VAULT,
 	TERRAIN_KIT_KIND_COUNT
 } terrain_kit_kind_t;
 

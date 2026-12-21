@@ -14,7 +14,7 @@
 entity_t *CL_NewTempEntity (void); // cl_tent.c
 
 #define MAX_TERRAIN_PROPS	 160
-#define MAX_TERRAIN_STRINGS	 24
+#define MAX_TERRAIN_STRINGS	 40
 #define MAX_STRING_BULBS	 28
 #define MAX_TERRAIN_GLOWS	 48
 #define MAX_TERRAIN_CRYSTALS 64
@@ -48,6 +48,7 @@ typedef struct
 	byte   colors[MAX_STRING_BULBS];
 	vec3_t	 anchor_a, anchor_b; // macro caves: solid points behind each end; a kit end never goes away
 	qboolean has_anchors, a_kit, b_kit, active;
+	qboolean flags; // Seal Cult prayer flags: cloth pennants on the cord instead of fairy bulbs (colors[] indexes prayer_flag_colors)
 } terrain_string_t;
 
 typedef struct
@@ -91,6 +92,8 @@ static terrain_cable_t	 terrain_cables[MAX_TERRAIN_CABLES];
 static int				 terrain_num_cables;
 static const terrain_t *terrain_props_for;
 
+// Prayer-flag cloth (monastery crimson, ochre gold, glacier cyan, weathered cream), as 0..255 colour; the terrain pass halves light, so 0.5 is full
+static const byte prayer_flag_colors[4][3] = {{148, 28, 24}, {172, 126, 32}, {44, 128, 152}, {152, 144, 122}};
 static const float bulb_colors[5][3] = {{1.0f, 0.12f, 0.08f}, {0.15f, 1.0f, 0.2f}, {1.0f, 0.78f, 0.15f}, {0.2f, 0.45f, 1.0f}, {1.0f, 0.95f, 0.85f}};
 
 static uint32_t PropRandom (uint32_t *s)
@@ -654,6 +657,35 @@ static void KitGlow (const terrain_socket_t *so, float dz, float radius, const f
 	AddAnchoredGlow (o, radius, rgb, 0.06f, NULL, true);
 }
 
+static void KitGlowAt (const terrain_socket_t *so, float lx, float ly, float dz, float radius, const float rgb[3])
+{
+	vec3_t fwd, side;
+	SocketFrame (so, fwd, side);
+	vec3_t o = {so->pos[0] + fwd[0] * lx + side[0] * ly, so->pos[1] + fwd[1] * lx + side[1] * ly, so->pos[2] + dz};
+	AddAnchoredGlow (o, radius, rgb, 0.06f, NULL, true);
+}
+
+// A point in a kit piece's own frame (local x forward, y to the left, z up from its origin).
+static void KitPoint (const terrain_socket_t *so, float lx, float ly, float lz, vec3_t out)
+{
+	vec3_t fwd, side;
+	SocketFrame (so, fwd, side);
+	out[0] = so->pos[0] + fwd[0] * lx + side[0] * ly;
+	out[1] = so->pos[1] + fwd[1] * lx + side[1] * ly;
+	out[2] = so->pos[2] + lz;
+}
+
+// A prop the kit carries: it stands on brushwork that digging cannot remove, so it never needs a terrain anchor and is drawn inside the piece.
+static terrain_prop_t *KitProp (qmodel_t *model, const vec3_t origin, float yaw, float scale)
+{
+	terrain_prop_t *p = AddProp (model, origin, yaw, 0);
+	if (!p)
+		return NULL;
+	p->scale = (byte)ENTSCALE_ENCODE (scale);
+	p->kit_anchored = true;
+	return p;
+}
+
 static float Dist3 (const vec3_t a, const vec3_t b)
 {
 	vec3_t d;
@@ -810,6 +842,100 @@ static void MacroStrings (const terrain_t *t, uint32_t *rng)
 	}
 }
 
+// A prayer-flag cord between two kit-carried points: cloth pennants hang from a catenary (the fairy-light strings stay in the Workshop).
+static void FlagString (const vec3_t a, const vec3_t b)
+{
+	if (terrain_num_strings == MAX_TERRAIN_STRINGS)
+		return;
+	terrain_string_t *str = &terrain_strings[terrain_num_strings];
+	memset (str, 0, sizeof (*str));
+	VectorCopy (a, str->a);
+	VectorCopy (b, str->b);
+	const float len = Dist3 (a, b);
+	str->sag = q_min (14.0f + len * 0.12f, 56.0f);
+	str->num_bulbs = CLAMP (6, (int)(len / 11.0f), MAX_STRING_BULBS);
+	for (int i = 0; i < str->num_bulbs; ++i)
+	{
+		const float f = ((float)i + 0.5f) / (float)str->num_bulbs;
+		for (int k = 0; k < 3; ++k)
+			str->bulbs[i][k] = a[k] + (b[k] - a[k]) * f;
+		str->bulbs[i][2] -= str->sag * 4.0f * f * (1.0f - f) + 2.0f;
+		str->colors[i] = (byte)((i + terrain_num_strings) & 3);
+	}
+	str->flags = true;
+	str->a_kit = str->b_kit = true; // both ends are brushwork: no terrain anchor, the flags never go away
+	str->active = true;
+	++terrain_num_strings;
+}
+
+static void FlagStringLocal (const terrain_socket_t *so, float ax, float ay, float az, float bx, float by, float bz)
+{
+	vec3_t a, b;
+	KitPoint (so, ax, ay, az, a);
+	KitPoint (so, bx, by, bz, b);
+	FlagString (a, b);
+}
+
+// Seal Cult temple dressing: seated seal statues in the candle niches, warm niche glows, a cyan rune glow, prayer flags across the nave.
+static void MacroTempleSocket (const terrain_socket_t *so, qmodel_t *seal, qmodel_t *iceseal)
+{
+	static const float warm[3] = {1.0f, 0.58f, 0.22f}, cyan[3] = {0.25f, 0.82f, 0.95f};
+	float			   yaw_in[2]; // statue headings for the +side and -side niche: facing the nave
+	yaw_in[0] = so->yaw - 90.0f;
+	yaw_in[1] = so->yaw + 90.0f;
+	vec3_t p;
+	switch (so->kind)
+	{
+	case TERRAIN_KIT_TEMPLE_CLOISTER:
+		for (int sd = 0; sd < 2; ++sd)
+		{
+			const float sy = sd ? -1.0f : 1.0f;
+			KitPoint (so, 0.0f, sy * 150.0f, 16.0f, p);
+			KitProp (seal, p, yaw_in[sd], 0.75f);
+			KitGlowAt (so, 0.0f, sy * 140.0f, 70.0f, 170.0f, warm);
+		}
+		KitGlowAt (so, 232.0f, 0.0f, 150.0f, 130.0f, cyan);
+		FlagStringLocal (so, -128, -96, 156, 128, 96, 156);
+		FlagStringLocal (so, -128, 96, 150, 128, -96, 150);
+		break;
+	case TERRAIN_KIT_TEMPLE_VAULT:
+		for (int sd = 0; sd < 2; ++sd)
+		{
+			const float sy = sd ? -1.0f : 1.0f;
+			KitPoint (so, 0.0f, sy * 166.0f, 16.0f, p);
+			KitProp (seal, p, yaw_in[sd], 0.75f);
+			KitGlowAt (so, 0.0f, sy * 156.0f, 70.0f, 170.0f, warm);
+		}
+		KitPoint (so, 0.0f, 0.0f, 48.0f, p);
+		KitProp (iceseal, p, so->yaw + 180.0f, 1.0f);
+		KitGlowAt (so, 0.0f, 0.0f, 96.0f, 190.0f, cyan);
+		FlagStringLocal (so, -70, -156, 152, -70, 156, 152);
+		FlagStringLocal (so, 70, 156, 152, 70, -156, 152);
+		break;
+	default: // the stair hall: a niche over each perch ledge, the rune lintel at the top
+		for (int sd = 0; sd < 2; ++sd)
+		{
+			const float sy = sd ? -1.0f : 1.0f;
+			KitPoint (so, 32.0f, sy * 160.0f, 88.0f, p);
+			KitProp (seal, p, yaw_in[sd], 0.5f);
+			KitGlowAt (so, 32.0f, sy * 146.0f, 130.0f, 170.0f, warm);
+		}
+		KitGlowAt (so, 226.0f, 0.0f, 296.0f, 190.0f, cyan);
+		FlagStringLocal (so, 40, -158, 226, 40, 158, 226);
+		FlagStringLocal (so, -110, 158, 192, -110, -158, 192);
+		break;
+	}
+}
+
+// Prayer flags over the Agartha gates and shrines of the rooms (no fairy bulbs here).
+static void MacroAgarthaFlags (const terrain_socket_t *so)
+{
+	if (so->kind == TERRAIN_KIT_AGARTHA_GATE)
+		FlagStringLocal (so, 46, -124, 222, 46, 124, 222);
+	else if (so->kind == TERRAIN_KIT_AGARTHA_SHRINE)
+		FlagStringLocal (so, 0, -58, 156, 0, 58, 156);
+}
+
 static qboolean MacroCableTry (const terrain_t *t, const terrain_socket_t *so, int variant, float sign, float run)
 {
 	static const vec3_t up = {0, 0, 1};
@@ -955,6 +1081,12 @@ static void BuildMacro (const terrain_t *t, uint32_t *rng)
 	for (int i = 0; i < t->num_sockets; ++i)
 		if (t->sockets[i].kind == TERRAIN_KIT_AGARTHA_PLINTH || t->sockets[i].kind == TERRAIN_KIT_AGARTHA_SHRINE)
 			MacroAgarthaSocket (t, rng, &t->sockets[i], relics, plinth, rune);
+	// the temples' lights and the Agartha flags before the rooms' dressing, so the glow and string budgets cannot starve them
+	for (int i = 0; i < t->num_sockets; ++i)
+		if (t->sockets[i].kind >= TERRAIN_KIT_TEMPLE_CLOISTER && t->sockets[i].kind <= TERRAIN_KIT_TEMPLE_VAULT)
+			MacroTempleSocket (&t->sockets[i], relics[0], relics[1]);
+		else
+			MacroAgarthaFlags (&t->sockets[i]);
 	if (t->plan)
 		for (int i = 0; i < t->plan->num_rooms; ++i)
 		{
@@ -1211,7 +1343,7 @@ void R_Terrain_AddEntities (void)
 	for (int i = 0; i < terrain_num_props; ++i)
 	{
 		const terrain_prop_t *p = &terrain_props[i];
-		if (!p->active || InStructure (p->origin))
+		if (!p->active || (!p->kit_anchored && InStructure (p->origin)))
 			continue;
 		entity_t *ent = CL_NewTempEntity ();
 		if (!ent)
@@ -1468,6 +1600,28 @@ void R_TerrainProps_Draw (cb_context_t *cbx)
 			continue;
 		vec3_t					prev;
 		VectorCopy (str->a, prev);
+		if (str->flags)
+		{
+			vec3_t along = {str->b[0] - str->a[0], str->b[1] - str->a[1], 0.0f};
+			VectorNormalize (along);
+			for (int i = 0; i < str->num_bulbs; ++i)
+			{
+				vec3_t knot = {str->bulbs[i][0], str->bulbs[i][1], str->bulbs[i][2] + 1.0f};
+				n += PushCord (out + n, prev, knot);
+				// a pennant: 8 wide along the cord, 10 long, its tip stirring in a draught
+				const float	 sway = 1.6f * sinf (time * 1.7f + (float)i * 0.9f + (float)s);
+				const byte	*fc = prayer_flag_colors[str->colors[i] & 3];
+				const byte	 rgb[3] = {(byte)(fc[0] >> 1), (byte)(fc[1] >> 1), (byte)(fc[2] >> 1)};
+				vec3_t		 l = {knot[0] - along[0] * 4.0f, knot[1] - along[1] * 4.0f, knot[2]}, r = {knot[0] + along[0] * 4.0f, knot[1] + along[1] * 4.0f, knot[2]};
+				vec3_t		 tip = {knot[0] - along[1] * sway, knot[1] + along[0] * sway, knot[2] - 10.0f};
+				PushTri (out + n, l, r, tip, rgb);
+				PushTri (out + n + 3, r, l, tip, rgb); // cloth shows from both sides
+				n += 6;
+				VectorCopy (knot, prev);
+			}
+			n += PushCord (out + n, prev, str->b);
+			continue;
+		}
 		for (int i = 0; i < str->num_bulbs; ++i)
 		{
 			vec3_t knot;

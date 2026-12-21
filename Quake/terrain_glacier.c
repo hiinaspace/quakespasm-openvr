@@ -4542,12 +4542,15 @@ typedef struct
 	gpts_t	ambush; // closets off a braid
 	int		helix, stepdrop, throat; // lab_macro connectors laid on this tunnel
 	int		weaves, nooks;			 // round 6: woven second strands and recessed cubbies/perches
+	bool	has_temple;				 // round 7: a buried Seal Cult temple (kit_temple_*) stands on this connector
+	gsock_t temple;
 } gtunnel_t;
 
 typedef struct
 {
 	gpts_t *v;
 	int		n, cap;
+	int		temples; // round 7: temple connectors placed so far this attempt
 } gtaken_t; // polylines already laid, for keeping later tunnels apart
 
 static void TakenPush (gtaken_t *t, const gpts_t *pts)
@@ -5254,6 +5257,150 @@ static bool MacroSpotClear (const gmission_t *m, const gedge_t *e, const gparams
 	return near <= 0 || !(P->tall_vertical ? NearTakenZ (taken, x, y, z, near) : NearTaken (taken, x, y, near));
 }
 
+// ---- Round 7: buried Seal Cult / Agartha temple connectors (macro caves only) ----
+// One or two main/loop connectors per macro cave carry a prebuilt temple passage (kit_temple_cloister / _vault: flat, 512 / 448 long;
+// kit_temple_stairhall: 512 long climbing 128). The connector is straightened for the temple's length (one plan segment, floor knots
+// rewritten so the tunnel's floor meets the kit's exactly), the kit's footprint gets a cavity and a pad (ContactPrims), and the
+// connector's own weaves and nooks keep 300 u away.
+#define TEMPLE_MIN_D 700
+// The straight portal-to-portal distance of an edge that may carry a temple (0 when it may not): not merged, fused or a drop, and the
+// straight route (which a temple connector takes) keeps 1.25 room radii off every room it could touch.
+static double TempleEdgeD (const gmission_t *m, int ei, bool tall)
+{
+	const gedge_t *e = &m->edges[ei];
+	if (e->merged || e->fused || e->kind == E_DROP)
+		return 0;
+	const gportal_t *pa = EdgePortal (&m->nodes[e->a], ei), *pb = EdgePortal (&m->nodes[e->b], ei);
+	const double	 x0 = pa->pos[0] + pa->dir[0] * 40, y0 = pa->pos[1] + pa->dir[1] * 40, x1 = pb->pos[0] + pb->dir[0] * 40, y1 = pb->pos[1] + pb->dir[1] * 40;
+	const double	 D = Hyp2 (x1 - x0, y1 - y0);
+	if (fabs (pb->pos[2] - pa->pos[2]) > (tall ? 0.34 : 0.2) * (D - 140)) // a straight route is the shortest one: it must still be walkable (below 26 degrees) uphill or down
+		return 0;
+	for (int ni = 0; ni < m->nnodes; ++ni)
+	{
+		const gnode_t *n = &m->nodes[ni];
+		if (ni == e->a || ni == e->b)
+			continue;
+		double lo, hi;
+		NodeZ (n, &lo, &hi);
+		for (int q = 0; q <= 48; ++q)
+		{
+			const double f = q / 48.0, x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f, z = pa->pos[2] + (pb->pos[2] - pa->pos[2]) * f;
+			if (tall && !(z + 290 > lo && z - 120 < hi))
+				continue;
+			double u, v;
+			ToLocal (n, x, y, &u, &v);
+			if (Sq (u / (n->R * n->ax)) + Sq (v / (n->R * n->ay)) < 1.25 * 1.25)
+				return 0;
+		}
+	}
+	return D;
+}
+static bool TempleEdgePrio (const gmission_t *m, int ei)
+{
+	const gedge_t *e = &m->edges[ei];
+	const int	   sa = m->nodes[e->a].subbiome, sb = m->nodes[e->b].subbiome;
+	return sa == SB_AGARTHA || sa == SB_BASALT || sb == SB_AGARTHA || sb == SB_BASALT;
+}
+// Whether this connector should try for a temple: the first two eligible ones in edge order, Agartha/basalt-room connectors first.
+static bool WantTemple (const gmission_t *m, int ei, const gparams_t *P, const gtaken_t *taken)
+{
+	if (P->macro_mode <= 0 || taken->temples >= 1 || TempleEdgeD (m, ei, P->tall_vertical) < TEMPLE_MIN_D)
+		return false;
+	if (TempleEdgePrio (m, ei))
+		return true;
+	for (int j = ei + 1; j < m->nedges; ++j)
+		if (TempleEdgePrio (m, j) && TempleEdgeD (m, j, P->tall_vertical) >= TEMPLE_MIN_D)
+			return false;
+	return true;
+}
+static bool TempleNear (const gtunnel_t *tn, double x, double y, double rad)
+{
+	return tn->has_temple && Hyp2 (x - tn->temple.x, y - tn->temple.y) < rad;
+}
+// Fits a temple on one straight plan segment of the connector and replaces the floor profile: flat 70 at each portal, then a steady
+// grade into the temple's floor (flat, or the stair hall's exact 128 climb), through it, and a steady grade out. plan/cum are the zigzag
+// plan and its cumulative lengths; knots[24] receives the new profile. Tries the 512 kits first on even hashes, the 448 vault first on odd.
+static bool TemplePlace (const gmission_t *m, int ei, const gparams_t *P, const gtaken_t *taken, const double (*plan)[2], int np, const double *cum, double tot,
+						 double (*knots)[2], int *nk, double za, double zb, gtunnel_t *tn)
+{
+	const gedge_t *e = &m->edges[ei];
+	const int	   pref = (int)(Hash32 (P->seed, 0x54454d50u + (uint32_t)ei) & 1);
+	const double   delta = zb - za, maxgrade = 0.45;
+	for (int li = 0; li < 2; ++li)
+	{
+		const double len = (li ^ pref) ? 448 : 512;
+		for (int k = 1; k < np; ++k)
+		{
+			const double sl = cum[k] - cum[k - 1];
+			if (sl < len + 16)
+				continue;
+			const double lo_d = Maxd (80, cum[k - 1] + 8), hi_d = Mind (tot - 80, cum[k] - 8) - len;
+			if (hi_d < lo_d)
+				continue;
+			const double ux = (plan[k][0] - plan[k - 1][0]) / sl, uy = (plan[k][1] - plan[k - 1][1]) / sl;
+			for (int j = 0; j < 160; ++j)
+			{
+				const double d0 = (lo_d + hi_d) / 2 + (j & 1 ? 1 : -1) * ((j + 1) / 2) * 48.0, d1 = d0 + len;
+				if (d0 < lo_d - 1e-6 || d0 > hi_d + 1e-6)
+					continue;
+				bool clear = true;
+				for (int q = 0; q <= 4 && clear; ++q)
+				{
+					const double d = d0 + len * q / 4, x = plan[k - 1][0] + ux * (d - cum[k - 1]), y = plan[k - 1][1] + uy * (d - cum[k - 1]);
+					const double z = za + delta * d / tot; // a tall cave asks about heights: the straight-line floor is close enough for the room test
+					clear = fabs (x) <= P->half[0] - 260 && fabs (y) <= P->half[1] - 260 &&
+							!(P->tall_vertical ? InOtherRoomZ (m, e->a, e->b, x, y, z, 110) : InOtherRoom (m, e->a, e->b, x, y, 110)) &&
+							!(P->tall_vertical ? NearTakenZ (taken, x, y, z, 130) : NearTaken (taken, x, y, 190));
+				}
+#ifdef DEBUG_TEMPLE
+				if (!clear)
+				{
+					const double dm = d0 + len / 2, mx = plan[k - 1][0] + ux * (dm - cum[k - 1]), my = plan[k - 1][1] + uy * (dm - cum[k - 1]);
+					fprintf (stderr, "    window len %.0f d0 %.0f mid (%.0f,%.0f) not clear: bounds %d room %d taken %d\n", len, d0, mx, my, fabs (mx) <= P->half[0] - 260 && fabs (my) <= P->half[1] - 260,
+							 !InOtherRoom (m, e->a, e->b, mx, my, 110), !NearTaken (taken, mx, my, 210));
+				}
+#endif
+				if (!clear)
+					continue;
+				const bool	 stair_first = len > 480 && (fabs (delta) >= 80 || (P->attempt & 1)); // a retry may ask for the stair hall on level ground too
+				for (int pass = 0; pass < 2; ++pass)
+				{
+					const bool	 stair = (pass == 0) == stair_first; // the preferred kind first, then the other
+					if (stair && len < 480)
+						continue;
+					const double c = stair ? (delta >= 0 ? 128 : -128) : 0, rest = delta - c;
+					double		 flat = 70, l1 = d0 - flat, l2 = tot - flat - d1, zs0 = za + rest * l1 / (l1 + l2), zs1 = zs0 + c;
+					if (fabs (zs0 - za) > maxgrade * l1 || fabs (zb - zs1) > maxgrade * l2)
+					{
+						// tight on a short connector: shorten the flat landings at the portals so the ramp has room
+						flat = 24, l1 = d0 - flat, l2 = tot - flat - d1, zs0 = za + rest * l1 / (l1 + l2), zs1 = zs0 + c;
+						if (fabs (zs0 - za) > maxgrade * l1 || fabs (zb - zs1) > maxgrade * l2)
+							continue;
+					}
+					const bool up = c >= 0;
+					const int  kind = stair ? TERRAIN_KIT_TEMPLE_STAIRHALL : len > 480 ? TERRAIN_KIT_TEMPLE_CLOISTER : TERRAIN_KIT_TEMPLE_VAULT;
+#ifdef DEBUG_TEMPLE
+					if (getenv ("TEMPLE_MASK") && !((atoi (getenv ("TEMPLE_MASK")) >> (kind - TERRAIN_KIT_TEMPLE_CLOISTER)) & 1))
+						continue;
+					if (getenv ("TEMPLE_EDGE") && atoi (getenv ("TEMPLE_EDGE")) != ei)
+						continue;
+#endif
+					const double kz[6][2] = {{0, za}, {flat, za}, {d0, zs0}, {d1, zs1}, {tot - flat, zb}, {tot, zb}};
+					for (int i = 0; i < 6; ++i)
+						knots[i][0] = kz[i][0], knots[i][1] = kz[i][1];
+					*nk = 6;
+					const double dm = d0 + len / 2, mx = plan[k - 1][0] + ux * (dm - cum[k - 1]), my = plan[k - 1][1] + uy * (dm - cum[k - 1]);
+					const bool	 flip = stair && !up; // the stair hall climbs +X: a connector that descends along the path faces backwards
+					tn->has_temple = true;
+					tn->temple = (gsock_t){mx, my, stair ? (up ? zs0 : zs1) : zs0, GAtan2 (flip ? -uy : uy, flip ? -ux : ux), kind, e->a};
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 // Two strands for a stretch of a long connector. Form 0 bows a second tube sideways and back, which leaves a rock pillar
 // between the strands; form 1 raises a second tube beside the route as a high-ground bypass with ramped ends. The main
 // route (already laid, and spined) is never touched, so the strands are pure combat flanks.
@@ -5286,6 +5433,10 @@ static int MacroWeaveConnector (const gmission_t *m, int ei, const gparams_t *P,
 			ok = WeavePathDir (&tn->path, d0 + wl * i / (NS - 1), len, &tx[i], &ty[i]);
 		}
 		if (!ok || fabs (base[NS - 1][2] - base[0][2]) > 0.3 * wl)
+			continue;
+		for (int i = 0; i < NS && ok; ++i)
+			ok = !TempleNear (tn, base[i][0], base[i][1], 300); // keep clear of a temple on this connector
+		if (!ok)
 			continue;
 		for (int s = 0; s < 2; ++s)
 		{
@@ -5344,6 +5495,8 @@ static int MacroConnectorNooks (const gmission_t *m, int ei, const gparams_t *P,
 			const double cen = wall + 0.4 * depth, ox = c[0] + lx * cen, oy = c[1] + ly * cen, tipx = c[0] + lx * (wall + depth), tipy = c[1] + ly * (wall + depth);
 			if (!MacroSpotClear (m, e, P, taken, ox, oy, c[2], 96, 80, 0) || !MacroSpotClear (m, e, P, taken, tipx, tipy, c[2], 96, 80, 0))
 				continue;
+			if (TempleNear (tn, c[0], c[1], 300) || TempleNear (tn, tipx, tipy, 300))
+				continue;
 			const double fz = c[2] + (type ? raise : 0), theta = GAtan2 (ly, lx);
 			gprim_t		*q = Ell (prims, 0, ox, oy, fz + 0.5 * 104, 0.6 * depth, 0.62 * rn, 0.5 * 104, theta);
 			TunnelBase (q, rough);
@@ -5382,8 +5535,14 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 		return;
 	}
 
+#ifdef DEBUG_TEMPLE
+	if (getenv ("T_LIST"))
+		fprintf (stderr, "  edge %d (%d-%d) kind %d merged %d fused %d D %.0f dz %.0f eligD %.0f\n", ei, e->a, e->b, e->kind, e->merged, e->fused, D, zb - za, TempleEdgeD (m, ei, P->tall_vertical));
+#endif
+	const bool want_temple = WantTemple (m, ei, P, taken);
+
 	// braid: a long main tunnel becomes two intertwined strands, a hall/hallway hybrid
-	if (shape && e->kind == E_MAIN && P->braids && D > 780 && m->braids < 2 && !(P->macro_mode > 0 && e->merged) && Rf (R) < 0.6)
+	if (shape && e->kind == E_MAIN && P->braids && D > 780 && m->braids < 2 && !(P->macro_mode > 0 && e->merged) && !want_temple && Rf (R) < 0.6)
 	{
 		const gbraidctx_t bc = {pa, pb, {s0[0], s0[1]}, {t0[0], t0[1]}, za, zb, r, rough, stub};
 		if (BraidPrims (m, e, P, R, taken, &bc, prims, tn))
@@ -5405,7 +5564,7 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 	double		 plan[GPLAN][2] = {{s0[0], s0[1]}, {s1[0], s1[1]}};
 	int			 np = 2, bends[16], nbends = 0;
 	bool		 helix = false;
-	if (P->tall_vertical && e->kind != E_DROP && fabs (zb - za) > 130 && D > 160)
+	if (P->tall_vertical && e->kind != E_DROP && fabs (zb - za) > 130 && D > 160 && !want_temple)
 	{
 		// Steep: the floor needs about |dz| / tan 26 of path (and the profile below keeps 70 level at each end). A bowed helix if it is
 		// long enough, else a coil of one to three turns.
@@ -5424,13 +5583,13 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 		}
 		tn->helix = helix;
 	}
-	else if (P->macro_mode > 0 && e->kind != E_DROP && fabs (zb - za) > 130 && D > 420)
+	else if (P->macro_mode > 0 && e->kind != E_DROP && fabs (zb - za) > 130 && D > 420 && !want_temple)
 	{
 		helix = HelixPlan (m, e, P, R, taken, r, D, s1, t1, lx, ly, plan, &np, bends, &nbends, za, zb);
 		tn->helix = helix;
 	}
 	const bool detour = P->doglegs && shape && D > 460;
-	const int	 nbend = helix ? 0 : detour ? (D > 1050 ? 2 : 1) : !shape ? 0 : e->kind == E_POCKET ? Ri (R, 0, 1) : D < 520 ? Ri (R, 0, 1) : D < 950 ? Ri (R, 1, 2) : Ri (R, 2, 3);
+	const int	 nbend = helix || want_temple ? 0 : detour ? (D > 1050 ? 2 : 1) : !shape ? 0 : e->kind == E_POCKET ? Ri (R, 0, 1) : D < 520 ? Ri (R, 0, 1) : D < 950 ? Ri (R, 1, 2) : Ri (R, 2, 3);
 	if (nbend)
 	{
 		double sign = Rsign (R);
@@ -5464,10 +5623,10 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 
 	// floor profile: knots (d, z)
 	const double dz = zb - za, lo = 70, hi = tot - 70, avail = hi - lo, need = fabs (dz) / TAN26;
-	double		 knots[16][2];
+	double		 knots[24][2];
 	int			 nk = 0;
 #define KNOT(d, z) (knots[nk][0] = (d), knots[nk][1] = (z), nk++)
-	if (detour && fabs (dz) < 90 && avail > 480)
+	if (detour && !want_temple && fabs (dz) < 90 && avail > 480)
 	{
 		// Leave an 80-unit landing and keep both approaches below 26 degrees.
 		const double run = (avail - 80) / 2;
@@ -5527,6 +5686,54 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 		}
 	}
 #undef KNOT
+#ifdef DEBUG_TEMPLE
+	if (want_temple)
+	{
+		fprintf (stderr, "  edge %d orig knots", ei);
+		for (int i = 0; i < nk; ++i)
+			fprintf (stderr, " (%.0f,%.0f)", knots[i][0], knots[i][1]);
+		fprintf (stderr, "\n");
+	}
+#endif
+#ifdef DEBUG_TEMPLE
+	if (getenv ("T_FLAT") && ei == atoi (getenv ("T_FLAT")))
+	{
+		const double fk[7][2] = {{0, za}, {70, za}, {408, za}, {920, za}, {tot - 70, zb}, {tot, zb}, {tot, zb}};
+		memcpy (knots, fk, sizeof (fk));
+		nk = getenv ("T_FLAT2") ? 6 : 4;
+		if (!getenv ("T_FLAT2"))
+		{
+			knots[2][0] = tot - 70, knots[2][1] = zb, knots[3][0] = tot, knots[3][1] = zb;
+		}
+	}
+#endif
+	if (want_temple && !helix)
+		TemplePlace (m, ei, P, taken, (const double (*)[2])plan, np, cum, tot, knots, &nk, za, zb, tn);
+#ifdef DEBUG_TEMPLE
+	if (want_temple)
+	{
+		fprintf (stderr, "  new knots"); for (int i = 0; i < nk; ++i) fprintf (stderr, " (%.0f,%.0f)", knots[i][0], knots[i][1]); fprintf (stderr, "\n");
+		for (int ni = 0; ni < m->nnodes; ++ni)
+		{
+			if (ni == e->a || ni == e->b)
+				continue;
+			double mn = 1e9;
+			for (int q = 0; q <= 40; ++q)
+			{
+				const double x = plan[1][0] + (plan[np - 2][0] - plan[1][0]) * q / 40, y = plan[1][1] + (plan[np - 2][1] - plan[1][1]) * q / 40, rr = m->nodes[ni].R;
+				double		 u, v;
+				ToLocal (&m->nodes[ni], x, y, &u, &v);
+				mn = Mind (mn, sqrt (Sq (u / (rr * m->nodes[ni].ax)) + Sq (v / (rr * m->nodes[ni].ay))));
+			}
+			if (mn < 1.6)
+				fprintf (stderr, "    path passes node %d at ellipse radius %.2f (R %.0f ax %.2f ay %.2f reff %.0f)\n", ni, mn, m->nodes[ni].R, m->nodes[ni].ax, m->nodes[ni].ay, m->nodes[ni].reff);
+		}
+		fprintf (stderr, "  temple edge %d (%d-%d) kind %d D %.0f tot %.0f np %d helix %d placed %d kind %d (zbdz %.0f) segs", ei, e->a, e->b, e->kind, D, tot, np, helix, tn->has_temple, tn->has_temple ? tn->temple.kind : -1, zb - za);
+		for (int i = 1; i < np; ++i)
+			fprintf (stderr, " %.0f", cum[i] - cum[i - 1]);
+		fprintf (stderr, "\n");
+	}
+#endif
 
 	// sample into segments: break at plan corners and floor knots, at most 170 long
 	double ds[GPLAN + 24], ds2[128];
@@ -5602,7 +5809,7 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 
 	// pillared chamber on one long, flat, straight segment of a main or loop tunnel
 	int chamber_seg = -1;
-	if (shape && (e->kind == E_MAIN || e->kind == E_LOOP) && Rf (R) < 0.55)
+	if (shape && (e->kind == E_MAIN || e->kind == E_LOOP) && Rf (R) < 0.55 && !tn->has_temple)
 	{
 		int	   best = -1;
 		double bl = 0;
@@ -6813,6 +7020,8 @@ typedef struct
 	int		   anchor_node[KARST_CAMPAIGN_ANCHORS];
 	double	   anchors[KARST_CAMPAIGN_ANCHORS][3];
 	gprims_t   room_prims; // attempt-invariant
+	gsock_t	   conn_socks[8]; // round 7: kit mount points laid by connectors (temples), rebuilt every attempt
+	int		   nconn_socks;
 } gcave_t;
 
 static void Params (const terrain_t *t, const int relief[RELIEF_PARAM_COUNT], unsigned features, gparams_t *P)
@@ -7297,11 +7506,11 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 	t->plan->macro_mode = c->P.macro_mode;
 	memset (t->plan->macro_rooms, 0, sizeof (t->plan->macro_rooms));
 	memset (t->plan->macro_tunnels, 0, sizeof (t->plan->macro_tunnels));
-	t->plan->macro_merged = 0, t->plan->macro_weaves = t->plan->macro_nooks = 0;
+	t->plan->macro_merged = 0, t->plan->macro_weaves = t->plan->macro_nooks = t->plan->macro_temples = 0;
 	for (int i = 0; i < c->m.nedges; ++i)
 		t->plan->macro_merged += c->m.edges[i].merged;
 	for (int i = 0; i < c->m.nedges; ++i)
-		t->plan->macro_tunnels[0] += tunnels[i].helix, t->plan->macro_tunnels[1] += tunnels[i].stepdrop, t->plan->macro_tunnels[2] += tunnels[i].throat, t->plan->macro_weaves += tunnels[i].weaves, t->plan->macro_nooks += tunnels[i].nooks;
+		t->plan->macro_tunnels[0] += tunnels[i].helix, t->plan->macro_tunnels[1] += tunnels[i].stepdrop, t->plan->macro_tunnels[2] += tunnels[i].throat, t->plan->macro_weaves += tunnels[i].weaves, t->plan->macro_nooks += tunnels[i].nooks, t->plan->macro_temples += tunnels[i].has_temple;
 	for (int i = 0; i < c->m.nnodes; ++i)
 	{
 		const gnode_t *n = &c->m.nodes[i];
@@ -7373,6 +7582,8 @@ static int CollectSocks (const gcave_t *c, gsock_t *out, int cap)
 			out[count++].room = i;
 		}
 	}
+	for (int k = 0; k < c->nconn_socks && count < cap; ++k) // connector temples, after the rooms' own and before the doorway frames
+		out[count++] = c->conn_socks[k];
 	for (int i = 0; i < c->m.nnodes; ++i)
 	{
 		const gnode_t *n = &c->m.nodes[i];
@@ -7414,6 +7625,19 @@ static void EmitSockets (terrain_t *t, const gcave_t *c)
 	}
 	t->sockets = out;
 	t->num_sockets = count;
+}
+
+// One stretch of a temple's terrain floor in the kit's local frame (x forward, y left): an exact basalt footing whose top is 2 below the
+// kit's tread, and the air above it up to 316 over the socket (stage 3), so the walking grid sees the same steps the brushwork has.
+static void TempleFloor (gprims_t *prims, const gsock_t *s, double x0, double x1, double y0, double y1, double top)
+{
+	const double cs = GCos (s->yaw), sn = GSin (s->yaw), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, hx = (x1 - x0) / 2, hy = (y1 - y0) / 2;
+	const double wx = s->x + cs * cx - sn * cy, wy = s->y + sn * cx + cs * cy;
+	gprim_t		*q = Box (prims, 2, wx, wy, s->z + top - 14, hx, hy + 8, 12, s->yaw, 0, 0); // top - 26 .. top - 2
+	q->mat = M_BASALT, q->structural = true;
+	const double zl = s->z + top - 2;
+	q = Box (prims, 3, wx, wy, (zl + s->z + 316) / 2, hx, hy, (s->z + 316 - zl) / 2, s->yaw, 0, 0);
+	q->k = 0, q->structural = true;
 }
 
 // Socket contact pass (macro caves only): doorway throats stay free of stray rock, kit footings sit on a leveled pad, decks keep headroom.
@@ -7474,6 +7698,33 @@ static void ContactPrims (const gcave_t *c, gprims_t *prims)
 			q = Box (prims, 3, s->x, s->y, s->z + 120, 150, 54, 112, s->yaw, 0, 0); // +8..+232: the whole flight keeps its headroom
 			q->k = 0, q->structural = true;
 			break;
+		case TERRAIN_KIT_TEMPLE_CLOISTER:
+		case TERRAIN_KIT_TEMPLE_VAULT:
+		{
+			// the whole passage is cut clean (only the upper walls and roof edges stay embedded in the ice) on a basalt footing
+			const bool vault = s->kind == TERRAIN_KIT_TEMPLE_VAULT;
+			q = Box (prims, 2, s->x, s->y, s->z - 12, vault ? 224 : 256, vault ? 180 : 170, 12, s->yaw, 0, 0); // footing, top at 0
+			q->mat = M_BASALT, q->structural = true;
+			q = Box (prims, 3, s->x, s->y, s->z + (vault ? 102 : 100), vault ? 240 : 264, vault ? 176 : 164, vault ? 98 : 96, s->yaw, 0, 0); // +4..+200 / +196
+			q->k = 0, q->structural = true;
+			break;
+		}
+		case TERRAIN_KIT_TEMPLE_STAIRHALL:
+		{
+			// The terrain under the hall climbs in step with the kit (its surface 2 below each brush tread), so the cave stays walkable
+			// on its own terms: lower landing, eight 16 x 32 steps (centre lane), the side-aisle step-ups and perch ledges, upper landing.
+			TempleFloor (prims, s, -264, -128, -156, 156, 0);
+			for (int i = 0; i < 8; ++i)
+				TempleFloor (prims, s, -128 + 32 * i, -96 + 32 * i, -92, 92, 16 * (i + 1));
+			for (int sy = -1; sy <= 1; sy += 2)
+			{
+				for (int j = 0; j < 4; ++j)
+					TempleFloor (prims, s, -128 + 24 * j, -104 + 24 * j, sy > 0 ? 92 : -156, sy > 0 ? 156 : -92, 16 * (j + 1));
+				TempleFloor (prims, s, -32, 128, sy > 0 ? 92 : -156, sy > 0 ? 156 : -92, 72);
+			}
+			TempleFloor (prims, s, 128, 264, -156, 156, 128);
+			break;
+		}
 		default:
 			break;
 		}
@@ -7506,11 +7757,17 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 
 	gtunnel_t tunnels[GMAX_EDGES];
 	gtaken_t  taken = {0};
+	c->nconn_socks = 0;
 	for (int e = 0; e < m->nedges; ++e)
 	{
 		grng_t	  R = Rng (AttemptSeed (P, 5000 + e));
 		const int first_conn = prims.n;
 		TunnelPrims (m, e, P, &R, &taken, &prims, &tunnels[e]);
+		if (P->macro_mode > 0 && tunnels[e].has_temple && c->nconn_socks < 8)
+		{
+			c->conn_socks[c->nconn_socks++] = tunnels[e].temple;
+			++taken.temples;
+		}
 		if (P->macro_mode > 0)
 			for (int k = first_conn; k < prims.n; ++k)
 				prims.v[k].conn = true;
@@ -7538,6 +7795,20 @@ static void BuildAttempt (terrain_t *t, gcave_t *c)
 	if (P->macro_mode > 0)
 		ContactPrims (c, &prims);
 	StagesSort (&prims);
+#ifdef DEBUG_TEMPLE
+	if (getenv ("T_POINT"))
+	{
+		double pt[3];
+		sscanf (getenv ("T_POINT"), "%lf,%lf,%lf", &pt[0], &pt[1], &pt[2]);
+		fprintf (stderr, " attempt %d prims %d near point:\n", (int)P->attempt, prims.n);
+		for (int i = 0; i < prims.n; ++i)
+		{
+			const double d = PrimSd (&g, pt, &prims.v[i]);
+			if (d < 60)
+				fprintf (stderr, "   prim %d type %d stage %d mat %d k %.0f conn %d sd %.1f\n", i, prims.v[i].type, prims.v[i].stage, prims.v[i].mat, prims.v[i].k, prims.v[i].conn, d);
+		}
+	}
+#endif
 
 	ggrid_t G;
 	GridFrom (&prims, c, &G);

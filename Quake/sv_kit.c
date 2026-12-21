@@ -29,6 +29,9 @@ static const char *const kit_models[TERRAIN_KIT_KIND_COUNT] = {
 	[TERRAIN_KIT_SCAFFOLD_TOWER] = "maps/kit/kit_scaffold_tower.bsp",
 	[TERRAIN_KIT_STAIR_FLIGHT] = "maps/kit/kit_stair_flight.bsp",
 	[TERRAIN_KIT_RIM_WALKWAY] = "maps/kit/kit_rim_walkway.bsp",
+	[TERRAIN_KIT_TEMPLE_CLOISTER] = "maps/kit/kit_temple_cloister.bsp",
+	[TERRAIN_KIT_TEMPLE_STAIRHALL] = "maps/kit/kit_temple_stairhall.bsp",
+	[TERRAIN_KIT_TEMPLE_VAULT] = "maps/kit/kit_temple_vault.bsp",
 };
 
 // Positions rather than edicts: a piece's collision for the walking grid is a function of where it stands.
@@ -91,7 +94,7 @@ int SV_Kit_Spawn (const terrain_t *t)
 	SV_Kit_Clear ();
 	if (terrain_kit.value <= 0 || !t || !t->sockets || t->num_sockets <= 0 || !qcvm || !qcvm->edicts)
 		return 0;
-	int spawned = 0;
+	int spawned = 0, temples = 0;
 	for (int i = 0; i < t->num_sockets && kit_count < TERRAIN_MAX_SOCKETS; ++i)
 	{
 		const terrain_socket_t *s = &t->sockets[i];
@@ -120,6 +123,8 @@ int SV_Kit_Spawn (const terrain_t *t)
 		for (int a = 0; a < 3; ++a)
 			reach = q_max (reach, q_max (fabsf (mod->mins[a]), fabsf (mod->maxs[a])));
 		k->radius = reach * 1.7321f + 40.0f; // a cube's corner, and the player hull's half size
+		if (s->kind >= TERRAIN_KIT_TEMPLE_CLOISTER && s->kind <= TERRAIN_KIT_TEMPLE_VAULT && !temples++)
+			Con_Printf ("Terrain kit: temple %d at %.0f %.0f %.0f yaw %.0f\n", s->kind, s->pos[0], s->pos[1], s->pos[2], s->yaw);
 		++spawned;
 	}
 	Con_Printf ("Terrain kit: spawned %d BSP modules\n", spawned);

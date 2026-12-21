@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds the eleven modular UTW brush kit modules: Misc/vq_pak/maps/kit/kit_*.bsp.
+"""Builds the fourteen modular UTW brush kit modules: Misc/vq_pak/maps/kit/kit_*.bsp.
 
     uv run --with pillow --with numpy --with scipy python tools/utw_art/build_kit.py [--work /tmp/r3kit] [--only name] [--preview]
 
@@ -200,9 +200,114 @@ def tex_rune():
     return img, mask
 
 
+def tex_temple_stone():
+    """Warm weathered Himalayan ashlar: 64 x 32 blocks in running bond, deep mortar seams, chisel pocking."""
+    img = canvas((96, 82, 68), 2)
+    for r in range(4):
+        off = 32 * (r % 2)
+        for k in range(3):
+            x0 = k * 64 - off
+            sh = int(rng.integers(-12, 14))
+            warm = int(rng.integers(-4, 5))
+            for yy in range(32):
+                y = r * 32 + yy
+                for xx in range(64):
+                    x = (x0 + xx) % TS
+                    base = np.array([96 + warm, 82, 68 - warm]) + sh + int(rng.integers(-4, 5))
+                    if xx < 2 or yy < 2:
+                        base = np.array([30, 25, 21])
+                    elif xx == 2 or yy == 2:
+                        base = base + 16
+                    elif xx >= 61 or yy >= 29:
+                        base = base - 16
+                    img[y, x] = base
+    chip = rng.random((TS, TS)) < 0.05
+    img[chip] = img[chip] - 20
+    return img, None
+
+
+def tex_temple_crimson():
+    """Monastery crimson plaster with an ochre-gold banner stripe carrying a dark endless-knot diamond fret."""
+    img = canvas((122, 30, 26), 3)
+    streak = rng.integers(-6, 7, size=TS)
+    img += streak[None, :, None]
+    gold, dark = (176, 130, 40), (44, 18, 14)
+    fill(img, 0, 40, TS, 88, gold)
+    img[40:88] += rng.integers(-5, 6, size=(48, TS, 1))
+    fill(img, 0, 38, TS, 40, dark)
+    fill(img, 0, 88, TS, 90, dark)
+    fill(img, 0, 42, TS, 43, (206, 164, 66))
+    fill(img, 0, 85, TS, 86, (120, 84, 24))
+    cx = (XX % 32) - 15.5
+    cy = YY - 63.5
+    manh = np.abs(cx) + np.abs(cy)
+    band = (YY >= 44) & (YY < 84)
+    img[band & (np.abs(manh - 18) < 2)] = dark
+    img[band & (np.abs(manh - 8) < 2)] = dark
+    img[band & (np.abs(cx) < 1.5) & (np.abs(cy) < 20)] = (150, 24, 20)
+    img[band & (np.abs(cy) < 1.5) & (np.abs(cx) < 15)] = (150, 24, 20)
+    return img, None
+
+
+def tex_temple_eave():
+    """Stepped bracket cornice: dark timber, crimson and ochre-gold bands with dovetail bracket ends."""
+    img = canvas((58, 38, 24), 2)
+    for x in range(0, TS, 32):
+        fill(img, x, 0, x + 3, 24, (26, 16, 10))
+        fill(img, x + 3, 0, x + 4, 24, (92, 62, 38))
+        fill(img, x + 8, 56, x + 12, 80, (30, 20, 12))
+        fill(img, x + 20, 112, x + 24, TS, (30, 20, 12))
+    fill(img, 0, 24, TS, 48, (126, 30, 26))
+    img[24:48] += rng.integers(-4, 5, size=(24, TS, 1))
+    fill(img, 0, 24, TS, 26, (176, 56, 44))
+    fill(img, 0, 46, TS, 48, (70, 14, 12))
+    fill(img, 0, 48, TS, 56, (180, 134, 40))
+    fill(img, 0, 54, TS, 56, (116, 80, 22))
+    fill(img, 0, 56, TS, 58, (22, 14, 8))
+    fill(img, 0, 80, TS, 104, (126, 30, 26))
+    img[80:104] += rng.integers(-4, 5, size=(24, TS, 1))
+    fill(img, 0, 80, TS, 82, (176, 56, 44))
+    fill(img, 0, 102, TS, 104, (70, 14, 12))
+    fill(img, 0, 104, TS, 112, (180, 134, 40))
+    fill(img, 0, 110, TS, 112, (116, 80, 22))
+    fill(img, 0, 112, TS, 114, (22, 14, 8))
+    fill(img, 0, 78, TS, 80, (22, 14, 8))
+    return img, None
+
+
+def tex_temple_candle():
+    """Warm stone niche backing with a row of four candles; only the flame tips are fullbright."""
+    img = canvas((84, 64, 48), 2)
+    for r in range(4):
+        fill(img, 0, r * 32, TS, r * 32 + 2, (28, 20, 15))
+        off = 32 * (r % 2)
+        for x in range(off, TS + 64, 64):
+            fill(img, x % TS, r * 32, x % TS + 2, r * 32 + 32, (28, 20, 15))
+    glow = np.exp(-(((XX - 63.5) / 60.0) ** 2 + ((YY - 100.0) / 34.0) ** 2))[..., None]
+    img = (img * (1 - 0.55 * glow) + np.array([210, 120, 40]) * 0.55 * glow).astype(int)
+    fill(img, 0, 122, TS, TS, (40, 30, 22))
+    mask = np.zeros((TS, TS), dtype=bool)
+    for cx in (16, 48, 80, 112):
+        fill(img, cx - 3, 108, cx + 3, 122, (206, 184, 140))
+        fill(img, cx - 3, 108, cx - 2, 122, (236, 218, 176))
+        fill(img, cx + 2, 108, cx + 3, 122, (140, 118, 84))
+        fill(img, cx - 1, 105, cx + 1, 108, (30, 22, 16))
+        for dy in range(11):
+            half = 3.0 * math.sin(math.pi * (dy + 1) / 12.0) ** 0.8
+            y = 104 - dy
+            t = dy / 10.0
+            col = np.array([255, 236, 150]) * (1 - t) + np.array([232, 120, 28]) * t
+            for dx in range(-3, 4):
+                if abs(dx) <= half:
+                    img[y, cx + dx] = col
+                    mask[y, cx + dx] = True
+    return img, mask
+
+
 TEXTURES = [("kit_iron", tex_iron), ("kit_deck", tex_deck), ("kit_timber", tex_timber), ("kit_hazard", tex_hazard),
             ("kit_trim", tex_trim), ("kit_lamp", tex_lamp), ("kit_basalt", tex_basalt), ("kit_relief", tex_relief),
-            ("kit_rune", tex_rune)]
+            ("kit_rune", tex_rune), ("kit_tstone", tex_temple_stone), ("kit_tcrim", tex_temple_crimson),
+            ("kit_teave", tex_temple_eave), ("kit_tcandle", tex_temple_candle)]
 
 
 def quantize(img, mask, pal):
@@ -224,6 +329,7 @@ def build_wad(work, preview=False):
     pal = read(pak_files(str(REPO / "run/id1/pak0.pak")), "gfx/palette.lmp")
     lumps, tiles = [], []
     for name, fn in TEXTURES:
+        assert len(name) <= 15, f"WAD2/miptex name > 15 chars: {name}"
         img, mask = fn()
         idx = quantize(img, mask, pal)
         assert idx.max() < 255 and (mask is not None or idx.max() < 224), name
@@ -375,15 +481,17 @@ def extrude(poly, z0, z1, tex, faces=None):
     return brush([(x, y, z) for x, y in poly for z in (z0, z1)], tex, faces)
 
 
-def light(x, y, z, val=200):
-    return '{\n"classname" "light"\n"origin" "%d %d %d"\n"light" "%d"\n}' % (round(x), round(y), round(z), val)
+def light(x, y, z, val=200, color=None):
+    col = '\n"_color" "%g %g %g"' % tuple(color) if color else ""
+    return '{\n"classname" "light"\n"origin" "%d %d %d"\n"light" "%d"%s\n}' % (round(x), round(y), round(z), val, col)
 
 
 IRON, DECK, TIMBER, HAZARD, TRIM, LAMP, BASALT, RELIEF, RUNE = (
     "kit_iron", "kit_deck", "kit_timber", "kit_hazard", "kit_trim", "kit_lamp", "kit_basalt", "kit_relief", "kit_rune")
+STONE, CRIMSON, EAVE, CANDLE = "kit_tstone", "kit_tcrim", "kit_teave", "kit_tcandle"
 
 
-# =============================================================== the eleven modules
+# =============================================================== the fourteen modules
 def pier_collar():
     B, L = [], []
     for k in range(8):  # collar segments, apothem 84..128, z 0..108
@@ -743,11 +851,180 @@ def rim_walkway():
     return B, L
 
 
+# ---- buried Seal Cult / Agartha temple connectors (+X is the travel axis, entry at -X, exit at +X) ----
+WARM = None  # the engine reads no .lit, so baked light stays white: colour comes from KitGlow dressing
+CYAN = None
+ICEBLUE = None
+
+
+def _banded(x0, x1, y0, y1, z0, z1, inner, zo=0):
+    """Wall block whose inward face (key `inner`) carries stone, trim, crimson banner, trim, stone bands about floor zo."""
+    out, cuts = [], [(z0, zo + 56, STONE), (zo + 56, zo + 72, EAVE), (zo + 72, zo + 128, CRIMSON), (zo + 128, zo + 144, EAVE), (zo + 144, z1, STONE)]
+    for a, b, t in cuts:
+        a, b = max(a, z0), min(b, z1)
+        if b > a:
+            out.append(box(x0, x1, y0, y1, a, b, STONE, {"side": STONE, inner: t}))
+    return out
+
+
+def _portal(sx, xi, xo, hy, zf, opening, ztop, rune):
+    """A battered stone portal wall at +-X: 160 clear (y -80..80) and `opening` tall above floor zf, crimson banner lintel,
+    stepped eaves and a cyan rune keystone on its inward face."""
+    xa, xb = sorted((sx * xi, sx * xo))
+    inn = "xn" if sx > 0 else "xp"
+    B = []
+    for sy in (-1, 1):
+        y0, y1 = sorted((sy * 80, sy * hy))
+        B.append(box(xa, xb, y0, y1, zf, ztop, STONE, {"side": STONE, inn: CRIMSON}))
+        ya, yb = sorted((sy * 80, sy * 128))
+        B.append(prism_xz([(sx * xi, zf), (sx * (xi - 24), zf), (sx * xi, zf + opening)], ya, yb, STONE))  # battered pilaster
+        a, b = sorted((sy * 20, sy * 80))
+        B.append(box(xa, xb, a, b, zf + opening, ztop, CRIMSON))
+    key = {"side": STONE, inn: {"tex": RUNE, "fit": True}} if rune else {"side": STONE}
+    B.append(box(xa, xb, -20, 20, zf + opening, ztop, STONE, key))
+    for i, (d, h) in enumerate(((8, 12), (16, 12))):  # eave steps, the upper one projecting further
+        ea, eb = sorted((sx * xi, sx * (xi - d)))
+        z0 = zf + opening + 8 + 12 * i
+        B.append(box(ea, eb, -96 - 12 * i, 96 + 12 * i, z0, z0 + h, EAVE))
+    return B
+
+
+def _pillar(x, y, ztop):
+    cap = ztop - 16
+    return [box(x - 18, x + 18, y - 18, y + 18, 0, 32, STONE),
+            box(x - 14, x + 14, y - 14, y + 14, 32, 64, STONE),
+            box(x - 14, x + 14, y - 14, y + 14, 64, 112, CRIMSON),
+            box(x - 14, x + 14, y - 14, y + 14, 112, cap, STONE),
+            box(x - 20, x + 20, y - 20, y + 20, cap, ztop, EAVE)]
+
+
+def _rib(x, w, ylo, yhi, zb, th=28, peak=16):
+    top = lambda y: zb + th + peak * (1 - abs(y) / 176.0)
+    pts = [(x - w / 2, y, z) for y in (ylo, yhi) for z in (zb, top(y))] + [(x + w / 2, y, z) for y in (ylo, yhi) for z in (zb, top(y))]
+    if ylo < 0 < yhi:
+        pts += [(x - w / 2, 0, top(0)), (x + w / 2, 0, top(0))]
+    return brush(pts, STONE, {"zn": CRIMSON, "side": STONE})
+
+
+def _niche_wall(xc, hw, sy, yin, ydeep, yout, zlo, zhi, zbase, ztop, xa, xb, zo=0):
+    """Wall (inner face yin, outer face yout; sy = +1 for the +Y wall) from xa to xb with a recess hw wide about xc down to
+    ydeep, whose back plate is candle-lit stone."""
+    inner = "yn" if sy > 0 else "yp"
+    ya, yb = sorted((sy * yin, sy * yout))
+    B = _banded(xa, xc - hw, ya, yb, zbase, ztop, inner, zo) + _banded(xc + hw, xb, ya, yb, zbase, ztop, inner, zo)
+    B.append(box(xc - hw, xc + hw, ya, yb, zhi, ztop, STONE, {"side": STONE, inner: CRIMSON}))
+    B.append(box(xc - hw, xc + hw, ya, yb, zbase, zlo, STONE))
+    pa, pb = sorted((sy * ydeep, sy * yout))
+    B.append(box(xc - hw, xc + hw, pa, pb, zlo, zhi, STONE, {"side": STONE, inner: {"tex": CANDLE, "fit": True}}))
+    return B
+
+
+def temple_cloister():
+    """512 u buried monastery hallway: paved central nave between twin colonnades, candle-lit seal niches in the outer
+    walls, arch ribs overhead with an ice breach in the roof, battered crimson-lintelled portals at both ends."""
+    B, L = [], []
+    B.append(box(-256, 256, -176, -48, -96, 0, STONE))
+    B.append(box(-256, 256, 48, 176, -96, 0, STONE))
+    B.append(box(-256, 256, -48, 48, -96, 0, STONE, {"zp": BASALT}))
+    for sx in (-1, 1):
+        B += _portal(sx, 240, 256, 176, 0, 156, 228, True)
+    for sy in (-1, 1):
+        B += _niche_wall(0, 36, sy, 152, 168, 176, 16, 112, 0, 196, -240, 240)
+        for x in (-128, 0, 128):
+            B += _pillar(x, sy * 96, 164)
+    for sy in (-1, 1):  # architraves linking the capitals (the +Y one is broken at the breach)
+        ya, yb = sorted((sy * 84, sy * 108))
+        spans = [(-240, -48), (48, 240)] if sy > 0 else [(-240, 240)]
+        for a, b in spans:
+            B.append(box(a, b, ya, yb, 148, 164, STONE, {"zn": EAVE, "zp": STONE}))
+    for x in (-128, 0, 128):  # arch ribs; the middle one is cut short at the breach
+        B.append(_rib(x, 24, -152, 40 if x == 0 else 152, 164))
+    L += [light(-128, 0, 140, 210), light(128, 0, 140, 210), light(0, -80, 150, 190),
+          light(0, 100, 215, 170, ICEBLUE)]
+    for sy in (-1, 1):
+        L.append(light(0, sy * 140, 76, 170, WARM))
+        L.append(light(-128, sy * 130, 90, 120, WARM))
+        L.append(light(128, sy * 130, 90, 120, WARM))
+    for sx in (-1, 1):
+        L.append(light(sx * 214, 0, 96, 150, WARM))
+        L.append(light(sx * 232, 0, 150, 90, CYAN))
+    return B, L
+
+
+def temple_stairhall():
+    """Buried temple stairway climbing +128 over 512 u: lower landing, eight 16 x 32 steps flanked by stepped balustrades
+    and a pair of side-aisle perch ledges (reached by small step-ups), upper sanctuary landing with a tall exit portal."""
+    B, L = [], []
+    B.append(box(-256, -128, -168, 168, -96, 0, STONE, {"zp": STONE}))
+    B.append(box(128, 256, -168, 168, -96, 128, STONE, {"zp": BASALT}))
+    for i in range(8):
+        x0, top = -128 + 32 * i, 16 * (i + 1)
+        B.append(box(x0, x0 + 32, -76, 76, -96, top, STONE, {"zp": STONE, "xn": CRIMSON}))
+        for sy in (-1, 1):  # stepped balustrade and its eave cap
+            ya, yb = sorted((sy * 76, sy * 92))
+            B.append(box(x0, x0 + 32, ya, yb, top, top + 36, STONE))
+            ca, cb = sorted((sy * 72, sy * 96))
+            B.append(box(x0, x0 + 32, ca, cb, top + 36, top + 44, STONE, {"zp": EAVE, "zn": EAVE}))
+    for sy in (-1, 1):
+        ya, yb = sorted((sy * 92, sy * 156))
+        for j in range(4):  # small side step-ups onto the perch ledge
+            B.append(box(-128 + 24 * j, -104 + 24 * j, ya, yb, -96, 16 * (j + 1), STONE, {"xn": CRIMSON}))
+        B.append(box(-32, 128, ya, yb, -96, 72, STONE, {"zp": STONE, "xp": CRIMSON}))
+    for sy in (-1, 1):
+        for xa, xb, zo, zt in ((-240, -128, 0, 216), (-128, 0, 32, 248), (0, 128, 64, 296), (128, 240, 128, 336)):
+            if xa == 0:  # the candle niche sits over the perch ledge
+                B += _niche_wall(32, 24, sy, 156, 164, 168, 88, 184, -96, zt, xa, xb, zo)
+            else:
+                ya, yb = sorted((sy * 156, sy * 168))
+                B += _banded(xa, xb, ya, yb, -96, zt, "yn" if sy > 0 else "yp", zo)
+    B += _portal(-1, 240, 256, 168, 0, 152, 216, False)
+    B += _portal(1, 240, 256, 168, 128, 152, 336, True)
+    for x, zb in ((-192, 172), (-64, 208), (64, 264), (192, 292)):
+        B.append(_rib(x, 24, -156, 156, zb))
+    L += [light(-192, 0, 140, 200), light(-64, 0, 150, 200), light(64, 0, 230, 210), light(192, 0, 250, 220),
+          light(24, 0, 300, 140, ICEBLUE), light(-224, 0, 90, 150, WARM), light(232, 0, 300, 100, CYAN)]
+    for sy in (-1, 1):
+        L.append(light(32, sy * 140, 150, 160, WARM))
+        L.append(light(-96, sy * 120, 80, 100, WARM))
+    return B, L
+
+
+def temple_vault():
+    """448 u split-nave seal sanctuary: a stepped seal altar island splits the hall into twin colonnades; crimson-banded
+    outer walls with candle niches, battered portals at both ends and a ruined roof open to the ice over the altar."""
+    B, L = [], []
+    B.append(box(-224, 224, -192, 192, -96, 0, STONE, {"zp": STONE}))
+    B.append(box(-224, 224, -48, 48, -96, 0, STONE, {"zp": BASALT}))
+    B.append(box(-56, 56, -52, 52, 0, 16, BASALT))
+    B.append(box(-44, 44, -40, 40, 16, 32, BASALT, {"side": {"tex": RUNE, "fit": True}, "zp": BASALT}))
+    B.append(box(-32, 32, -28, 28, 32, 48, BASALT, {"side": BASALT, "zp": RUNE}))
+    for sx in (-1, 1):
+        B += _portal(sx, 208, 224, 192, 0, 156, 236, True)
+    for sy in (-1, 1):
+        B += _niche_wall(0, 32, sy, 168, 184, 192, 16, 112, 0, 196, -208, 208)
+        for x in (-140, -70, 70, 140):  # engaged pilasters along the walls
+            ya, yb = sorted((sy * 152, sy * 168))
+            B.append(box(x - 14, x + 14, ya, yb, 0, 32, STONE))
+            B.append(box(x - 12, x + 12, ya, yb, 32, 144, STONE, {"side": STONE, "yn" if sy > 0 else "yp": CRIMSON}))
+            B.append(box(x - 16, x + 16, ya, yb, 144, 160, EAVE))
+    for xa, xb, ya, yb in ((-224, -88, -192, 192), (88, 224, -192, 192), (-88, 88, 72, 192), (-88, 88, -192, -72)):
+        B.append(box(xa, xb, ya, yb, 196, 236, STONE, {"zn": CRIMSON}))  # ruined roof, open over the altar
+    L += [light(-120, 0, 150, 200), light(120, 0, 150, 200), light(0, 100, 170, 200), light(0, -100, 170, 200),
+          light(0, 0, 120, 170, ICEBLUE), light(0, 0, 60, 120, CYAN)]
+    for sy in (-1, 1):
+        L.append(light(0, sy * 160, 76, 170, WARM))
+    for sx in (-1, 1):
+        L.append(light(sx * 196, 0, 96, 150, WARM))
+        L.append(light(sx * 214, 0, 150, 90, CYAN))
+    return B, L
+
+
 MODULES = {
     "kit_pier_collar": pier_collar, "kit_bridge_span": bridge_span, "kit_gantry_deck": gantry_deck,
     "kit_bulkhead_arch": bulkhead_arch, "kit_headframe": headframe, "kit_agartha_plinth": agartha_plinth,
     "kit_agartha_gate": agartha_gate, "kit_agartha_shrine": agartha_shrine,
     "kit_scaffold_tower": scaffold_tower, "kit_stair_flight": stair_flight, "kit_rim_walkway": rim_walkway,
+    "kit_temple_cloister": temple_cloister, "kit_temple_stairhall": temple_stairhall, "kit_temple_vault": temple_vault,
 }
 
 
