@@ -1113,15 +1113,25 @@ int SV_Terrain_MoveToGoal (edict_t *ent, edict_t *goal, float dist)
 Flow field for the crawlers: a coarse grid over the region, each open cell holding its walking
 distance (through open cells) to the nearest living player. Stepping to the neighbour with the
 smallest number is the way through the cave, whatever shape digging has left it in. The open-cell
-mask is rebuilt at most once a second after an edit, the distances four times a second.
+mask follows each edit, near it only; the distances are redone four times a second, a slice of the cave a frame.
 */
 #define NAV_CELL 32.0f
 #define NAV_FAR	 0xffff
 static uint8_t	*nav_air;
-static uint16_t *nav_dist;
+static uint16_t *nav_dist;  // the finished field the crawlers follow
+static uint16_t *nav_work;  // the next one, filled over several frames, then swapped in
 static int		*nav_queue;
 static int		 nav_dim[3];
-static double	 nav_air_time, nav_dist_time;
+static double	 nav_dist_time;
+#define NAV_FLOOD_CELLS 30000		  // cells a frame may take from the flood's queue (about a millisecond)
+// The cells each field has set, so the next flood wipes those and not the whole cave.
+typedef struct
+{
+	int *cells, num, cap;
+} nav_touched_t;
+static nav_touched_t nav_dist_set, nav_work_set;
+static int			 nav_phase; // 0 idle, 1 starting, 2 flooding
+static int nav_head, nav_tail, nav_pushes, nav_reached;
 
 static int NavIndex (const terrain_t *t, const float p[3])
 {
@@ -1135,7 +1145,44 @@ static int NavIndex (const terrain_t *t, const float p[3])
 	return (c[2] * nav_dim[1] + c[1]) * nav_dim[0] + c[0];
 }
 
+double sv_terrain_nav_spent; // ms spent on the crawlers' path field since it was last read (telemetry)
+static void NavUpdateField (const terrain_t *t);
 static void NavUpdate (const terrain_t *t)
+{
+	static double frame;
+	if (nav_ops_seen >= 0 && frame == qcvm->time)
+		return; // every crawler asks; a frame does one slice
+	frame = qcvm->time;
+	const double began = Sys_DoubleTime ();
+	NavUpdateField (t);
+	sv_terrain_nav_spent += (Sys_DoubleTime () - began) * 1000.0;
+}
+static void NavSet (int cell, uint16_t dist)
+{
+	if (nav_work[cell] == NAV_FAR)
+	{
+		if (nav_work_set.num == nav_work_set.cap)
+		{
+			nav_work_set.cap = q_max (65536, nav_work_set.cap * 2);
+			nav_work_set.cells = (int *)realloc (nav_work_set.cells, nav_work_set.cap * sizeof (int));
+		}
+		nav_work_set.cells[nav_work_set.num++] = cell;
+	}
+	nav_work[cell] = dist;
+}
+
+// 0 closed, 1 open air, 2 air a crawler's body can be in while its feet are on the surface
+static uint8_t NavAirCell (const terrain_t *t, int x, int y, int z, int i)
+{
+	const float p[3] = {
+		(float)t->origin[0] + ((float)x + 0.5f) * NAV_CELL, (float)t->origin[1] + ((float)y + 0.5f) * NAV_CELL,
+		(float)t->origin[2] + ((float)z + 0.5f) * NAV_CELL};
+	const float d = Terrain_SampleWorld (t, p);
+	const int	blocked = walk_nav.flags && (walk_nav.flags[i] & TERRAIN_NAV_BLOCKED);
+	return d <= 6.0f || blocked ? 0 : d < 50.0f ? 2 : 1;
+}
+
+static void NavUpdateField (const terrain_t *t)
 {
 	int dim[3];
 	for (int a = 0; a < 3; ++a)
@@ -1145,44 +1192,73 @@ static void NavUpdate (const terrain_t *t)
 	{
 		free (nav_air);
 		free (nav_dist);
+		free (nav_work);
 		free (nav_queue);
 		nav_air = (uint8_t *)malloc (count);
 		nav_dist = (uint16_t *)malloc (count * sizeof (uint16_t));
+		nav_work = (uint16_t *)malloc (count * sizeof (uint16_t));
 		nav_queue = (int *)malloc (count * sizeof (int));
 		memcpy (nav_dim, dim, sizeof (dim));
 		nav_ops_seen = -1;
 	}
-	if (nav_ops_seen < 0 || (nav_ops_seen != sv_terrain_num_ops && qcvm->time > nav_air_time + 1.0))
+	if (nav_ops_seen < 0 || nav_ops_seen > sv_terrain_num_ops)
 	{
 		WalkNavUpdate (); // for the map's own solid cells
 		int i = 0;
+		nav_stats[0] = 0;
 		for (int z = 0; z < dim[2]; ++z)
 			for (int y = 0; y < dim[1]; ++y)
 				for (int x = 0; x < dim[0]; ++x, ++i)
 				{
-					const float p[3] = {
-						(float)t->origin[0] + ((float)x + 0.5f) * NAV_CELL, (float)t->origin[1] + ((float)y + 0.5f) * NAV_CELL,
-						(float)t->origin[2] + ((float)z + 0.5f) * NAV_CELL};
-					const float d = Terrain_SampleWorld (t, p);
-					const int	blocked = walk_nav.flags && (walk_nav.flags[i] & TERRAIN_NAV_BLOCKED);
-					nav_air[i] = d <= 6.0f || blocked ? 0 : d < 50.0f ? 2 : 1; // 2: air a crawler's body can be in while its feet are on the surface
+					nav_air[i] = NavAirCell (t, x, y, z, i);
+					nav_stats[0] += nav_air[i] == 2;
 				}
-		nav_stats[0] = 0;
-		for (int c = 0; c < count; ++c)
-			nav_stats[0] += nav_air[c] == 2;
+		memset (nav_dist, 0xff, count * sizeof (uint16_t));
+		memset (nav_work, 0xff, count * sizeof (uint16_t));
+		nav_dist_set.num = nav_work_set.num = 0;
 		nav_ops_seen = sv_terrain_num_ops;
-		nav_air_time = qcvm->time;
+		nav_phase = 0;
 		nav_dist_time = -1.0;
 	}
-	if (nav_dist_time >= 0.0 && qcvm->time < nav_dist_time + 0.25 && qcvm->time >= nav_dist_time)
-		return;
-	nav_dist_time = qcvm->time;
-	memset (nav_dist, 0xff, count * sizeof (uint16_t));
+	else if (nav_ops_seen != sv_terrain_num_ops)
+	{
+		// only the cells an edit can have changed: the whole grid took 0.3 s in a macro cave
+		WalkNavUpdate ();
+		for (; nav_ops_seen < sv_terrain_num_ops; ++nav_ops_seen)
+		{
+			int lo[3], hi[3];
+			Terrain_NavOpBox (&walk_nav, t, &sv_terrain_ops[nav_ops_seen], lo, hi);
+			for (int z = q_max (lo[2] - 1, 0); z <= q_min (hi[2] + 1, dim[2] - 1); ++z)
+				for (int y = q_max (lo[1] - 1, 0); y <= q_min (hi[1] + 1, dim[1] - 1); ++y)
+					for (int x = q_max (lo[0] - 1, 0); x <= q_min (hi[0] + 1, dim[0] - 1); ++x)
+					{
+						const int i = (z * dim[1] + y) * dim[0] + x;
+						nav_stats[0] -= nav_air[i] == 2;
+						nav_air[i] = NavAirCell (t, x, y, z, i);
+						nav_stats[0] += nav_air[i] == 2;
+					}
+		}
+	}
+	if (!nav_phase)
+	{
+		if (nav_dist_time >= 0.0 && qcvm->time < nav_dist_time + 0.25 && qcvm->time >= nav_dist_time)
+			return;
+		nav_dist_time = qcvm->time;
+		nav_phase = 1;
+		nav_ms = 0.0f;
+	}
 	const double began = Sys_DoubleTime ();
 	const int	 surface = terrain_crawler_nav.value >= 2;
-	int			 head = 0, tail = 0;
-	nav_stats[1] = 0;
-	for (int i = 1; i <= svs.maxclients; ++i)
+	if (nav_phase == 1)
+	{
+		for (int i = 0; i < nav_work_set.num; ++i)
+			nav_work[nav_work_set.cells[i]] = NAV_FAR;
+		nav_work_set.num = 0;
+		nav_head = nav_tail = nav_reached = 0;
+		nav_stats[1] = 0;
+	}
+	int head = nav_head, tail = nav_tail;
+	for (int i = 1; i <= svs.maxclients && nav_phase == 1; ++i)
 	{
 		edict_t *pl = EDICT_NUM (i);
 		if (!svs.clients[i - 1].active || pl->v.health <= 0)
@@ -1192,9 +1268,9 @@ static void NavUpdate (const terrain_t *t)
 			continue;
 		if (!surface)
 		{
-			if (nav_dist[cell] == NAV_FAR)
+			if (nav_work[cell] == NAV_FAR)
 			{
-				nav_dist[cell] = 0; // seeded even when the cell reads solid: the player is in it
+				NavSet (cell, 0); // seeded even when the cell reads solid: the player is in it
 				nav_queue[tail++] = cell;
 			}
 			continue;
@@ -1207,18 +1283,16 @@ static void NavUpdate (const terrain_t *t)
 		{
 			for (int z = pz - r; z <= pz + r; ++z)
 				for (int y = py - r; y <= py + r; ++y)
-					for (int x = px - r; x <= px + r; ++x)
+					for (int x = px - r; x <= px + r; x += r && abs (y - py) != r && abs (z - pz) != r ? 2 * r : 1) // only the cube's shell
 					{
 						if (x < 0 || y < 0 || z < 0 || x >= dim[0] || y >= dim[1] || z >= dim[2])
 							continue;
-						if (abs (x - px) != r && abs (y - py) != r && abs (z - pz) != r)
-							continue; // only the shell of the cube at this radius
 						const int c = (z * dim[1] + y) * dim[0] + x;
-						if (nav_air[c] != 2 || nav_dist[c] <= r)
+						if (nav_air[c] != 2 || nav_work[c] <= r)
 							continue;
-						if (nav_dist[c] == NAV_FAR)
+						if (nav_work[c] == NAV_FAR)
 							++nav_stats[1];
-						nav_dist[c] = (uint16_t)r;
+						NavSet (c, (uint16_t)r);
 						nav_queue[tail++] = c;
 						found = q_max (found, 1);
 					}
@@ -1233,34 +1307,48 @@ static void NavUpdate (const terrain_t *t)
 							{-1, -1, 0}, {1, 0, 1}, {1, 0, -1}, {-1, 0, 1}, {-1, 0, -1}, {0, 1, 1},	 {0, 1, -1}, {0, -1, 1}, {0, -1, -1}};
 	const int nbrs = surface ? 18 : 6;
 	const int cap = count * 4; // the queue is a ring: a cell can be queued again when a shorter way is found
-	int		  reached = 0, pushes = tail;
-	while (head != tail && pushes < cap)
+	if (nav_phase == 1)
+		nav_pushes = tail;
+	nav_phase = 2;
+	int budget = NAV_FLOOD_CELLS;
+	while (head != tail && nav_pushes < cap && budget-- > 0)
 	{
 		const int cell = nav_queue[head];
 		head = (head + 1) % count;
 		const int x = cell % dim[0], y = (cell / dim[0]) % dim[1], z = cell / plane;
-		const int d = nav_dist[cell] + 1;
+		const int d = nav_work[cell] + 1;
 		if (d >= NAV_FAR)
 			continue;
-		++reached;
+		++nav_reached;
 		for (int n = 0; n < nbrs; ++n)
 		{
 			const int nx = x + off[n][0], ny = y + off[n][1], nz = z + off[n][2];
 			if (nx < 0 || ny < 0 || nz < 0 || nx >= dim[0] || ny >= dim[1] || nz >= dim[2])
 				continue;
 			const int next = cell + step[n];
-			if ((surface ? nav_air[next] != 2 : !nav_air[next]) || nav_dist[next] <= d)
+			if ((surface ? nav_air[next] != 2 : !nav_air[next]) || nav_work[next] <= d)
 				continue;
 			if ((tail + 1) % count == head)
 				break;
-			nav_dist[next] = (uint16_t)d;
+			NavSet (next, (uint16_t)d);
 			nav_queue[tail] = next;
 			tail = (tail + 1) % count;
-			++pushes;
+			++nav_pushes;
 		}
 	}
-	nav_stats[2] = reached;
-	nav_ms = (float)((Sys_DoubleTime () - began) * 1000.0);
+	nav_head = head;
+	nav_tail = tail;
+	nav_ms += (float)((Sys_DoubleTime () - began) * 1000.0);
+	if (head != tail && nav_pushes < cap)
+		return; // goes on next frame
+	uint16_t *const done = nav_work;
+	nav_work = nav_dist;
+	nav_dist = done;
+	const nav_touched_t done_set = nav_work_set;
+	nav_work_set = nav_dist_set;
+	nav_dist_set = done_set;
+	nav_stats[2] = nav_reached;
+	nav_phase = 0;
 }
 
 // Downhill direction of the field at p, along the surface whose normal is given: every reached
@@ -2726,6 +2814,7 @@ void SV_Terrain_PlaceEntities (void)
 	if (sv_karst_version)
 	{
 		KarstActivate ();
+		NavUpdate (t); // the crawlers' grid too, while the map loads
 		if (SV_Ruins_Place (NULL))
 			WalkReset (); // the walking grid closes the buildings' cells when it is next built
 		WalkNavUpdate ();
@@ -3573,7 +3662,7 @@ static void SV_Karst_Next_f (void)
 }
 
 /*
-terrain_spawnenemy <saucer|yeti|robotN> [distance] | <saucer|yeti|robotN> x y z [yaw]
+terrain_spawnenemy <saucer|yeti|robotN|crawler> [distance] | <kind> x y z [yaw]
 (robot0 Floyd, robot1 the walker, robot2 the elf on the hover disc), or any monster_* of the progs
 Debug: puts one of the cave's enemies (or a plain progs monster) in front of the local player, on the
 floor (a saucer above it), or exactly at x y z.
@@ -3587,13 +3676,14 @@ static void SV_Terrain_SpawnEnemy_f (void)
 	}
 	static const char *const names[3] = {"saucer", "yeti", "robot"}, *const hosts[3] = {"scrag", "shambler", "enforcer"};
 	static const char *const spawn[3] = {"monster_wizard", "monster_shambler", "monster_enforcer"};
-	const int	plain = !strncmp (Cmd_Argv (1), "monster_", 8); // the progs' own, as it is
+	const int	crawler = !strcmp (Cmd_Argv (1), "crawler"); // a fiend that climbs
+	const int	plain = crawler || !strncmp (Cmd_Argv (1), "monster_", 8); // the progs' own, as it is
 	const int	kind = plain ? 1 : !strcmp (Cmd_Argv (1), "yeti") ? 1 : !strncmp (Cmd_Argv (1), "robot", 5) ? 2 : 0;
 	const int	robot = kind == 2 ? CLAMP (0, atoi (Cmd_Argv (1) + 5), 2) : 0; // robot0, robot1, robot2 (no look: it stays an enforcer)
 	const float distance = Cmd_Argc () == 3 ? (float)atof (Cmd_Argv (2)) : 200.0f;
 	const int	absolute = Cmd_Argc () >= 5; // terrain_spawnenemy <kind> x y z [yaw]: exactly there
 	PR_SwitchQCVM (&sv.qcvm);
-	const char	*classname = plain ? Cmd_Argv (1) : spawn[kind];
+	const char	*classname = crawler ? "monster_demon1" : plain ? Cmd_Argv (1) : spawn[kind];
 	dfunction_t *func = ED_FindFunction (classname);
 	if (func)
 	{
@@ -3618,9 +3708,30 @@ static void SV_Terrain_SpawnEnemy_f (void)
 		ed->v.angles[1] = Cmd_Argc () >= 6 ? (float)atof (Cmd_Argv (5)) : anglemod (sv_player->v.v_angle[1] + 180.0f); // facing the player
 		pr_global_struct->self = EDICT_TO_PROG (ed);
 		PR_ExecuteProgram (func - qcvm->functions);
+		if (!ed->free && crawler)
+			CrawlerRegister (ed, 1.0f, CLAMP (1.0f, karst_fiend_health.value, 300.0f), CLAMP (0.1f, karst_fiend_speed.value, 2.0f));
 		if (!ed->free && !plain && !SV_Enemies_Adopt (ed, kind + robot))
 			Con_Printf ("terrain_spawnenemy: no %s look here, it stays a %s\n", names[kind], hosts[kind]);
 	}
+	PR_SwitchQCVM (NULL);
+}
+
+/*
+terrain_nav_check
+Debug: compares the crawlers' grid, kept up to date edit by edit, with one built from scratch.
+*/
+static void SV_Terrain_NavCheck_f (void)
+{
+	if (!terrain_active || !sv.active || !nav_air)
+		return;
+	PR_SwitchQCVM (&sv.qcvm);
+	NavUpdate (terrain_active);
+	int wrong = 0, i = 0;
+	for (int z = 0; z < nav_dim[2]; ++z)
+		for (int y = 0; y < nav_dim[1]; ++y)
+			for (int x = 0; x < nav_dim[0]; ++x, ++i)
+				wrong += nav_air[i] != NavAirCell (terrain_active, x, y, z, i);
+	Con_Printf ("terrain_nav_check: %d of %d cells differ after %d edits (seen %d); field %.1f ms over its frames, %d cells\n", wrong, i, sv_terrain_num_ops, nav_ops_seen, nav_ms, nav_stats[2]);
 	PR_SwitchQCVM (NULL);
 }
 
@@ -3878,6 +3989,7 @@ void SV_Terrain_Init (void)
 	SV_Director_Init ();
 	Cmd_AddCommand ("terrain_spawnenemy", SV_Terrain_SpawnEnemy_f);
 	Cmd_AddCommand ("terrain_clearmonsters", SV_Terrain_ClearMonsters_f);
+	Cmd_AddCommand ("terrain_nav_check", SV_Terrain_NavCheck_f);
 }
 
 // The crew room's drill floor point and icicle sites in world coordinates. Returns how many sites it filled, or -1

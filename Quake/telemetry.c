@@ -1670,8 +1670,14 @@ void Tel_ClFrame (void)
 		{
 			tel_json_t *j = ClEventBegin ("hitch");
 			TJ_Num (j, "ms", ms, 1);
+			TJ_Num (j, "relight", r_terrain_relight_spent, 1);
+			TJ_Int (j, "relit", r_terrain_relight_verts);
+			TJ_Int (j, "drawn", r_terrain_drawn_verts);
+			TJ_Num (j, "nav", sv_terrain_nav_spent, 1);
 			ClEventEnd (j);
 		}
+		r_terrain_relight_spent = sv_terrain_nav_spent = 0.0;
+		r_terrain_relight_verts = r_terrain_drawn_verts = 0;
 	}
 	clt.last = now;
 	if (cls.state == ca_connected && cls.signon == SIGNONS)

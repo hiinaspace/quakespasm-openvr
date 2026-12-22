@@ -32,6 +32,9 @@ typedef struct
 	byte  axis; // dominant axis of the face normal: the textured styles project the atlas along it
 } terrain_drawvert_t;
 
+double r_terrain_relight_spent; // ms spent relighting and copying terrain vertices, and how many, since last read (telemetry)
+int	   r_terrain_relight_verts, r_terrain_drawn_verts;
+
 typedef struct
 {
 	terrain_drawvert_t *verts;
@@ -818,11 +821,13 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 	float			light_rgb[MAX_DLIGHTS][3];
 	const int		num_lights = Terrain_GatherLights (lights, light_rgb);
 
+	const double began = Sys_DoubleTime ();
 	for (int i = 0; i < terrain_draw_count + terrain_ice_count; ++i)
 	{
 		terrain_draw_t *draw = i < terrain_draw_count ? &terrain_draws[i] : &terrain_ice_draws[i - terrain_draw_count];
 		if (!draw->num_verts || R_CullBox ((float *)draw->mins, (float *)draw->maxs))
 			continue;
+		r_terrain_drawn_verts += draw->num_verts;
 		int near_lights[MAX_DLIGHTS], num_near = 0;
 		for (int l = 0; l < num_lights; ++l)
 		{
@@ -842,6 +847,7 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 			Terrain_DrawLit (cbx, draw, sizeof (terrain_gpuvert_t));
 			continue;
 		}
+		r_terrain_relight_verts += draw->num_verts;
 		terrain_gpuvert_t *out = (terrain_gpuvert_t *)Terrain_LitReserve (draw, draw->num_verts * sizeof (terrain_gpuvert_t));
 		for (int k = 0; k < draw->num_verts; ++k)
 		{
@@ -942,6 +948,7 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 		}
 		Terrain_DrawLit (cbx, draw, sizeof (terrain_gpuvert_t));
 	}
+	r_terrain_relight_spent += (Sys_DoubleTime () - began) * 1000.0;
 	R_TerrainProps_Draw (cbx);
 	R_TerrainLava_Draw (cbx);
 	R_EndDebugUtilsLabel (cbx);

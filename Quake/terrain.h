@@ -396,6 +396,8 @@ void Terrain_OpUnpack (const uint8_t in[TERRAIN_OP_BYTES], terrain_op_t *op);
 
 terrain_t *SV_Terrain_TakeLabBase (const int32_t origin[3], const int32_t size[3], uint32_t seed, uint64_t hash);
 qboolean R_TerrainLightsModels (void);
+extern double r_terrain_relight_spent, sv_terrain_nav_spent;
+extern int r_terrain_relight_verts, r_terrain_drawn_verts;
 void	 R_TerrainLightTerms (float ambient[4], float lamp[4]);
 void	 R_TerrainLightAt (const vec3_t pos, const float *normal, float rgb[3]);
 extern terrain_t *terrain_active; // the server's region
