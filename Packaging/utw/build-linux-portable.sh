@@ -39,11 +39,14 @@ if [[ "${UTW_WERROR:-false}" != true ]]; then
 fi
 pm() { nix shell nixpkgs#podman nixpkgs#fuse-overlayfs nixpkgs#slirp4netns nixpkgs#crun -c env XDG_CONFIG_HOME="$cache/podman/cfg" podman "$@"; }
 image="utw-linux-builder:${rev:0:12}"
-pm build --network=host -t "$image" "$work/src/Packaging/Linux"
+# --cache-ttl: older layers hold package versions Ubuntu no longer serves (404s in package.py).
+pm build --network=host -t "$image" --cache-ttl 12h "$work/src/Packaging/Linux"
 pm run --rm --network=host -e QSVR_BUILD_CACHE=/cache -v "$cache/native-cache:/cache" \
 	-v "$work:/input:ro" -v "$patched:/usr/local/bin/build-native.sh:ro" -v "$work/native:/output" \
 	"$image" /input/product.tar "$rev" /output
+# stage copies the recipe from /usr/local/bin again, so it needs the patched one too or verify sees a changed source.
 pm run --rm --network=host --entrypoint python3 -v "$work/native:/output:ro" -v "$work/package:/package" \
+	-v "$patched:/usr/local/bin/build-native.sh:ro" \
 	"$image" /usr/local/bin/package.py stage /output /package
 pm run --rm --network=none --entrypoint python3 -v "$work/package:/package:ro" \
 	"$image" /usr/local/bin/package.py verify /package
