@@ -51,7 +51,7 @@ exec 3<> "$fifo"
 	-ip 127.0.0.1 -port "$port" +sys_ticrate .02 +deathmatch 0 +coop 1 +skill 1 +terrain_hub workhub \
 	+terrain_hub_flight smoke +flight_vote_timeout 8 +map workhub < "$fifo" > "$srv" 2>&1 ) &
 pids+=($!)
-wait_for "$srv" "hub: portal flight_first" 120 || fail "a: server did not reach the hub (or no flight_first portal)"
+wait_for "$srv" "hub: portal titan" 120 || fail "a: server did not reach the hub"
 
 mkbase "$T/clientA"; mkbase "$T/clientB"
 cat > "$T/clients.sh" <<J

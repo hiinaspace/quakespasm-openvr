@@ -72,7 +72,7 @@ exec 3<> "$fifo"
 	-ip 127.0.0.1 -port "$port" +sys_ticrate .02 +deathmatch 0 +coop 1 +skill 1 +terrain_hub workhub \
 	+workshop_lava_coop "$lava" +map workhub < "$fifo" > "$srv" 2>&1 ) &
 pids+=($!)
-wait_for "$srv" "hub: portal karst_new" 120 || fail "a: server did not reach the hub"
+wait_for "$srv" "hub: portal titan" 120 || fail "a: server did not reach the hub"
 mkbase "$T/clientA"; mkbase "$T/clientB"
 cat > "$T/clients.sh" <<J
 #!/usr/bin/env bash

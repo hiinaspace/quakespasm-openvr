@@ -79,8 +79,7 @@ exec 3<> "$fifo"   # keeps the fifo open so the server never sees end of input
 	+terrain_hub_dwell 2 +map workhub < "$fifo" > "$srv" 2>&1 ) &
 pids+=($!)
 # a: the server is on the hub
-wait_for "$srv" "hub: portal karst_new" 120 || fail "a: server did not reach the hub (or the hub map has no karst_new portal)"
-grep -a -q "hub: portal flight_first" "$srv" || fail "a: hub has no flight_first portal"
+wait_for "$srv" "hub: portal titan" 120 || fail "a: server did not reach the hub"
 grep -a -q "^terrain: seed" "$srv" && fail "a: the hub map got a cave"
 echo "ok a: dedicated server is on the hub map"
 

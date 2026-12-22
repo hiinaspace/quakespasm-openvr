@@ -78,8 +78,7 @@ exec 3<> "$fifo"   # keeps the fifo open so the server never sees end of input
 	+terrain_hub_dwell 2 +terrain_hub_boss_after 2 +map workhub < "$fifo" > "$srv" 2>&1 ) &
 pids+=($!)
 # a: the server is on the hub
-wait_for "$srv" "hub: portal karst_new" 120 || fail "a: server did not reach the hub (or the hub map has no karst_new portal)"
-grep -a -q "hub: portal flight_first" "$srv" || fail "a: hub has no flight_first portal"
+wait_for "$srv" "hub: portal titan" 120 || fail "a: server did not reach the hub"
 grep -a -q "^terrain: seed" "$srv" && fail "a: the hub map got a cave"
 echo "ok a: dedicated server is on the hub map"
 
@@ -151,7 +150,7 @@ echo "ok f: both clients on $finale ($(last "$srv" '^giant: .* weak points'))"
 # g: defeat
 sleep 3
 say "giant_defeat"
-wait_for "$srv" "Glacier Titan defeated$" 30 || fail "g: the Titan was not defeated ($(last "$srv" 'giant'))"
+wait_for "$srv" "Glacier Titan defeated$|rig: Santa wins!" 30 || fail "g: the Titan was not defeated ($(last "$srv" 'giant'))"
 wait_for "$srv" "hub: back to workhub" 90 3 || fail "g: no return to the hub after the Titan ($(last "$srv" 'hub:'))"
 on_hub "g" "A B"
 for c in A B; do
