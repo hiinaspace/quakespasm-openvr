@@ -44,18 +44,20 @@ No spawns in the first `terrain_director_quiet` seconds (20).
 `terrain_director_difficulty` is `normal` (the default) or `hard` (also `0` and `1`); set it on the server
 console, for example `terrain_director_difficulty hard`. The hub's Karst portal label shows the level in force.
 Hard is the pacing round's numbers above, which S called a good hard mode after 13 missions. Normal keeps the
-same shape and is lighter in three ways (`difficulties[]` in `sv_director.c`):
+same shape and is more restful (`difficulties[]` in `sv_director.c`):
 
 | | normal | hard |
 |---|---|---|
-| threat target | x0.7 | x1 |
-| RELAX | x1.6 (40 s) | x1 (25 s) |
+| threat target | x0.65 | x1 |
+| RELAX | x1.8 (45 s), counted from the end of the fight (it waits up to 30 s) | x1 (25 s), counted from the end of the peak |
+| quiet start | x1.75 (35 s) | x1 (20 s) |
+| swarm clock | x1.67 (300 s), and waits while another beat or fight is on | x1 (180 s) |
 | beats (swarm, wave, return, chase) | x0.75 on top of the lower target | x1 |
 
-Why these: a solo hard target is 55 threat, so normal's 38.5 is about one hell knight less before the director
-stops building; the longer RELAX gives time to pick up supplies and dig between peaks; and with the lower target
-the bursts come out at about half (a solo swarm 3 groups instead of 5, the first wave 2 instead of 3). Spawn
-rules, types, tiers, the quiet start and the swarm clock do not change. The director's header line records the
+Why these: a solo hard target is 55 threat and normal's is 36, so bursts come out at half or less (a solo swarm 2
+groups instead of 5). The first normal (x0.7, RELAX 40 s) was still "quite aggressive" to S on 2026-12-21: in the
+five logged runs a new build came about every 54 s whether or not the last one was dead, and one run had the
+return leg, its burst and a swarm in the same second. Spawn rules, types and tiers do not change. The director's header line records the
 level (`"difficulty"`), and `director_status` prints it.
 
 ## Types

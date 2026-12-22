@@ -8,6 +8,7 @@
 #   tests/director_mission.sh [seed ...]       default seeds: 1 20 53
 # Environment: DIRECTOR_PORT (default 27970), DIRECTOR_TEST_DIR (scratch, default $TMPDIR or /tmp),
 # DIRECTOR_SPEED (host_framerate for a faster than real time server, default 0.05; 0 is real time),
+# DIRECTOR_LEVEL (default hard: the check wants three cycles and a swarm at 180 s, which normal is now too restful for),
 # DIRECTOR_ARGS (more engine arguments for the server, e.g. "+terrain_director_swarm 0"),
 # DIRECTOR_CLIENT_ARGS (more for the client, e.g. "+tel_demo 1"),
 # DIRECTOR_MISSION (a hub mission variant, docs/missions.md: vaults runs recipe 6 on drgbox and takes the key after the
@@ -53,7 +54,7 @@ run_seed() {
 	mkbase "$base"
 	exec 3<> "$fifo"
 	( cd "$repo" && exec timeout 1500 nix develop -c stdbuf -oL -eL ./build-drg/vkquake -basedir "$base" -dedicated 4 \
-		-ip 127.0.0.1 -port "$port" "${fast[@]}" +deathmatch 0 +coop 1 +skill 1 +terrain_karst "$recipe" +terrain_seed "$seed" \
+		-ip 127.0.0.1 -port "$port" "${fast[@]}" +deathmatch 0 +coop 1 +skill 1 +terrain_director_difficulty "${DIRECTOR_LEVEL:-hard}" +terrain_karst "$recipe" +terrain_seed "$seed" \
 		+terrain_karst_finale 0 +terrain_jetpack 0 +terrain_vault 0 ${DIRECTOR_ARGS:-} "${mission_args[@]}" +map "$map" < "$fifo" > "$srv" 2>&1 ) &
 	pids+=($!)
 	wait_for "$srv" "^terrain: seed $seed," 120 || fail "seed $seed: the server did not generate the cave"
