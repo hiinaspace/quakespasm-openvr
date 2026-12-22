@@ -10364,7 +10364,9 @@ const char *SV_RunStandardPlayerPhysics (edict_t *ent)
 		goto done;
 	}
 	terrain_pmove = terrain_active;
+	giant_pmove = SV_Giant_Duel ();
 	PM_PlayerMove (1);
+	giant_pmove = 0;
 	/* Capture and retain contacts before any trigger/impact can mutate scratch
 	 * or remove/reallocate another contact. No callback uses the live PMove list. */
 	if (pmove.numtouch < 0 || pmove.numtouch > MAX_PHYSENTS)
@@ -11286,7 +11288,9 @@ static qboolean SV_Physics_ClientPrivateWalkTrial (edict_t *ent, client_t *clien
 	VectorCopy (ent->v.v_angle, premove_v_angle);
 	VectorCopy (ent->v.angles, premove_angles);
 	terrain_pmove = terrain_active;
+	giant_pmove = SV_Giant_Duel ();
 	PM_PlayerMove (1.0f);
+	giant_pmove = 0;
 	result_gorilla = pmove.gorilla;
 	VectorCopy (pmove.origin, result_gorilla_origin);
 	/* Palm traces are not body touchindex entries. The shared surface-local

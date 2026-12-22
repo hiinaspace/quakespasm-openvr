@@ -438,12 +438,12 @@ void R_ParseParticleEffect (void)
 R_ParticleExplosion
 ===============
 */
-void R_ParticleExplosion (vec3_t org)
+static void R_ExplosionParticles (vec3_t org, qboolean blast)
 {
 	int			i, j;
 	particle_t *p;
 
-	for (i = 0; i < 1024; i++)
+	for (i = 0; i < (blast ? 1152 : 1024); i++)
 	{
 		if (!free_particles)
 			return;
@@ -457,21 +457,56 @@ void R_ParticleExplosion (vec3_t org)
 		p->ramp = COM_Rand () & 3;
 		if (i & 1)
 		{
-			p->type = pt_explode;
+			p->type = blast ? pt_blast : pt_explode;
 			for (j = 0; j < 3; j++)
 			{
-				p->org[j] = org[j] + ((COM_Rand () % 32) - 16);
+				p->org[j] = org[j] + ((COM_Rand () % 32) - 16) * (blast ? 13 : 1);
 				p->vel[j] = (COM_Rand () % 512) - 256;
 			}
 		}
 		else
 		{
-			p->type = pt_explode2;
+			p->type = blast ? pt_blast2 : pt_explode2;
 			for (j = 0; j < 3; j++)
 			{
-				p->org[j] = org[j] + ((COM_Rand () % 32) - 16);
+				p->org[j] = org[j] + ((COM_Rand () % 32) - 16) * (blast ? 13 : 1);
 				p->vel[j] = (COM_Rand () % 512) - 256;
 			}
+		}
+	}
+}
+
+void R_ParticleExplosion (vec3_t org)
+{
+	R_ExplosionParticles (org, false);
+}
+
+// The same at the scale of the duel's mechs
+void R_ParticleBlast (vec3_t org)
+{
+	R_ExplosionParticles (org, true);
+}
+
+// A puff of smoke with some flame at its foot, or a fall of dust off the roof
+void R_ParticlePlume (vec3_t org, qboolean dust)
+{
+	for (int i = 0; i < (dust ? 40 : 20); i++)
+	{
+		if (!free_particles)
+			return;
+		particle_t *p = free_particles;
+		free_particles = p->next;
+		p->next = active_particles;
+		active_particles = p;
+		p->type = dust ? pt_dust : pt_smoke;
+		p->ramp = 0;
+		p->die = cl.time + 1.4f + (COM_Rand () % 100) * .016f;
+		p->color = dust ? 18 + (COM_Rand () % 6) : ramp3[COM_Rand () % 3];
+		for (int j = 0; j < 3; j++)
+		{
+			const float spread = (COM_Rand () % 256) - 128;
+			p->org[j] = org[j] + spread * (dust ? .9f : .4f);
+			p->vel[j] = j == 2 ? (dust ? -220 - (COM_Rand () % 420) : 130 + (COM_Rand () % 190)) : spread * (dust ? .5f : .3f);
 		}
 	}
 }
@@ -870,19 +905,21 @@ void CL_RunParticles (void)
 			p->vel[2] += grav;
 			break;
 
+		case pt_blast:
 		case pt_explode:
-			p->ramp += time2;
+			p->ramp += p->type == pt_blast ? time2 * .45f : time2;
 			if (p->ramp >= 8)
 				p->die = -1;
 			else
 				p->color = ramp1[(int)p->ramp];
 			for (i = 0; i < 3; i++)
-				p->vel[i] += p->vel[i] * dvel;
+				p->vel[i] += p->vel[i] * dvel * (p->type == pt_blast ? .16f : 1.f);
 			p->vel[2] -= grav;
 			break;
 
+		case pt_blast2:
 		case pt_explode2:
-			p->ramp += time3;
+			p->ramp += p->type == pt_blast2 ? time3 * .4f : time3;
 			if (p->ramp >= 8)
 				p->die = -1;
 			else
@@ -890,6 +927,17 @@ void CL_RunParticles (void)
 			for (i = 0; i < 3; i++)
 				p->vel[i] -= p->vel[i] * frametime;
 			p->vel[2] -= grav;
+			break;
+
+		case pt_smoke:
+			p->ramp += frametime;
+			if (p->ramp > .3f)
+				p->color = 5 - q_min (4, (int)(p->ramp * 2)); // grey, then soot
+			break;
+
+		case pt_dust:
+			p->ramp += frametime;
+			p->vel[2] -= grav * 4;
 			break;
 
 		case pt_blob:
@@ -959,6 +1007,7 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 	else
 		vertices = (basicvertex_t *)R_VertexAllocate (num_particles * 3 * sizeof (basicvertex_t), &vertex_buffer, &vertex_buffer_offset);
 
+	const qboolean duel = !strcmp (cl.mapname, "giant_duel");
 	int current_vertex = 0;
 	for (p = active_particles; p; p = p->next)
 	{
@@ -969,6 +1018,14 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 		else
 			scale = 1 + scale * 0.004;
 
+		if (p->type == pt_blast || p->type == pt_blast2)
+			scale *= 12.f - 1.f * p->ramp;
+		if (duel && p->type == pt_slowgrav && (p->color >= 248 || (p->color >= 224 && p->color < 232)))
+			scale *= 4.f;
+		if (p->type == pt_smoke)
+			scale *= 5.f + 6.f * p->ramp;
+		else if (p->type == pt_dust)
+			scale *= 4.f;
 		scale *= texturescalefactor; // johnfitz -- compensate for apparent size of different particle textures
 
 		byte *c = (byte *)&d_8to24table[(int)p->color];

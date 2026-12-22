@@ -79,3 +79,175 @@ gdb -batch -x tests/glacier-titan.gdb --args build-drg/vkquake \
 
 The check covers pulse damage, the locked first jump, shotgun damage,
 fastload, landing on all six moving decks, phase gates, and victory.
+
+## Rig the Titan (standalone greybox)
+
+Run `tests/play-rig.sh` with a built `build-drg/vkquake` and a local
+`run/id1/pak0.pak`. The launcher generates the separate `giant_rig` BSP,
+model and skins using uv and the lab qbsp tool. F2 restarts this map.
+The hub still goes to `giant_glacier`. For LAN play, generate the assets on
+each machine, start the same build on the server with `+coop 1 +deathmatch 0
++terrain_escape 1 +map giant_rig` and connect with the same game data.
+
+1. Select grapple with 9. Hold fire on the purple disk in the open palm.
+   Ride close enough to hear the catch. Turn toward the striped winch while
+   still holding. Release and fire again at the winch. A teammate can also
+   connect this end. A missed return leaves the hand attached.
+2. Watch for the Christmas lights and guard the drill for 16 powered seconds.
+   Switch to the double shotgun with 3. Knights near the pad drain integrity,
+   as do the Titan's blows. Standing on the green cross pad behind the winch
+   repairs the drill. A stall pauses progress until there is power again.
+3. Falls land on a recovery floor. Hook the gallery or use the two stairways.
+   The test ends with the first takedown. No terrain or additional boss phases.
+
+`terrain_director 0` disables the knight waves for traversal practice.
+On this fixed map the director uses authored approaches and the stock knight
+spawn function. It sends up to one knight per living player per wave, up
+to four per wave and six alive, with fewer enemies and longer gaps solo.
+The map uses ordinary entity updates and the objective snapshot. The
+client reconstructs a decorative light string from the relay skin and
+position. There is no rope simulation.
+
+Use `nix develop -c bash tests/rig-solo.sh` and
+`nix develop -c bash tests/rig-loopback.sh` with Vulkan and headless sway.
+These drive aim and inputs and reposition players for repeatable views.
+The solo probe disables waves and speeds up missed strikes to test repair.
+The dedicated test requires player one to ride and player two to hook
+the winch and checks that both clients receive victory.
+
+## Clash at the North Pole (giant_duel)
+
+Use the same local run/id1 and engine build as giant_rig. Run
+`tests/play-duel.sh` to generate the separate BSP, both animated mechs and the
+service and socket markers. Each machine needs its own pak0.pak. Use the same build
+and generated files on all peers. For the dedicated server use
+`+coop 1 +deathmatch 0 +terrain_escape 1 +map giant_duel`.
+
+* 9 selects the grapple. Hold fire on any ledge, mast, chained platform or
+  either mech. Near a ledge the hook lifts the player over its lip. The hook
+  also catches the body behind a repair cross or a powerup that is aimed at.
+* Three beacons, one on each main level, call Santa. Stand by one to light it.
+  `duel_wait_beacons 0` or `giant_summon` skips them, and he comes by himself
+  after two minutes. He digs for six seconds before the hatch breaks.
+* Both mechs are solid to players, who can stand on heads and shoulders and are
+  carried along. Letting go of a hook beside a mech climbs its nearest edge, or
+  hops clear. Shots and monsters pass through the bodies.
+* Every spawn carries all weapons. Ammunition runs out and comes from the crates.
+  After the chainsaw lands, the next pair of sockets opens: knees, arms,
+  shoulders, then chest and back. That part of the Titan glows orange. The
+  window is 18 seconds alone, 14 for two players and 11 for more. Damage carries
+  over between swings.
+* Each counterattack breaks a part of Santa: chainsaw, shoulders or boiler.
+  Hang or stand beside its cross for 1.6 player-seconds. He strikes as soon as
+  he is repaired, or damaged after a wait (14, 9 or 5 seconds by player count).
+  A repair while the sockets are open extends the window. Two faults stop his
+  swings until one is repaired. F2 restarts the trial.
+* The Titan's beam and rockets go for a spot marked 1.6 seconds ahead. Its thorn
+  pods follow one player each, turn slowly and can be shot down. Walls, pillars
+  and the mechs' bodies stop all three.
+* Quad Damage rides the Titan's shoulder after the first counterattack, and the
+  pentagram sits on Santa's head while he is stalled. Ledges hold ammunition,
+  health and armour. The platform hanging in the middle holds a megahealth.
+
+Settings, all on the server:
+
+| cvar | default | effect |
+| --- | --- | --- |
+| `duel_health` | 0.8 | socket health multiplier |
+| `duel_player_scale` | 0.65 | socket health added for each player past the first |
+| `duel_open` | 0 | seconds the sockets stay open, 0 for the times above |
+| `duel_damage` | 1 | damage of the beam, rockets and pods |
+| `duel_enemies` | 1 | how many monsters the director keeps alive |
+| `duel_cull` | 5 | seconds a monster may be out of reach before it is removed |
+| `duel_grapple_pull` | 1.35 | grapple pull, times `workshop_grapple_pull` |
+| `duel_grapple_reach` | 1.5 | grapple range, times `workshop_grapple_range` |
+
+Socket health follows players who join or leave. The director spawns near a
+player and on that player's level, adds tougher types with each broken pair, and
+eases off while sockets are open. `duel_trace 1` logs every removal.
+
+The local Vulkan tests use scripted positioning and aiming. Run
+`nix develop -c bash tests/duel-solo.sh` for beacons, pickups,
+sockets, stall, repair, raid, cleanup and victory. It uses god mode and
+accelerates waits. `tests/duel-climb.sh` climbs between every pair of levels and
+repairs Santa on a real hook. `tests/duel-solid.sh` stands on, rides and hooks
+the mechs. `tests/duel-shots.sh` takes hits, shoots a pod and runs rockets down. `tests/duel-film.sh` records the set pieces.
+`nix develop -c bash tests/duel-loopback.sh` checks two independent
+shooters, a shared raid, repair and a forced finish on both clients.
+
+### Duel arena sources
+
+`tools/giant/duel_arena.py` builds the cave, its ledges and cover,
+`duel_textures.py` the rock, temple and workshop textures, and `duel_sky.py` two
+skyboxes: `cavern` for the fight and the credits, `inners` for the reveal under
+the clouds. `build_rig.py --duel --map` rebuilds these in seconds without baking
+the mechs. Lighting comes from the pinned ericw-tools in `ericw-tools.nix`.
+
+### Duel art sources
+
+The duel launcher needs NumPy, Pillow and SciPy through uv. Both models are posed
+offline. The engine plays standard MDL frame sequences. It interpolates
+vertices linearly between keys, so a fast rotation can still compress a
+part between two rigid poses. The original Glacier and rig models are separate.
+
+* `tools/giant/foundry.py` builds Santa from 14 independent pieces with
+  planted boots during attacks. Three fourteen-key saw passes (double cut,
+  rising cut and low sweep) share nine idle and five hit keys. The ogre sound
+  remains. No ogre mesh or pose data is used.
+* `tools/giant/rigid_titan.py` separates the original Titan by face, caps
+  each connected cut rim separately and fits rigid transforms to nine
+  sections. The greaves pivot about the ankles during attacks. The shoulder
+  and hand sections follow the source rig's punch and hit tracks.
+* `tools/giant/duel_models.py` writes the MDLs and textures. The damageable
+  sockets have separate closed and open shutter poses and throw off the
+  same individual plates on breakage. Whole limbs stay attached. The Titan is
+  drawn in five groups, four with a second orange skin, and Santa as a body and
+  four parts that each have a wrecked twin. Duel_Pieces keeps them in step.
+* `tools/giant/duel_solids.py` cuts each casting into convex hulls and stores its
+  transform per pose. `Quake/titan_solid.inc` moves the hulls on the server.
+  Client prediction is off beside a mech.
+* `tools/giant/duel_glb.py` exports the same keys as named rigid objects
+  and clips in `run/id1/progs/titan/{santa,duel}.glb`. Blender imports
+  these for inspection and editing. Rebuilding overwrites the exports.
+  Save edits elsewhere. The Python bake remains the source of truth.
+  Each bake checks the fitted rigid transforms against the key poses.
+
+After each counter, the server rotates both roots 20 degrees around the
+arena over 1.8 seconds. The twelve sidestep keys compensate for the
+1440-unit radius so the supporting boot stays planted. The GLBs contain
+the local step only. A stall delays the step until repair. Exposure windows
+stay stationary. The attack cycle advances independently of socket damage.
+
+The upper-arm and forearm direction tracks in tools/giant/duel_motion.json
+come from UnarmedAttackR1, UnarmedAttackR2, UnarmedAttackR3 and UnarmedGetHitF1 in Explosive LLC's
+[RPG Animations GLB FREE](https://store.godotengine.org/asset/explosive-llc/rpg-character-animations-pack-free/).
+Include [the MIT notice](../tools/giant/duel_motion.LICENSE) with derived builds.
+To resample from the original Unarmed.glb, use
+`uv run --no-project --with numpy --with pillow python tools/giant/sample_duel.py /path/to/Unarmed.glb`.
+The baked poses keep the target's bind twist and use authored torso movement.
+
+### Ranged attack art preview
+
+For all three previews, leave a knee intact and leave two parts of Santa broken.
+The Titan aims during knee exposure and cycles attacks while Santa is
+stalled. Arm and back exposures keep the original stationary targets.
+The lock picks a living player in rotation and remembers their position
+at the start of the turn. Dodge sideways to see the shot pass. These
+effects cannot hurt players, collide with cover or chase a moving player.
+
+* The crown projects twin lightning beams. The right hand fires eight
+  finned rockets. The left releases eight violet pods on curling paths.
+* The three GLB clips show the same windup and recoil at a sample heading.
+  The MDL contains thirteen headings at 30 degree intervals. Only the upper
+  castings traverse. The server can unwind a turn interrupted by repair
+  before the next sidestep.
+* The server uses a six-second timeline in Quake/titan_barrage.inc.
+  Duel_AimFrame selects the heading and pose. Duel_FireFX samples the
+  moving eye and palm vertices after Giant_UpdateWorld. The contracting
+  dial runs from 1.0 to 2.6 seconds, then the beam lasts 1.2 seconds or
+  missiles launch in turn. Duel_FlyShots steers them. Only the first bank's
+  attacks turn the body, so that the later sockets hold still.
+* Quake/cl_tent.c scales the two boss beam channels. TE_EXPLOSION2 with an empty
+  colour range asks for a mech-sized blast, smoke or dust (Quake/r_part.c).
+  Ordinary rockets keep the standard explosion. Tune shard count in Duel_Burst and shard size in
+  tools/giant/duel_models.py.

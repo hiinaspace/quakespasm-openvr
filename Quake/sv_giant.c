@@ -35,8 +35,9 @@ static const vec3_t titan_spots[] = {
 	// Mount the knees low on their armor so ground fire stays within Quake's hitscan range.
 	{680, -1289, 1800}, {680, 1289, 1800}, {812, -2836, 3320}, {1191, -938, 4766}, {1562, 0, 5195},
 };
-static const char *const titan_names[] = {"left knee lock", "right knee lock", "gauntlet relay", "chest relay", "heart"};
-static const char *const titan_lock_tags[] = {"titan_lock_0", "titan_lock_1", "titan_lock_2", "titan_lock_3", "titan_lock_4"};
+static const char *const titan_names[] = {"left knee lock", "right knee lock", "gauntlet relay", "chest relay", "heart", "socket 5", "socket 6", "socket 7"};
+static const char *const titan_lock_tags[] = {"titan_lock_0", "titan_lock_1", "titan_lock_2", "titan_lock_3", "titan_lock_4",
+												 "titan_lock_5", "titan_lock_6", "titan_lock_7"};
 static const float		 titan_health[] = {32, 32, 48, 56, 90};
 static const char *const titan_orders[] = {
 	"Advance into shotgun range. Shoot both knee locks to power the lift.",
@@ -77,7 +78,25 @@ static const struct
 	{"nape", {0.25f, 0.5f, 0.92f}},		  {"spine", {0.0f, 0.5f, 0.65f}},		{"left calf", {0.25f, 1.0f, 0.12f}},
 	{"right calf", {0.25f, 0.0f, 0.12f}}, {"sword hand", {1.0f, 0.15f, 0.55f}},
 };
-#define NUM_WEAK (int)countof (giant_weak_spots)
+#define DUEL_WEAK	 8
+#define DUEL_BEACONS 3
+#define DUEL_ITEMS	 24
+#define DUEL_PIECES	 10
+#define NUM_WEAK	 (giant.duel ? DUEL_WEAK : (int)countof (giant_weak_spots))
+
+// A model as its file has it, and its vertices in the world at world_time.
+#define GIANT_MESH                                               \
+	int	  numverts, numtris, numframes;                          \
+	float scale[3], scale_origin[3];                             \
+	byte *poses; /* numframes * numverts * 4: x y z normal */    \
+	int	 *tris;	 /* numtris * 3 */                               \
+	char (*names)[16];                                           \
+	vec3_t *world;                                               \
+	double	world_time;
+typedef struct
+{
+	GIANT_MESH
+} giant_mesh_t;
 
 typedef struct
 {
@@ -91,6 +110,15 @@ static struct
 {
 	qboolean active;
 	qboolean finale;
+	qboolean rig, duel;
+	edict_t *santa, *repair[4], *shots[9], *beacon[DUEL_BEACONS], *item[DUEL_ITEMS], *piece[DUEL_PIECES];
+	int		 repair_vert[4], item_vert[3];
+	int		 sky_sent[MAX_SCOREBOARD]; // the skybox each client has: 0 its map's, 1 both cached, 2 the reveal
+	float	 sky_haze;
+	giant_mesh_t santa_mesh;
+	int muzzle[4];
+	edict_t *sky[72];
+	edict_t *palm;
 	struct
 	{
 		edict_t *ent;
@@ -101,12 +129,14 @@ static struct
 	float warning_ping, next_pad_fx;
 	int	  titan_frames[4];
 
-	// the model, as the file has it
-	int	  numverts, numtris, numframes;
-	float scale[3], scale_origin[3];
-	byte *poses; // numframes * numverts * 4 (x, y, z, normal index)
-	int	 *tris;	 // numtris * 3
-	char (*names)[16];
+	union
+	{
+		struct
+		{
+			GIANT_MESH
+		};
+		giant_mesh_t mesh;
+	};
 	float	 foot; // lowest z of stand1, model space
 	float	 size_ratio;
 	int		 script_first[NUM_SCRIPT], script_count[NUM_SCRIPT];
@@ -115,19 +145,23 @@ static struct
 	int		 step, loop, seq_frame, frame, prev_frame;
 	double	 change_time, duration;
 	float	 theta, center[2], floor_z;
-	// world-space vertices for the current time
-	vec3_t	*world;
-	double	 world_time;
 	weak_t	 weak[MAX_WEAK];
 	int		 total_hits;
 } giant;
 
+int giant_pmove;
+static void Solid_Free (void);
+
 static void Giant_Free (void)
 {
-	free (giant.poses);
-	free (giant.tris);
-	free (giant.names);
-	free (giant.world);
+	giant_mesh_t *const meshes[] = {&giant.mesh, &giant.santa_mesh};
+	for (int i = 0; i < countof (meshes); ++i)
+	{
+		free (meshes[i]->poses);
+		free (meshes[i]->tris);
+		free (meshes[i]->names);
+		free (meshes[i]->world);
+	}
 	memset (&giant, 0, sizeof (giant));
 }
 
@@ -237,11 +271,16 @@ bad:
 	return false;
 }
 
+static void Mesh_PoseVert (const giant_mesh_t *m, int frame, int v, float out[3])
+{
+	const byte *b = m->poses + (frame * m->numverts + v) * 4;
+	for (int i = 0; i < 3; ++i)
+		out[i] = b[i] * m->scale[i] + m->scale_origin[i];
+}
+
 static void Giant_PoseVert (int frame, int v, float out[3])
 {
-	const byte *b = giant.poses + (frame * giant.numverts + v) * 4;
-	for (int i = 0; i < 3; ++i)
-		out[i] = b[i] * giant.scale[i] + giant.scale_origin[i];
+	Mesh_PoseVert (&giant.mesh, frame, v, out);
 }
 
 static int Giant_FindFrames (const char *prefix, int *count)
@@ -296,14 +335,14 @@ static void Giant_Place (void)
 	giant.ent->v.angles[1] = giant.theta * (float)(180.0 / M_PI) + 90.0f; // walking anticlockwise round the middle
 }
 
-static int Giant_ClosestVertex (int frame, const vec3_t want)
+static int Mesh_ClosestVertex (const giant_mesh_t *m, int frame, const vec3_t want)
 {
 	float best = FLT_MAX;
 	int	  nearest = 0;
-	for (int i = 0; i < giant.numverts; ++i)
+	for (int i = 0; i < m->numverts; ++i)
 	{
 		vec3_t d;
-		Giant_PoseVert (frame, i, d);
+		Mesh_PoseVert (m, frame, i, d);
 		VectorSubtract (d, want, d);
 		const float dist2 = DotProduct (d, d);
 		if (dist2 < best)
@@ -313,6 +352,11 @@ static int Giant_ClosestVertex (int frame, const vec3_t want)
 		}
 	}
 	return nearest;
+}
+
+static int Giant_ClosestVertex (int frame, const vec3_t want)
+{
+	return Mesh_ClosestVertex (&giant.mesh, frame, want);
 }
 
 static void Giant_SpawnWeakPoints (void)
@@ -334,9 +378,9 @@ static void Giant_SpawnWeakPoints (void)
 	{
 		vec3_t want;
 		for (int k = 0; k < 3; ++k)
-			want[k] = mins[k] + (maxs[k] - mins[k]) * giant_weak_spots[w].at[k];
-		if (giant.finale)
-			VectorCopy (titan_spots[w], want);
+			want[k] = mins[k] + (maxs[k] - mins[k]) * giant_weak_spots[w % 5].at[k];
+		if (giant.finale) // the duel moves its own afterwards
+			VectorCopy (titan_spots[w % 5], want);
 		const int bv = Giant_ClosestVertex (stand, want);
 		edict_t	 *e = ED_Alloc ();
 		e->v.classname = PR_SetEngineString ("giant_weakpoint");
@@ -348,7 +392,7 @@ static void Giant_SpawnWeakPoints (void)
 		e->v.movetype = MOVETYPE_NONE;
 		e->v.solid = SOLID_BBOX;
 		e->v.takedamage = 1; // DAMAGE_YES
-		e->v.health = e->v.max_health = WEAK_HEALTH + (giant.finale ? titan_health[w] : 0.f);
+		e->v.health = e->v.max_health = WEAK_HEALTH + (giant.finale ? titan_health[w % 5] : 0.f);
 		e->v.effects = EF_BRIGHTLIGHT;
 		for (int k = 0; k < 3; ++k)
 		{
@@ -407,7 +451,7 @@ static void Giant_StartFrame (int frame)
 	giant.prev_frame = giant.frame;
 	giant.frame = frame;
 	giant.change_time = qcvm->time;
-	giant.duration = giant.finale ? 0.45 : 1.0 / q_max (0.05f, giant_rate.value);
+	giant.duration = giant.duel && frame >= 29 ? .15 : giant.finale ? 0.45 : 1.0 / q_max (0.05f, giant_rate.value);
 	edict_t *e = giant.ent;
 	// what SV_RunThink would leave for a progs monster, so the frame goes out with its duration
 	e->oldframe = e->v.frame;
@@ -741,6 +785,10 @@ static void Titan_ShowLifts (int phase)
 	}
 }
 
+#include "titan_solid.inc"
+#include "titan_rig.inc"
+#include "titan_duel.inc"
+
 static void Titan_Frame (void)
 {
 	edict_t	 *boss = giant.ent;
@@ -793,6 +841,10 @@ qboolean SV_Giant_Objective (obj_snapshot_t *o)
 {
 	if (!giant.finale || !SV_Giant_Active ())
 		return false;
+	if (giant.duel)
+		return Duel_Objective (o);
+	if (giant.rig)
+		return Rig_Objective (o);
 	for (int i = 0; i < NUM_WEAK; ++i)
 		if (!giant.weak[i].ent || giant.weak[i].ent->free)
 			return false;
@@ -847,6 +899,21 @@ qboolean SV_Giant_Objective (obj_snapshot_t *o)
 	return true;
 }
 
+int SV_Giant_Duel (void)
+{
+	return giant.duel && SV_Giant_Active ();
+}
+
+float SV_Giant_GrapplePull (void)
+{
+	return SV_Giant_Duel () ? q_max (0.1f, duel_grapple_pull.value) : 1;
+}
+
+float SV_Giant_GrappleReach (void)
+{
+	return SV_Giant_Duel () ? q_max (0.1f, duel_grapple_reach.value) : 1;
+}
+
 /* Before any entity thinks in a server frame: advance the animation and move the body. */
 void SV_Giant_Frame (void)
 {
@@ -854,7 +921,12 @@ void SV_Giant_Frame (void)
 		return;
 	if (giant.finale)
 	{
-		Titan_Frame ();
+		if (giant.duel)
+			Duel_Frame ();
+		else if (giant.rig)
+			Rig_Frame ();
+		else
+			Titan_Frame ();
 		return;
 	}
 	const float dt = (float)host_frametime;
@@ -876,6 +948,7 @@ void SV_Giant_Frame (void)
 
 void SV_Giant_NewMap (void)
 {
+	Solid_Free ();
 	Giant_Free ();
 }
 
@@ -884,8 +957,10 @@ void SV_Giant_PlaceEntities (void)
 {
 	if (strncmp (sv.name, "giant", 5))
 		return;
-	giant.finale = !strcmp (sv.name, TITAN_MAP);
-	const char *model = giant.finale ? TITAN_MODEL : GIANT_MODEL;
+	giant.rig = !strcmp (sv.name, "giant_rig");
+	giant.duel = !strcmp (sv.name, "giant_duel");
+	giant.finale = giant.duel || giant.rig || !strcmp (sv.name, TITAN_MAP);
+	const char *model = giant.duel ? "progs/titan/duel.mdl" : giant.rig ? RIG_MODEL : giant.finale ? TITAN_MODEL : GIANT_MODEL;
 	if (!Giant_LoadModel (model))
 		return;
 	if (giant.finale)
@@ -899,10 +974,15 @@ void SV_Giant_PlaceEntities (void)
 			if (count != lengths[i])
 				Host_Error ("Glacier Titan: invalid %s animation", prefixes[i]);
 		}
-		Titan_ReadDecks (false);
-		for (int i = 0; i < TITAN_DECKS; ++i)
-			if (!giant.decks[i].ent)
-				Host_Error ("Glacier Titan: deck %d is missing", i);
+		if (!giant.rig && !giant.duel)
+		{
+			Titan_ReadDecks (false);
+			for (int i = 0; i < TITAN_DECKS; ++i)
+				if (!giant.decks[i].ent)
+					Host_Error ("Glacier Titan: deck %d is missing", i);
+		}
+		else if (giant.numtris <= 143)
+			Host_Error ("Rig: incompatible Titan mesh");
 		SV_Precache_Sound ("titan/charge.wav");
 		SV_Precache_Sound ("titan/strike.wav");
 		SV_Precache_Sound ("misc/r_tele1.wav");
@@ -935,6 +1015,8 @@ void SV_Giant_PlaceEntities (void)
 	vec3_t	top = {giant.center[0], giant.center[1], mx[2] - 64}, bottom = {giant.center[0], giant.center[1], mn[2]};
 	trace_t tr = SV_Move (top, vec3_origin, vec3_origin, bottom, MOVE_NOMONSTERS, NULL);
 	giant.floor_z = tr.fraction < 1 ? tr.endpos[2] : 0;
+	if (giant.duel)
+		giant.floor_z = 0; // the trace starts above the breakaway roof and would stop on it
 
 	edict_t *e = ED_Alloc ();
 	e->v.classname = PR_SetEngineString (giant.finale ? "glacier_titan" : "giant");
@@ -957,11 +1039,25 @@ void SV_Giant_PlaceEntities (void)
 	giant.frame = giant.prev_frame = q_max (0, giant.script_first[0]);
 	Giant_StartFrame (giant.frame);
 	Giant_Place ();
+	if (giant.duel)
+		e->v.origin[0] = -1440;
 	SV_LinkEdict (e, false);
 	giant.world_time = -1;
 	Giant_UpdateWorld ();
+	if (giant.rig)
+	{
+		Rig_Init ();
+		return;
+	}
 	Giant_SpawnWeakPoints ();
-	if (giant.finale)
+	if (giant.duel)
+	{
+		int count;
+		if (Giant_FindFrames ("recoil", &count) != giant.titan_frames[3]+4 || count != 3)
+			Host_Error ("Rebuild the Titan duel poses");
+		Duel_Init ();
+	}
+	else if (giant.finale)
 		Titan_WeakPoints (0);
 	else
 		Giant_UpdateWeakPoints ();
@@ -976,11 +1072,21 @@ void SV_Giant_RestoreFinale (void)
 	if (!giant.finale || !giant.active)
 		return;
 	giant.ent = NULL;
+	giant.palm = NULL;
 	for (int i = 0; i < TITAN_DECKS; ++i)
 		giant.decks[i].ent = NULL;
 	for (int i = 0; i < NUM_WEAK; ++i)
 		giant.weak[i].ent = NULL;
-	Titan_ReadDecks (true);
+	giant.santa = NULL;
+	memset (giant.repair, 0, sizeof (giant.repair));
+	memset (giant.beacon, 0, sizeof (giant.beacon));
+	memset (giant.item, 0, sizeof (giant.item));
+	memset (giant.piece, 0, sizeof (giant.piece));
+	memset (giant.sky_sent, 0, sizeof (giant.sky_sent));
+	memset (giant.sky, 0, sizeof (giant.sky));
+	memset (giant.shots, 0, sizeof (giant.shots));
+	if (!giant.rig && !giant.duel)
+		Titan_ReadDecks (true);
 	for (int n = svs.maxclients + 1; n < qcvm->num_edicts; ++n)
 	{
 		edict_t *e = EDICT_NUM (n);
@@ -989,15 +1095,43 @@ void SV_Giant_RestoreFinale (void)
 		const char *classname = PR_GetString (e->v.classname);
 		if (!strcmp (classname, "glacier_titan"))
 			giant.ent = e;
+		else if (giant.duel && !strcmp (classname, "duel_air") && e->v.impulse >= 0 && e->v.impulse < countof (giant.sky))
+			giant.sky[(int)e->v.impulse] = e;
+		else if (giant.duel && !strcmp (classname, "duel_shot") && e->v.impulse >= 0 && e->v.impulse < countof (giant.shots))
+			giant.shots[(int)e->v.impulse] = e;
+		else if (giant.duel && !strcmp (classname, "duel_santa"))
+			giant.santa = e;
+		else if (giant.duel && !strcmp (classname, "duel_repair") && e->v.impulse >= 0 && e->v.impulse < countof (giant.repair))
+			giant.repair[(int)e->v.impulse] = e;
+		else if (giant.duel && !strcmp (classname, "duel_beacon") && e->v.impulse >= 0 && e->v.impulse < countof (giant.beacon))
+			giant.beacon[(int)e->v.impulse] = e;
+		else if (giant.duel && !strcmp (classname, "duel_item") && e->v.impulse >= 0 && e->v.impulse < countof (giant.item))
+			giant.item[(int)e->v.impulse] = e;
+		else if (giant.duel && !strcmp (classname, "duel_piece") && e->v.impulse >= 0 && e->v.impulse < countof (giant.piece))
+			giant.piece[(int)e->v.impulse] = e;
+		else if (giant.rig && !strcmp (classname, "rig_palm"))
+			giant.palm = e;
 		else if (!strcmp (classname, "giant_weakpoint"))
 			for (int i = 0; i < NUM_WEAK; ++i)
 				if (!strcmp (PR_GetString (e->v.targetname), titan_lock_tags[i]))
 					giant.weak[i].ent = e;
 	}
-	giant.active = giant.ent != NULL;
-	for (int i = 0; i < TITAN_DECKS; ++i)
+	giant.active = giant.ent != NULL && (!giant.rig || giant.palm != NULL);
+	if (giant.duel)
+	{
+		giant.active = giant.active && giant.santa;
+		for (int i = 0; i < countof (giant.repair); ++i)
+			giant.active = giant.active && giant.repair[i];
+		for (int i = 0; i < countof (giant.beacon); ++i)
+			giant.active = giant.active && giant.beacon[i];
+		for (int i = 0; i < countof (giant.item); ++i)
+			giant.active = giant.active && giant.item[i];
+		for (int i = 0; i < countof (giant.piece); ++i)
+			giant.active = giant.active && giant.piece[i];
+	}
+	for (int i = 0; !giant.rig && !giant.duel && i < TITAN_DECKS; ++i)
 		giant.active = giant.active && giant.decks[i].ent != NULL;
-	for (int i = 0; i < NUM_WEAK; ++i)
+	for (int i = 0; !giant.rig && i < NUM_WEAK; ++i)
 		giant.active = giant.active && giant.weak[i].ent != NULL;
 	if (!giant.active)
 	{
@@ -1015,18 +1149,100 @@ void SV_Giant_RestoreFinale (void)
 The grapple's ray against the giant's triangles as they are drawn now. Returns 1 when it hits before
 max_frac of the way from start to end, with where on which triangle.
 */
+static const float *Giant_Corner (int tri, int k)
+{
+	const giant_mesh_t *m = &giant.mesh;
+	if (tri >= m->numtris) // Santa's triangles follow the Titan's
+	{
+		tri -= m->numtris;
+		m = &giant.santa_mesh;
+	}
+	return m->world[m->tris[tri * 3 + k]];
+}
+
+static int Giant_HookTris (void)
+{
+	return giant.numtris + (giant.duel && giant.santa && giant.santa->v.modelindex ? giant.santa_mesh.numtris : 0);
+}
+
+/*
+The repair crosses and the powerups float beside the mechs, and players aim at them: a hook that passes
+close to one catches the body under it.
+*/
+static int Duel_SnapRay (const float start[3], const float end[3], float max_frac, float *frac, giant_attach_t *at)
+{
+	vec3_t dir;
+	VectorSubtract (end, start, dir);
+	const float len2 = DotProduct (dir, dir);
+	if (len2 < 1)
+		return 0;
+	const struct
+	{
+		edict_t *ent;
+		int		 vert, first, count;
+		const giant_mesh_t *mesh;
+	} marks[] = {
+		{giant.repair[0], giant.repair_vert[0], giant.numtris, giant.santa_mesh.numtris, &giant.santa_mesh},
+		{giant.repair[1], giant.repair_vert[1], giant.numtris, giant.santa_mesh.numtris, &giant.santa_mesh},
+		{giant.repair[2], giant.repair_vert[2], giant.numtris, giant.santa_mesh.numtris, &giant.santa_mesh},
+		{giant.repair[3], giant.repair_vert[3], giant.numtris, giant.santa_mesh.numtris, &giant.santa_mesh},
+		{giant.item[DUEL_QUAD], giant.item_vert[giant.item[DUEL_QUAD]->v.health > 0], 0, giant.numtris, &giant.mesh},
+		{giant.item[DUEL_PENT], giant.item_vert[2], giant.numtris, giant.santa_mesh.numtris, &giant.santa_mesh},
+	};
+	int hit = 0;
+	for (int i = 0; i < countof (marks); ++i)
+	{
+		if (!marks[i].ent->v.modelindex)
+			continue;
+		vec3_t to, near;
+		VectorSubtract (marks[i].ent->v.origin, start, to);
+		const float f = CLAMP (0.0f, DotProduct (to, dir) / len2, 1.0f);
+		VectorMA (start, f, dir, near);
+		VectorSubtract (marks[i].ent->v.origin, near, to);
+		if (f >= max_frac || VectorLength (to) > 110)
+			continue;
+		for (int t = 0; t < marks[i].count; ++t)
+		{
+			const int *tri = marks[i].mesh->tris + t * 3;
+			const int  k = tri[0] == marks[i].vert ? 0 : tri[1] == marks[i].vert ? 1 : tri[2] == marks[i].vert ? 2 : -1;
+			if (k < 0)
+				continue;
+			const float *v0 = marks[i].mesh->world[tri[0]], *v1 = marks[i].mesh->world[tri[1]], *v2 = marks[i].mesh->world[tri[2]];
+			vec3_t		 e1, e2, n;
+			VectorSubtract (v1, v0, e1);
+			VectorSubtract (v2, v0, e2);
+			CrossProduct (e1, e2, n);
+			VectorSubtract (marks[i].ent->v.origin, marks[i].mesh->world[marks[i].vert], to);
+			at->tri = marks[i].first + t;
+			at->u = k == 1;
+			at->v = k == 2;
+			at->side = DotProduct (n, to) >= 0 ? 1.0f : -1.0f;
+			max_frac = *frac = f;
+			hit = 1;
+			break;
+		}
+	}
+	return hit;
+}
+
 int SV_Giant_TraceRay (const float start[3], const float end[3], float max_frac, float *frac, giant_attach_t *at)
 {
 	if (!SV_Giant_Active ())
 		return 0;
 	Giant_UpdateWorld ();
+	if (giant.duel)
+	{
+		Duel_SantaWorld ();
+		if (Duel_SnapRay (start, end, max_frac, frac, at))
+			return 1;
+	}
 	vec3_t dir;
 	VectorSubtract (end, start, dir);
 	float best = max_frac;
 	int	  hit = 0;
-	for (int t = 0; t < giant.numtris; ++t)
+	for (int t = 0, n = Giant_HookTris (); t < n; ++t)
 	{
-		const float *v0 = giant.world[giant.tris[t * 3]], *v1 = giant.world[giant.tris[t * 3 + 1]], *v2 = giant.world[giant.tris[t * 3 + 2]];
+		const float *v0 = Giant_Corner (t, 0), *v1 = Giant_Corner (t, 1), *v2 = Giant_Corner (t, 2);
 		vec3_t		 e1, e2, pv, tv, qv;
 		VectorSubtract (v1, v0, e1);
 		VectorSubtract (v2, v0, e2);
@@ -1063,10 +1279,12 @@ int SV_Giant_TraceRay (const float start[3], const float end[3], float max_frac,
 /* Where a caught hook is now: on its triangle, lifted off the face it struck. */
 int SV_Giant_AttachPoint (const giant_attach_t *at, float out[3])
 {
-	if (!SV_Giant_Active () || at->tri < 0 || at->tri >= giant.numtris)
+	if (!SV_Giant_Active () || at->tri < 0 || at->tri >= Giant_HookTris ())
 		return 0;
 	Giant_UpdateWorld ();
-	const float *v0 = giant.world[giant.tris[at->tri * 3]], *v1 = giant.world[giant.tris[at->tri * 3 + 1]], *v2 = giant.world[giant.tris[at->tri * 3 + 2]];
+	if (giant.duel)
+		Duel_SantaWorld ();
+	const float *v0 = Giant_Corner (at->tri, 0), *v1 = Giant_Corner (at->tri, 1), *v2 = Giant_Corner (at->tri, 2);
 	vec3_t		 e1, e2, n;
 	VectorSubtract (v1, v0, e1);
 	VectorSubtract (v2, v0, e2);
@@ -1095,7 +1313,25 @@ static void SV_Giant_Info_f (void)
 			Con_Printf (
 				"giant: weak %s at %.0f %.0f %.0f hits %d\n", giant.finale ? titan_names[w] : giant_weak_spots[w].name, giant.weak[w].ent->v.origin[0],
 				giant.weak[w].ent->v.origin[1], giant.weak[w].ent->v.origin[2], giant.weak[w].hits);
-	if (giant.finale)
+	if (giant.rig)
+		Con_Printf ("rig: phase %.0f drill %.0f hand %.0f %.0f %.0f\n", giant.ent->v.frags, giant.ent->v.armorvalue,
+					giant.palm->v.origin[0], giant.palm->v.origin[1], giant.palm->v.origin[2]);
+	else if (giant.duel)
+	{
+		Con_Printf ("duel: stage %.0f Santa pose %.0f\n", giant.ent->v.frags, giant.santa->v.frame);
+		solid_rider_t riders[MAX_SCOREBOARD];
+		Solid_Mount (riders);
+		for (int i = 0; i < svs.maxclients; ++i)
+		{
+			const edict_t *p = Titan_Player (i);
+			vec3_t		   way;
+			if (p)
+				Con_Printf ("duel: player %d at %.0f %.0f %.0f, %.1f inside, on %s %d, health %.0f, rockets %.0f\n", i + 1, p->v.origin[0], p->v.origin[1],
+							p->v.origin[2], Solid_Depth (p->v.origin, p->v.mins, p->v.maxs, way), riders[i].body < 0 ? "no mech" : riders[i].body ? "Santa" : "Titan",
+							riders[i].body < 0 ? 0 : riders[i].part, p->v.health, p->v.ammo_rockets);
+		}
+	}
+	else if (giant.finale)
 	{
 		Con_Printf ("titan: phase %d\n", Titan_Phase ());
 		for (int i = 0; i < TITAN_DECKS; ++i)
@@ -1108,7 +1344,7 @@ done:
 	PR_SwitchQCVM (NULL);
 }
 
-/* giant_aim <weak point number | -1 for the chest>: turns player 1 to face it (for tests and pictures). */
+/* giant_aim <target> [client slot]: turns a player to face it (for tests and pictures). */
 static void SV_Giant_Aim_f (void)
 {
 	if (!sv.active)
@@ -1118,24 +1354,48 @@ static void SV_Giant_Aim_f (void)
 		goto done;
 	const int w = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) : -1;
 	vec3_t	  target;
-	if (w >= 0 && w < NUM_WEAK && giant.weak[w].ent)
+	if (giant.rig && w == 0)
+		VectorCopy (giant.palm->v.origin, target);
+	else if (giant.rig && w == 1)
+	{
+		const vec3_t receiver = RIG_RECEIVER;
+		VectorCopy (receiver, target);
+	}
+	else if (giant.duel && w >= 10 && w < 14) // 10-13 the repair points, 20 and up the pickups
+		VectorCopy (giant.repair[w - 10]->v.origin, target);
+	else if (giant.duel && w == 50) // a pod in flight
+	{
+		const edict_t *pod = NULL;
+		for (int i = 0; !pod && i < DUEL_SHOTS; ++i)
+			if (giant.shots[i]->v.modelindex && giant.shots[i]->v.weapon == DUEL_SWARM)
+				pod = giant.shots[i];
+		if (!pod)
+			goto done;
+		VectorCopy (pod->v.origin, target);
+	}
+	else if (giant.duel && w >= 20 && w < 20 + DUEL_ITEMS)
+		VectorCopy (giant.item[w - 20]->v.origin, target);
+	else if (w >= 0 && w < NUM_WEAK && giant.weak[w].ent)
 		VectorCopy (giant.weak[w].ent->v.origin, target);
 	else
 	{
 		VectorCopy (giant.ent->v.origin, target);
 		target[2] += giant.ent->v.mins[2] + 0.6f * (giant.ent->v.maxs[2] - giant.ent->v.mins[2]);
 	}
-	edict_t *p = EDICT_NUM (1);
+	const int slot = Cmd_Argc () > 2 ? atoi (Cmd_Argv (2)) : 1;
+	if (slot < 1 || slot > svs.maxclients)
+		goto done;
+	edict_t *p = EDICT_NUM (slot);
 	vec3_t	 eye, d, ang;
 	VectorAdd (p->v.origin, p->v.view_ofs, eye);
 	VectorSubtract (target, eye, d);
 	VectorAngles (d, NULL, ang);
-	client_t *client = &svs.clients[0];
+	client_t *client = &svs.clients[slot - 1];
 	if (!client->active || !client->spawned || client->message.cursize + 7 > client->message.maxsize)
 		goto done;
 	// Send the view angles directly. Player physics rewrites the model's
 	// pitch before fixangle is serialized.
-	if (cls.state == ca_connected && cl.viewentity == 1)
+	if (cls.state == ca_connected && cl.viewentity == slot)
 		V_StopPitchDrift ();
 	MSG_WriteByte (&client->message, svc_setangle);
 	for (int axis = 0; axis < 3; ++axis)
@@ -1159,6 +1419,34 @@ static void SV_Giant_Defeat_f (void)
 	Con_Printf ("giant_defeat: every lock broken\n");
 }
 
+// Debug: giant_goto <beacon|repair|item> <n> [client slot] puts a player there, for tests and pictures.
+static void SV_Giant_Goto_f (void)
+{
+	if (!sv.active || !SV_Giant_Duel () || Cmd_Argc () < 3)
+		return;
+	const int  n = atoi (Cmd_Argv (2)), slot = Cmd_Argc () > 3 ? atoi (Cmd_Argv (3)) - 1 : 0;
+	const char *what = Cmd_Argv (1);
+	edict_t	   *to = NULL;
+	if (!strcmp (what, "beacon") && n >= 0 && n < DUEL_BEACONS)
+		to = giant.beacon[n];
+	else if (!strcmp (what, "repair") && n >= 0 && n < countof (giant.repair))
+		to = giant.repair[n];
+	else if (!strcmp (what, "item") && n >= 0 && n < DUEL_ITEMS)
+		to = giant.item[n];
+	if (!to || slot < 0 || slot >= svs.maxclients)
+		return;
+	PR_SwitchQCVM (&sv.qcvm);
+	edict_t *p = Titan_Player (slot);
+	if (p)
+	{
+		VectorCopy (to->v.origin, p->v.origin);
+		p->v.origin[2] += !strcmp (what, "beacon") ? -190 : 30;
+		VectorCopy (vec3_origin, p->v.velocity);
+		SV_LinkEdict (p, false);
+	}
+	PR_SwitchQCVM (NULL);
+}
+
 // Debug: breaks one lock (0, 1 the knees, 2 gauntlet, 3 chest, 4 heart), for tests of a single phase change.
 static void SV_Giant_Break_f (void)
 {
@@ -1176,7 +1464,17 @@ static void SV_Giant_Break_f (void)
 
 void SV_Giant_Init (void)
 {
+	Cvar_RegisterVariable (&duel_wait_beacons);
+	Cvar_RegisterVariable (&duel_health);
+	Cvar_RegisterVariable (&duel_player_scale);
+	Cvar_RegisterVariable (&duel_enemies);
+	Cvar_RegisterVariable (&duel_damage);
+	Cvar_RegisterVariable (&duel_open);
+	Cvar_RegisterVariable (&duel_grapple_pull);
+	Cvar_RegisterVariable (&duel_grapple_reach);
+	Cmd_AddCommand ("giant_summon", Duel_Summon);
 	Cmd_AddCommand ("giant_break", SV_Giant_Break_f);
+	Cmd_AddCommand ("giant_goto", SV_Giant_Goto_f);
 	Cvar_RegisterVariable (&giant_rate);
 	Cvar_RegisterVariable (&giant_circle);
 	Cvar_RegisterVariable (&giant_stride);

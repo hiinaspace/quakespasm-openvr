@@ -2246,6 +2246,7 @@ static qboolean SVFTE_WriteEntitiesToClient (client_t *client, sizebuf_t *msg,
 				client->private_pmove_waterjump_secs >= 0.0f &&
 				client->private_pmove_waterjump_secs <= 2.0f &&
 				!client->private_pmove_pusher_interaction &&
+				!SV_Giant_Near (client->edict->v.origin) &&
 				!SV_PrivateMoveHasPusherPalm (client) &&
 				((client->private_pmove_waterjump_secs > 0.0f &&
 				  ((int)client->edict->v.flags & FL_WATERJUMP)) ||

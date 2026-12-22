@@ -5828,6 +5828,7 @@ static void R_ParseWorldspawn (void)
 	char		key[128], value[4096];
 	const char *data;
 
+	map_skylight = 0;
 	map_fallbackalpha = r_wateralpha.value;
 	map_wateralpha = (cl.worldmodel->contentstransparent & SURF_DRAWWATER) ? r_wateralpha.value : 1;
 	map_lavaalpha = (cl.worldmodel->contentstransparent & SURF_DRAWLAVA) ? r_lavaalpha.value : 1;
@@ -5868,6 +5869,9 @@ static void R_ParseWorldspawn (void)
 
 		if (!strcmp ("slimealpha", key))
 			map_slimealpha = atof (value);
+
+		if (!strcmp ("skylight", key))
+			map_skylight = CLAMP (0.0f, atof (value), 255.0f);
 	}
 }
 

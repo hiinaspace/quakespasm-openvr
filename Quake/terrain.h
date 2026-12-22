@@ -460,6 +460,23 @@ typedef struct
 	int	  tri;
 	float u, v, side;
 } giant_attach_t;
+#define DUEL_SANTA "progs/titan/santa.mdl"
+#define RIG_MODEL "progs/titan/rig.mdl"
+#define RIG_RIDER_OFFSET {72, 0, -96}
+#define RIG_RECEIVER {1000, -696, 736}
+void SV_Giant_RigHook (struct edict_s *player, const float *anchor, qboolean on_giant);
+void SV_Director_RigRaid (int players);
+void SV_Director_DuelPrecache (void);
+void SV_Director_DuelTick (int players, int tier, float intensity);
+int	 SV_Director_DuelClear (void);
+void SV_Workshop_Damage (struct edict_s *targ, struct edict_s *inflictor, struct edict_s *attacker, float damage);
+int	 SV_Giant_Duel (void);
+int	 SV_Giant_TraceBox (const float start[3], const float mins[3], const float maxs[3], const float end[3], terrain_hit_t *hit); // a player's box against the duel's mechs
+int	 SV_Giant_Overlaps (const float at[3], const float mins[3], const float maxs[3]);
+int	 SV_Giant_Near (const float at[3]);
+extern int giant_pmove; // set while the server moves a player: PM traces see the mechs
+float SV_Giant_GrapplePull (void);	// the duel arena's multipliers on the grapple; 1 elsewhere
+float SV_Giant_GrappleReach (void);
 void SV_Giant_Init (void);
 void SV_Giant_NewMap (void);
 void SV_Giant_PlaceEntities (void);

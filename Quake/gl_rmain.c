@@ -175,6 +175,7 @@ cvar_t r_telealpha = {"r_telealpha", "0", CVAR_ARCHIVE_GAME};
 cvar_t r_slimealpha = {"r_slimealpha", "0", CVAR_ARCHIVE_GAME};
 
 float map_wateralpha, map_lavaalpha, map_telealpha, map_slimealpha;
+float map_skylight; // worldspawn "_skylight": light for models with only sky below them
 float map_fallbackalpha;
 
 qboolean r_drawworld_cheatsafe, r_fullbright_cheatsafe, r_lightmap_cheatsafe; // johnfitz

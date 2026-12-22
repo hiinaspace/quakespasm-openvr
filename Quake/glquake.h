@@ -114,6 +114,10 @@ typedef enum
 	pt_fire,
 	pt_explode,
 	pt_explode2,
+	pt_blast, // the duel's big explosions
+	pt_blast2,
+	pt_smoke, // rises and swells, from fire to soot
+	pt_dust,
 	pt_blob,
 	pt_blob2
 } ptype_t;
@@ -844,6 +848,7 @@ extern int				  lightmap_count; // allocated lightmaps
 extern qboolean r_fullbright_cheatsafe, r_lightmap_cheatsafe, r_drawworld_cheatsafe; // johnfitz
 
 extern float map_wateralpha, map_lavaalpha, map_telealpha, map_slimealpha; // ericw
+extern float map_skylight;
 extern float map_fallbackalpha; // spike -- because we might want r_wateralpha to apply to teleporters while water itself wasn't watervised
 
 qboolean R_UseAlphaSort (void);

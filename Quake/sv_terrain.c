@@ -3022,18 +3022,18 @@ Both work from fields every progs.dat has, so they need no QuakeC support.
 void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 {
 	SV_Workshop_PlayerFrame (ent, num);
-	const terrain_t *t = terrain_active;
-	if (!t || ent->free || ent->v.health <= 0 || num < 1 || num > MAX_SCOREBOARD)
+	const terrain_t *t = terrain_active; // none in the duel arena, which has the ledge vault only
+	if ((!t && !SV_Giant_Duel ()) || ent->free || ent->v.health <= 0 || num < 1 || num > MAX_SCOREBOARD)
 		return;
 
-	if (sv_karst_version)
+	if (t && sv_karst_version)
 		KarstPlayerFrame (ent, num);
 
 	// The edict's button fields are only valid while a queued move is being run, so read the
 	// client's latest command instead.
 	const int buttons = svs.clients[num - 1].cmd.buttons | (ent->v.button0 ? 1 : 0) | (ent->v.button2 ? 2 : 0);
 
-	if (terrain_escape.value && ent->v.movetype == MOVETYPE_WALK)
+	if (t && terrain_escape.value && ent->v.movetype == MOVETYPE_WALK)
 		Escape_CrowdLane (ent, num);
 
 	// Ledge vault: hold jump against a ledge no higher than terrain_vault_height above the feet
@@ -3156,6 +3156,8 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 		}
 	}
 
+	if (!t)
+		return;
 	if (!vaulting && terrain_jetpack.value && (buttons & 2) && !((int)ent->v.flags & FL_ONGROUND) && ent->v.movetype == MOVETYPE_WALK)
 	{
 		const float top = terrain_jetpack_speed.value;

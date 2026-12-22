@@ -568,6 +568,46 @@ static void Scanner_Draw (cb_context_t *cbx)
 	Draw_String (cbx, 38, 168, "^ YOU    * GOAL    ? OPTIONAL");
 }
 
+// Aim cue for the closest intact socket, or the closest service bay on stall.
+static void Duel_Hint (cb_context_t *cbx)
+{
+	float best = 1e9f;
+	vec3_t dir = {0}, forward, right, up;
+	const qboolean repair = cl_obj.phase == OBJ_PHASE_TITAN_RELAY && cl_obj.count == 2;
+	for (int i = 0; i < cl_obj.num_targets; i++)
+	{
+		if (cl_obj.targets[i].type != (repair ? OBJ_TARGET_DRILL : OBJ_TARGET_RELAY))
+			continue;
+		vec3_t d;
+		VectorSubtract (cl_obj.targets[i].pos, r_refdef.vieworg, d);
+		float dist = VectorNormalize (d);
+		if (dist < best)
+		{
+			best = dist;
+			VectorCopy (d, dir);
+		}
+	}
+	if (best == 1e9f || (repair && best < 200))
+		return;
+	AngleVectors (cl.viewangles, forward, right, up);
+	const float side = DotProduct (dir, right), high = DotProduct (dir, up);
+	const qboolean beacon = cl_obj.total == 3;
+	const char *hint = fabsf (side) > fabsf (high) ? (side > 0 ? "RIGHT" : "LEFT") : (high > 0 ? "UP" : "DOWN");
+	if (DotProduct (dir, forward) < -.75f)
+		hint = "BEHIND";
+	if (DotProduct (dir, forward) > .98f)
+	{
+		if (best < 2000 || repair)
+			return;
+		hint = "GET CLOSER";
+	}
+	char label[32];
+	q_snprintf (label, sizeof (label), "%s %s", repair ? "REPAIR" : beacon ? "BEACON" : "SOCKET", hint);
+	int half = 4 * (int)strlen (label);
+	Draw_Fill (cbx, 156-half, 167, 8+2*half, 12, 0, .8f);
+	Draw_String (cbx, 160-half, 169, label);
+}
+
 // The reminder line: under the middle of the view, above the status bar, quiet (dimmed), one line. Centerprints
 // keep their place and priority (the Titan's pulse warning, transitions); this only restates the current step.
 void CL_Objective_DrawLine (cb_context_t *cbx)
@@ -594,8 +634,32 @@ void CL_Objective_DrawLine (cb_context_t *cbx)
 	if (!l)
 		return;
 	GL_SetCanvas (cbx, CANVAS_MENU);
-	Draw_SetOpacity (0.8f);
 	int x = (320 - l * 8) / 2;
+	if (!strcmp (cl.mapname, "giant_rig") || !strcmp (cl.mapname, "giant_duel"))
+	{
+		Draw_Fill (cbx, x - 2, 183, l * 8 + 4, 14, 0, .85f);
+		// Once on the hand the next target is behind and below the rider.
+		// Keep the view entirely player-controlled.
+		if (!strcmp (cl.mapname, "giant_duel"))
+			Duel_Hint (cbx);
+		else if (cl_obj.num_targets && cl_obj.targets[0].type == OBJ_TARGET_LIFT)
+		{
+			vec3_t delta, forward, right, up;
+			AngleVectors (cl.viewangles, forward, right, up);
+			VectorSubtract (cl_obj.targets[0].pos, r_refdef.vieworg, delta);
+			VectorNormalize (delta);
+			const float side = DotProduct (delta, right), high = DotProduct (delta, up);
+			if (DotProduct (delta, forward) < .96f)
+			{
+				const char *hint = fabsf (side) > fabsf (high) ? (side > 0 ? "TURN RIGHT" : "TURN LEFT") :
+								   (high > 0 ? "LOOK UP" : "LOOK DOWN");
+				Draw_Fill (cbx, 116, 167, 88, 12, 0, .8f);
+				Draw_String (cbx, 160 - 4*(int)strlen (hint), 169, hint);
+			}
+		}
+	}
+	else
+		Draw_SetOpacity (0.8f);
 	for (int j = 0; j < l; ++j, x += 8)
 		Draw_Character (cbx, x, 200 - 14, (unsigned char)text[j]);
 	Draw_SetOpacity (1.0f);
