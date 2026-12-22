@@ -370,6 +370,8 @@ With `developer 1` the seal props print where they stand.
 | `terrain_seed` | 1 | cave seed for drg* maps |
 | `terrain_axedig`, `terrain_vault` | 1 | abilities |
 | `terrain_jetpack` | 0 | optional air thrust while holding jump |
+| `terrain_axeswings` | 3 | axe swings a bite takes (every swing still hits monsters); 1 digs on every swing |
+| `r_terrain_monster_glow` | 0.15 | light monsters have of their own in the caves; 0 is none |
 | `terrain_axefx` | 1 | axe bites play a hit sound and throw chips; 0 is off |
 | `terrain_blast` | 64 | radius an explosion digs; 0 is off |
 | `terrain_slope` | 0.55 | least walkable floor normal z on terrain |
@@ -398,7 +400,7 @@ With `developer 1` the seal props print where they stand.
 | `workshop_grapple_damage`, `workshop_grapple_rethrow` | 0, 0.5 | damage when the hook hits a monster; seconds after such a hit before held fire throws again |
 | `workshop_lava` | 0 | 1 offers the lava sprayer (wheel, impulse 72) and the lava emitters at all; 0 for the friends' missions |
 | `workshop_lava_drain`, `workshop_lava_refill`, `workshop_lava_delay`, `workshop_lava_restart` | 12, 5, 1, 20 | lava sprayer tank: percent per second used and refilled, seconds shut before refilling, percent needed to restart after running dry |
-| `workshop_flares`, `workshop_flare_regen` | 4, 15 | flares a VR wrist carries, seconds per flare back |
+| `workshop_flares`, `workshop_flare_regen` | 6, 10 | flares a VR wrist carries, seconds per flare back |
 | `vr_workshop_holsters`, `vr_workshop_throw_scale`, `cl_workshop_lights`, `cl_workshop_binds` | 1, 2.5, 1, 1 | client side |
 | `vr_workshop_holster_scale`, `vr_workshop_holster_radius` | 0.5, 0.22 | client side: size of the holstered grapple; metres from the holster centre within which the weapon hand's grip draws it |
 | `vr_workshop_holster_down`, `_right`, `_forward` | 0.62, 0.2, 0.05 | client side: where the holster sits, metres under the eyes, to the weapon-hand side (the left hip when left-handed) and ahead of the body |

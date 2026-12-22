@@ -186,7 +186,7 @@ static struct
 	double	 t0, t_end, begun, next_tick, last_tick;
 	int		 phase, cycles, next_id, group_id;
 	double	 phase_t, phase_secs[3];
-	double	 build_since, next_group, peak_end, relax_end;
+	double	 build_since, next_group, peak_end, relax_end, relax_wait;
 	double	 next_swarm, warn_at;
 	qboolean warned;
 	unsigned dead_seen;
@@ -1335,21 +1335,26 @@ static float SkillFactor (void)
 
 /*
 Difficulty. Hard is the pacing round's numbers, which S found "a good hard mode" over 13 missions: the cvars
-above unchanged. Normal scales three of them, for a lighter mission of the same shape:
-- the threat target x0.7: the director stops adding groups about a hell knight's worth (solo) sooner;
-- RELAX x1.6 (25 s -> 40 s): longer breathers to pick up supplies and dig between peaks;
+above unchanged. Normal is a more restful mission of the same shape (S, 2026-12-21: x0.7 and 40 s were still
+"quite aggressive": the 40 s ran while the last peak was still being fought):
+- the threat target x0.65: the director stops adding groups sooner;
+- RELAX x1.8 (25 s -> 45 s), and its clock stands still, for up to RELAX_WAIT, until the fight is nearly over;
+- the quiet start x1.75 (35 s) and the swarm clock x1.67 (300 s); the swarm waits while another beat or fight is on;
 - beats (swarm, wave, return leg, chase) x0.75 on top of the lower target, so about half the hard burst:
-  a solo swarm is 3 groups instead of 5, the first wave 2 instead of 3.
-Spawn rules, types, tiers, the quiet start and the swarm clock are the same at both levels.
+  a solo swarm is 2 groups instead of 5, the first wave 2 instead of 3.
+Spawn rules, types and tiers are the same at both levels.
 */
 static const struct
 {
 	const char *name;
-	float		target, relax, burst;
+	float		target, relax, burst, quiet, swarm;
+	float		rest; // the breather starts once the pressure is under this share of the target; 0: at once, fight or no fight
 } difficulties[] = {
-	{"normal", 0.7f, 1.6f, 0.75f},
-	{"hard", 1.0f, 1.0f, 1.0f},
+	{"normal", 0.65f, 1.8f, 0.75f, 1.75f, 1.67f, 0.4f},
+	{"hard", 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f},
 };
+
+#define RELAX_WAIT 30.0 // seconds a breather's clock waits for the fight to end, at most
 
 static int Difficulty (void)
 {
@@ -1369,6 +1374,11 @@ static void Director_Difficulty_cb (cvar_t *var)
 	(void)var;
 	Con_Printf ("director: difficulty %s (threat target x%.2f, relax x%.2f, bursts x%.2f)\n", difficulties[Difficulty ()].name,
 		difficulties[Difficulty ()].target, difficulties[Difficulty ()].relax, difficulties[Difficulty ()].burst);
+}
+
+static double SwarmPeriod (void)
+{
+	return q_max (director_swarm.value * difficulties[Difficulty ()].swarm, 40.0f);
 }
 
 static float TargetThreat (void)
@@ -1404,7 +1414,10 @@ static void SetPhase (int phase, const char *why)
 	if (phase == PH_PEAK)
 		dir.peak_end = qcvm->time + director_peak.value;
 	if (phase == PH_RELAX)
+	{
 		dir.relax_end = qcvm->time + director_relax.value * difficulties[Difficulty ()].relax;
+		dir.relax_wait = RELAX_WAIT;
+	}
 }
 
 static void AddBurst (const char *reason, float cost, int side)
@@ -2250,8 +2263,8 @@ static void Begin (void)
 	dir.phase = PH_BUILD;
 	dir.phase_t = qcvm->time;
 	dir.build_since = qcvm->time;
-	dir.next_group = qcvm->time + director_quiet.value;
-	dir.next_swarm = director_swarm.value > 0 ? qcvm->time + q_max (director_swarm.value, 40.0f) : 0.0;
+	dir.next_group = qcvm->time + director_quiet.value * difficulties[Difficulty ()].quiet;
+	dir.next_swarm = director_swarm.value > 0 ? qcvm->time + SwarmPeriod () : 0.0;
 	dir.warned = false;
 	memset (&hold, 0, sizeof (hold));
 	dir.dead_seen = 0;
@@ -2384,6 +2397,8 @@ static void Tick (void)
 		dir.next_swarm += dt; // the swarm clock stands still while the hold's scheduler (and the recovery after) owns the pacing
 		dir.warned = false;
 	}
+	else if (dir.next_swarm > 0 && !dir.warned && difficulties[Difficulty ()].rest > 0.0f && (dir.nbursts || dir.pressure > 0.5f * dir.target))
+		dir.next_swarm += dt; // one fight at a time
 	else if (dir.next_swarm > 0)
 	{
 		if (!dir.warned && qcvm->time >= dir.next_swarm - 6.0)
@@ -2392,11 +2407,11 @@ static void Tick (void)
 		{
 			SwarmGo ();
 			dir.warned = false;
-			dir.next_swarm = director_swarm.value > 0 ? qcvm->time + q_max (director_swarm.value, 40.0f) : 0.0;
+			dir.next_swarm = director_swarm.value > 0 ? qcvm->time + SwarmPeriod () : 0.0;
 		}
 	}
 
-	const qboolean quiet = qcvm->time < dir.t0 + director_quiet.value;
+	const qboolean quiet = qcvm->time < dir.t0 + director_quiet.value * difficulties[Difficulty ()].quiet;
 	switch (dir.phase)
 	{
 	case PH_BUILD:
@@ -2428,6 +2443,11 @@ static void Tick (void)
 			SetPhase (PH_RELAX, "held");
 		break;
 	case PH_RELAX:
+		if (dir.relax_wait > 0 && dir.pressure > difficulties[Difficulty ()].rest * dir.target && difficulties[Difficulty ()].rest > 0.0f)
+		{
+			dir.relax_end += dt;
+			dir.relax_wait -= dt;
+		}
 		if (qcvm->time >= dir.relax_end)
 			SetPhase (PH_BUILD, "relaxed");
 		break;

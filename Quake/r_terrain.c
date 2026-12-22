@@ -75,6 +75,7 @@ extern cvar_t r_terrain_model_light, r_fullbright, r_lightmap, r_gpulightmapupda
 static cvar_t r_terrain_lamp = {"r_terrain_lamp", "205", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off (450 before 2026-12-12)
 // the eye lamp's strength straight on (0.85 before 2026-12-12: it lit everything in view, so a flare hardly showed)
 static cvar_t r_terrain_lamp_strength = {"r_terrain_lamp_strength", "0.18", CVAR_NONE};
+cvar_t r_terrain_monster_glow = {"r_terrain_monster_glow", "0.15", CVAR_ARCHIVE}; // light a monster has of its own in the caves; 0 is none
 // dynamic lights' falloff on the terrain: 1 DarkPlaces' (full to about 40% of the radius, then a smooth tail), 0 the old (1 - d/r)^2
 static cvar_t r_terrain_dlight_falloff = {"r_terrain_dlight_falloff", "1", CVAR_NONE};
 static void R_Terrain_Remesh_cb (cvar_t *var);
@@ -486,6 +487,7 @@ void R_Terrain_Init (void)
 	Cvar_RegisterVariable (&r_terrain);
 	Cvar_RegisterVariable (&r_terrain_lamp);
 	Cvar_RegisterVariable (&r_terrain_lamp_strength);
+	Cvar_RegisterVariable (&r_terrain_monster_glow);
 	Cvar_RegisterVariable (&r_terrain_dlight_falloff);
 	Cvar_RegisterVariable (&r_terrain_smooth);
 	Cvar_SetCallback (&r_terrain_smooth, R_Terrain_Remesh_cb);
