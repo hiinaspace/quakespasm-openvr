@@ -113,6 +113,11 @@ static void Duel_InitFight (void)
 		SV_Precache_Model (duel_kinds[i].model);
 		SV_Precache_Sound (duel_kinds[i].sound);
 	}
+	// the power-ups' own sounds: no map entity here precaches them
+	SV_Precache_Sound ("items/protect2.wav");
+	SV_Precache_Sound ("items/protect3.wav");
+	SV_Precache_Sound ("items/damage2.wav");
+	SV_Precache_Sound ("items/damage3.wav");
 	for (int i = 0; i < countof (giant.repair); i++)
 	{
 		giant.repair_vert[i] = Mesh_ClosestVertex (&giant.santa_mesh, 0, duel_sites[i].at);

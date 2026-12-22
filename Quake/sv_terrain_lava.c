@@ -1481,13 +1481,13 @@ static void LavaHurt (edict_t *victim, float dmg)
 	{
 		const int self = pr_global_struct->self, other = pr_global_struct->other;
 		edict_t *world = qcvm->edicts;
-		pr_global_struct->self = EDICT_TO_PROG (world);
 		pr_global_struct->other = EDICT_TO_PROG (world);
 		pr_global_struct->time = qcvm->time;
 		G_INT (OFS_PARM0) = EDICT_TO_PROG (victim);
 		G_INT (OFS_PARM1) = EDICT_TO_PROG (world);
 		G_INT (OFS_PARM2) = EDICT_TO_PROG (world);
 		G_FLOAT (OFS_PARM3) = dmg;
+		pr_global_struct->self = EDICT_TO_PROG (victim); // T_Damage writes to self when victim is invulnerable; world is fatal
 		PR_ExecuteProgram (td - qcvm->functions);
 		pr_global_struct->self = self;
 		pr_global_struct->other = other;

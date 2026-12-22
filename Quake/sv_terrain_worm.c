@@ -358,13 +358,13 @@ static void HurtPlayer (edict_t *pl, edict_t *src)
 	if (td)
 	{
 		const int self = pr_global_struct->self, other = pr_global_struct->other;
-		pr_global_struct->self = EDICT_TO_PROG (src);
 		pr_global_struct->other = EDICT_TO_PROG (qcvm->edicts);
 		pr_global_struct->time = qcvm->time;
 		G_INT (OFS_PARM0) = EDICT_TO_PROG (pl);
 		G_INT (OFS_PARM1) = EDICT_TO_PROG (src);
 		G_INT (OFS_PARM2) = EDICT_TO_PROG (src);
 		G_FLOAT (OFS_PARM3) = dmg;
+		pr_global_struct->self = EDICT_TO_PROG (pl); // T_Damage writes to self when pl is invulnerable; world is fatal
 		PR_ExecuteProgram (td - qcvm->functions);
 		pr_global_struct->self = self;
 		pr_global_struct->other = other;

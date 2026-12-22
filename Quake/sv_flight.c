@@ -2421,6 +2421,7 @@ static void Flight_TDamage (edict_t *targ, edict_t *inflictor, edict_t *attacker
 	G_INT (OFS_PARM2) = EDICT_TO_PROG (attacker);
 	G_FLOAT (OFS_PARM3) = damage;
 	pr_global_struct->time = qcvm->time;
+	pr_global_struct->self = EDICT_TO_PROG (targ); // T_Damage writes to self when targ is invulnerable; world is fatal
 	PR_ExecuteProgram (f - qcvm->functions);
 	pr_global_struct->self = self;
 	pr_global_struct->other = other;

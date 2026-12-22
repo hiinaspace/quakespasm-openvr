@@ -1863,6 +1863,7 @@ static void Tel_Hurt_f (void)
 		G_INT (OFS_PARM2) = EDICT_TO_PROG (by);
 		G_FLOAT (OFS_PARM3) = (float)atof (Cmd_Argv (2));
 		pr_global_struct->time = qcvm->time;
+		pr_global_struct->self = EDICT_TO_PROG (targ); // T_Damage writes to self when targ is invulnerable; world is fatal
 		PR_ExecuteProgram (f - qcvm->functions);
 		pr_global_struct->self = self;
 		pr_global_struct->other = other;

@@ -562,13 +562,13 @@ static void HurtEdict (edict_t *targ, float dmg)
 		return;
 	}
 	const int self = pr_global_struct->self, other = pr_global_struct->other;
-	pr_global_struct->self = EDICT_TO_PROG (qcvm->edicts);
 	pr_global_struct->other = EDICT_TO_PROG (qcvm->edicts);
 	pr_global_struct->time = qcvm->time;
 	G_INT (OFS_PARM0) = EDICT_TO_PROG (targ);
 	G_INT (OFS_PARM1) = EDICT_TO_PROG (qcvm->edicts);
 	G_INT (OFS_PARM2) = EDICT_TO_PROG (qcvm->edicts);
 	G_FLOAT (OFS_PARM3) = dmg;
+	pr_global_struct->self = EDICT_TO_PROG (targ); // T_Damage writes to self when targ is invulnerable; world is fatal
 	PR_ExecuteProgram (td - qcvm->functions);
 	pr_global_struct->self = self;
 	pr_global_struct->other = other;
