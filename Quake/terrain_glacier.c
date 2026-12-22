@@ -679,7 +679,9 @@ static void ShatterBlocks (gprims_t *prims, uint32_t seed)
 		for (int i = 0; i < q->ncuts; ++i)
 		{
 			const double sx = Rsign (&R), sy = Rsign (&R), sz = Rf (&R) < 0.75 ? 1 : -1;
-			double		 n[3] = {sx * Rr (&R, 0.35, 1), sy * Rr (&R, 0.35, 1), sz * Rr (&R, 0.35, 1)};
+			// One draw per statement: C leaves the order inside an expression open, and MSVC and gcc differ.
+			const double nx = sx * Rr (&R, 0.35, 1), ny = sy * Rr (&R, 0.35, 1), nz = sz * Rr (&R, 0.35, 1);
+			double		 n[3] = {nx, ny, nz};
 			if (i == 0)
 			{
 				const int	 ax = Ri (&R, 0, 2);
@@ -4000,7 +4002,8 @@ static void MacroSubBiomeDress (groomctx_t *c)
 	grng_t	  D = Rng (Hash32 (c->P->seed, 0x53420000u + (uint32_t)n->id));
 	const int sb = n->subbiome;
 	const int ncurt = Ri (&D, 2, 4) + (sb == SB_CREVASSE ? 3 : 0);
-	const int nrock = Ri (&D, 2, 4) + (sb == SB_BASALT ? Ri (&D, 4, 6) : sb == SB_AGARTHA ? Ri (&D, 3, 5) : sb == SB_WORKSHOP ? Ri (&D, 3, 4) : 0);
+	const int nrock0 = Ri (&D, 2, 4); // drawn first on every compiler
+	const int nrock = nrock0 + (sb == SB_BASALT ? Ri (&D, 4, 6) : sb == SB_AGARTHA ? Ri (&D, 3, 5) : sb == SB_WORKSHOP ? Ri (&D, 3, 4) : 0);
 	const int cmat = sb == SB_CREVASSE ? M_CREVASSE : M_CLEARICE;
 	int		 placed = 0;
 	for (int t = 0; t < 40 && placed < ncurt; ++t)
@@ -4032,7 +4035,8 @@ static void MacroSubBiomeDress (groomctx_t *c)
 		{
 		case SB_AGARTHA: // tall, thin, leaning stelae
 		{
-			gprim_t *q = Box (c->prims, 1, w[0], w[1], zf - 20 + (ht * 0.9 + 20) / 2 + 10, 20 + 0.1 * hx, hy, (ht * 0.9 + 20) / 2, yaw + G_PI / 2, 0, Rr (&D, 0.26, 0.38) * Rsign (&D));
+			const double lean = Rr (&D, 0.26, 0.38), side = Rsign (&D);
+			gprim_t		*q = Box (c->prims, 1, w[0], w[1], zf - 20 + (ht * 0.9 + 20) / 2 + 10, 20 + 0.1 * hx, hy, (ht * 0.9 + 20) / 2, yaw + G_PI / 2, 0, lean * side);
 			q->mat = M_BASALT, q->k = 4, q->r = 4, q->decor = true;
 			break;
 		}
@@ -5719,7 +5723,7 @@ static void TunnelPrims (gmission_t *m, int ei, const gparams_t *P, grng_t *R, g
 				if (fabs (knots[i + 1][1] - knots[i][1]) < 1 && l > bl)
 					bl = l, bi = i;
 			}
-			const double hh = (Rf (R) < 0.75 ? 1 : -1) * Rr (R, 64, 104), rr = fabs (hh) / TAN26, top = Rr (R, 40, 120);
+			const double up = Rf (R) < 0.75 ? 1 : -1, hh = up * Rr (R, 64, 104), rr = fabs (hh) / TAN26, top = Rr (R, 40, 120);
 			if (bl > 2 * rr + top + 80)
 			{
 				const double c = knots[bi][0] + bl / 2, kz = knots[bi][1];
