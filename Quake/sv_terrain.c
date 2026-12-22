@@ -69,9 +69,11 @@ static qboolean		 sv_terrain_ice_used; // whether the region was generated with 
 static int			 sv_terrain_arena_floor = INT_MIN; // a drgarena* map's flat floor (lattice height); INT_MIN: a cave
 static int			 sv_terrain_num_ops, sv_terrain_cap_ops;
 static double		 sv_terrain_next_dig[MAX_SCOREBOARD + 1];
+static int			 sv_terrain_dig_swings[MAX_SCOREBOARD + 1]; // axe swings since the last bite
 
 static cvar_t terrain_seed = {"terrain_seed", "1", CVAR_NONE};			   // cave seed for drg* maps
 static cvar_t terrain_axedig = {"terrain_axedig", "1", CVAR_NONE};		   // the axe digs
+static cvar_t terrain_axeswings = {"terrain_axeswings", "3", CVAR_NONE};	   // axe swings a bite takes, so tunnelling is slow work; 1 is every swing
 static cvar_t terrain_axefx = {"terrain_axefx", "1", CVAR_NONE};		   // axe bites sound and throw chips
 static cvar_t terrain_jetpack = {"terrain_jetpack", "0", CVAR_NONE};	   // hold jump in the air to climb
 static cvar_t terrain_jetpack_thrust = {"terrain_jetpack_thrust", "1500", CVAR_NONE}; // units/s^2, against sv_gravity
@@ -340,6 +342,7 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 	terrain_active = t;
 	++terrain_epoch;
 	memset (sv_terrain_next_dig, 0, sizeof (sv_terrain_next_dig));
+	memset (sv_terrain_dig_swings, 0, sizeof (sv_terrain_dig_swings));
 	memset (sv_terrain_vaults, 0, sizeof (sv_terrain_vaults));
 	memset (sv_terrain_escape_budget, 0, sizeof (sv_terrain_escape_budget));
 	sv_terrain_num_crawlers = 0;
@@ -3180,11 +3183,16 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 			ahead = (hit.startsolid ? 0.0f : hit.fraction * reach) + 20.0f;
 		VectorMA (eye, ahead, forward, center);
 		center[2] -= 6.0f; // keeps the floor of a dug passage near foot level
-		const int changed = SV_Terrain_Edit (TERRAIN_OP_DIG, center, 52.0f);
-		Con_DPrintf ("terrain: axe bite at %.0f %.0f %.0f changed %d samples\n", center[0], center[1], center[2], changed);
+		// Only every few swings bite. One that finds nothing to dig keeps its turn for the next.
+		const qboolean bites = ++sv_terrain_dig_swings[num] >= (int)terrain_axeswings.value;
+		const int	   changed = bites ? SV_Terrain_Edit (TERRAIN_OP_DIG, center, 52.0f) : 0;
+		if (changed > 0)
+			sv_terrain_dig_swings[num] = 0;
+		if (bites)
+			Con_DPrintf ("terrain: axe bite at %.0f %.0f %.0f changed %d samples\n", center[0], center[1], center[2], changed);
 		if (changed > 0 && terrain_axefx.value)
 			SV_Terrain_AxeFeedback (ent, hit_valid ? &hit : NULL, eye, forward, reach, center);
-		sv_terrain_next_dig[num] = qcvm->time + 0.5; // one bite per axe swing
+		sv_terrain_next_dig[num] = qcvm->time + 0.5; // the length of an axe swing
 	}
 }
 
@@ -3946,6 +3954,7 @@ void SV_Terrain_Init (void)
 	for (int i = 0; i < VAULT_PARAM_COUNT; ++i)
 		Cvar_RegisterVariable (&sv_vault_cvars[i]);
 	Cvar_RegisterVariable (&terrain_axedig);
+	Cvar_RegisterVariable (&terrain_axeswings);
 	Cvar_RegisterVariable (&terrain_axefx);
 	Cvar_RegisterVariable (&terrain_jetpack);
 	Cvar_RegisterVariable (&terrain_jetpack_thrust);
