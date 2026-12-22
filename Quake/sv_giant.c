@@ -20,6 +20,12 @@
 #include "sv_hub.h"
 #include <float.h>
 
+/* windef.h defines near and far as empty macros; this file and its .inc parts use them as identifiers. */
+#ifdef _WIN32
+#undef near
+#undef far
+#endif
+
 #define TITAN_MAP			 "giant_glacier"
 #define TITAN_MODEL			 "progs/titan/glacier_titan.mdl"
 #define TITAN_LOCK			 "progs/titan/relay.mdl"

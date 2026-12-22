@@ -196,6 +196,9 @@ if not "$(SteamAudioSdkDir)"=="" copy /Y "$(SteamAudioSdkDir)\lib\windows-x64\ph
     <ClCompile Include="..\..\Quake\sv_giant.c">
       <TreatWarningAsError>false</TreatWarningAsError>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\sv_kit.c">
+      <TreatWarningAsError>false</TreatWarningAsError>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\sv_enemies.c">
       <TreatWarningAsError>false</TreatWarningAsError>
     </ClCompile>

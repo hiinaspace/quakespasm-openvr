@@ -6,7 +6,8 @@
 # Inputs (env, all optional):
 #   UTW_LINUX_PKG   staged linux-x64 runtime dir (default: build with build-linux-portable.sh, cached by rev)
 #   UTW_WIN_DIR     dir holding the Windows x64 engine (quakespasm-openvr.exe + dlls); omitted when unset
-#   UTW_MAPS_DIR    dir with workhub/drgbox/drgbig/drgarena .bsp (default: the weekend server's run/id1/maps)
+#   UTW_ASSETS_DIR  id1 folder with drgbox/drgbig/drgarena .bsp and the generated boss fight (tests/build-duel.sh);
+#                   default: this checkout's run/id1. The hub comes from the revision itself.
 #   UTW_CACHE       build cache (default ~/.cache/utw-dist)
 # No Quake game data (pak files) is ever included.
 set -Eeuo pipefail
@@ -18,8 +19,8 @@ short=${rev:0:12}
 out=$(mkdir -p "$2" && realpath "$2")
 [[ -z "$(ls -A "$out")" ]] || { echo "out-dir must be empty: $out" >&2; exit 2; }
 cache=${UTW_CACHE:-$HOME/.cache/utw-dist}
-maps_dir=${UTW_MAPS_DIR:-/home/s/code/Quakespasm-VR-monday/run/id1/maps} # symlinks are resolved
-MAPS=(workhub drgbox drgbig drgarena)
+assets=${UTW_ASSETS_DIR:-$repo/run/id1} # symlinks are resolved
+MAPS=(drgbox drgbig drgarena giant_duel)
 
 linux_pkg=${UTW_LINUX_PKG:-}
 if [[ -z "$linux_pkg" ]]; then
@@ -53,8 +54,22 @@ else
 	rmdir "$out/win-x64"; echo "WARNING: no UTW_WIN_DIR, update folder has no Windows engine" >&2
 fi
 for m in "${MAPS[@]}"; do
-	cp -L "$maps_dir/$m.bsp" "$out/id1/maps/$m.bsp"
-	[[ ! -e "$maps_dir/$m.lit" ]] || cp -L "$maps_dir/$m.lit" "$out/id1/maps/$m.lit" # lit files ride along with their map
+	cp -L "$assets/maps/$m.bsp" "$out/id1/maps/$m.bsp"
+	[[ ! -e "$assets/maps/$m.lit" ]] || cp -L "$assets/maps/$m.lit" "$out/id1/maps/$m.lit" # lit files ride along with their map
+done
+# The hub is inside the engine too, but an install from an older beta has a loose copy that would win over it.
+for f in workhub.bsp workhub.lit; do git -C "$repo" show "$rev:Misc/vq_pak/maps/$f" > "$out/id1/maps/$f"; done
+# The boss fight. Its models, sky and textures are generated from this repo's sources and are not in the engine.
+# Left out: the .glb exports and the older giant_rig practice map's rig.mdl, open.spr.
+mkdir -p "$out/id1/progs/titan" "$out/id1/gfx/env" "$out/id1/textures/giant_duel"
+for f in "$assets"/progs/titan/*; do
+	case "${f##*/}" in *.glb | CACHEDIR.TAG | rig.mdl* | open.spr) continue ;; esac
+	cp -L "$f" "$out/id1/progs/titan/"
+done
+cp -L "$assets"/gfx/env/{cavern,inners}{bk,dn,ft,lf,rt,up}.png "$out/id1/gfx/env/"
+cp -L "$assets"/textures/giant_duel/*.png "$out/id1/textures/giant_duel/"
+for f in $(git -C "$repo" grep -ho '"progs/titan/[a-z0-9_]*\.[a-z]*"' "$rev" -- 'Quake/titan_*.inc' | tr -d '"' | sort -u); do
+	[[ -f "$out/id1/$f" ]] || git -C "$repo" cat-file -e "$rev:Misc/vq_pak/$f" 2>/dev/null || { echo "boss fight file missing: $f" >&2; exit 1; }
 done
 if git -C "$repo" cat-file -e "$rev:Packaging/utw/utw.cfg" 2>/dev/null; then
 	git -C "$repo" show "$rev:Packaging/utw/utw.cfg" > "$out/id1/utw.cfg"
