@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on sayu under sayu-run --small. One scene and two normals per material row.
+# Run. One scene and two normals per material row.
 set -euo pipefail
 row=$(realpath "${1:?supply the 256x64 RGBA8 trial strip}")
 [[ $(wc -c < "$row") == 65536 ]]

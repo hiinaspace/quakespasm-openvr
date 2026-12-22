@@ -13,7 +13,7 @@ script that types console commands. Checks, each read back from the engine log:
   4  walking into the deck button recalls akira_lift smoothly back to (0, 0, 0)
   5  hub_unlock_titan prints "hub: Agartha gate AWAKENED (lit)" and sets titan trigger edict to SOLID_TRIGGER
   6  hub_portal drill_medium launches a random Survey/Vaults/Holdout cave on drgtall (never the Worm)
-Run it through sayu-run --small. Prints PASS or FAIL with the reason.
+GPU_RUN may name a launcher to run it under. Prints PASS or FAIL with the reason.
 """
 import argparse
 import os
@@ -64,7 +64,7 @@ def main():
     (base / "probe.gdb").write_text("\n".join(g) + "\n")
     log = base / "engine.log"
     env = dict(os.environ, DRG_MAP="workhub", DRG_LOG=str(log), DRG_ARGS="+terrain_hub workhub +coop 0")
-    r = subprocess.run(["sayu-run", "--small", "--wait", "--", str(REPO / "tests/run-headless.sh"), str(base / "probe.gdb"), str(base)],
+    r = subprocess.run([*os.environ.get("GPU_RUN", "").split(), str(REPO / "tests/run-headless.sh"), str(base / "probe.gdb"), str(base)],
                        cwd=REPO, env=env, capture_output=True, text=True, timeout=900)
     sys.stdout.write(r.stdout[-300:] + r.stderr[-300:])
     text = log.read_text(errors="replace") if log.exists() else ""

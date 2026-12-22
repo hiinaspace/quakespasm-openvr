@@ -1,6 +1,6 @@
 # Ice volumes · visual review
 
-Review packet on natto in /home/s/.codex/visualizations/2026/12/17/01a282f0-721f-7752-81b1-c9788238e390/ice-volumes. source.png is seed 63 at setpos 229 1584 -166 15 -90 0, r_terrain_style 0, r_terrain_smooth 0, r_terrain_lamp 610, r_terrain_lamp_strength .83, r_terrain_ambient .44. Generated hash 8dfa3a6f140ad855. blocks.png and glass.png are ImageGen paintovers of that same frame. Keep the engine's tunnel and near pillar. The new silhouettes, highlights and distant warm light are illustrative.
+Review sheets: source.png is seed 63 at setpos 229 1584 -166 15 -90 0, r_terrain_style 0, r_terrain_smooth 0, r_terrain_lamp 610, r_terrain_lamp_strength .83, r_terrain_ambient .44. Generated hash 8dfa3a6f140ad855. blocks.png and glass.png are ImageGen paintovers of that same frame. Keep the engine's tunnel and near pillar. The new silhouettes, highlights and distant warm light are illustrative.
 
 ## Material hypothesis
 

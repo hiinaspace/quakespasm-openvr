@@ -6,12 +6,12 @@ Baseline 3eb9032c. Compare the Workshop preset in the playable Vaults expedition
 
 The tracked PNG is an original output of LibreGloom tools/bsp-study/frost.py and materials.py (landing, art branch 1480c88). The generator combines Fracture wall, Wind crust snow, Fracture old ice and a mask in that order. The Workshop shader ignores the fourth tile. No game palette or game textures enter this row.
 
-From an expedition checkout on sayu with the practice run/id1 assets and configured build-drg:
+From an expedition checkout with the practice run/id1 assets and configured build-drg:
 
     local-job --cpus 2 -- nix develop -c ninja -C build-drg -j2 vkquake
     nix shell nixpkgs#imagemagick -c magick tools/utw_art/ice/glacier-row.png -depth 8 rgba:/tmp/workshop.rgba
     sha256sum /tmp/workshop.rgba
-    sayu-run --small -- bash tests/expedition_art.sh /tmp/workshop.rgba
+    bash tests/expedition_art.sh /tmp/workshop.rgba
 
 Expected RGBA8 strip SHA256 b3e2976430c053d2372f06d8d32c55bf574717fa4f20e1d815f974dddc90feda. The script prints a fresh review directory. It uses an isolated game directory per run. Only the trial has textures/workshop.rgba. The engine reads a complete 65536-byte row at atlas creation and otherwise keeps generated Workshop. Restart to change it. No installed files need replacing.
 
@@ -28,10 +28,10 @@ Compare stock-0 through 3 with trial-0 through 3 (smooth) and trial-4 through 7 
 
 ## Checkpoint · 2026-12-18
 
-Trial implementation 490ad776 on codex/utw-expedition. Built the expedition sources on natto with Meson and ran the two-pass test in native vkQuake on software Vulkan (lavapipe, headless Sway, 800×450, FSAA off, 1.35 s command interval). The local variant drops nix develop and selects the pixman compositor. The sayu build was load-limited. Hardware Vulkan, headset, multiplayer, fresh terrain edits and a full seed sweep remain unchecked.
+Trial implementation 490ad776 on codex/utw-expedition. Built the expedition sources with Meson and ran the two-pass test in native vkQuake on software Vulkan (lavapipe, headless Sway, 800×450, FSAA off, 1.35 s command interval). The local variant drops nix develop and selects the pixman compositor. The sayu build was load-limited. Hardware Vulkan, headset, multiplayer, fresh terrain edits and a full seed sweep remain unchecked.
 
 Both runs produced terrain hash 8dfa3a6f140ad855 and 473528 triangles. The trial-only console marker and all twenty frames were present. The test isolates materials at identical poses. Dynamic enemies move and the exact flare position differs, so do not use the two flare images for a photometric comparison. The test hides the viewmodel and cannot answer the weapon-readability question.
 
-Review packet on natto in /home/s/.codex/visualizations/2026/12/17/01a282f0-721f-7752-81b1-c9788238e390 (ice.jpg and light.jpg). In ice.jpg read columns as stock smooth, trial smooth and trial faceted. In light.jpg the upper pair is stock and the lower pair trial, with a flare on the right. Raw scratch on natto /tmp/expedition-art.S4GoSf, alternate launch script /tmp/utw-r1/tests/diag.sh. Scratch may expire.
+In the review sheet ice.jpg read columns as stock smooth, trial smooth and trial faceted. In light.jpg the upper pair is stock and the lower pair trial, with a flare on the right. Raw scratch on natto /tmp/expedition-art.S4GoSf, alternate launch script /tmp/utw-r1/tests/diag.sh. Scratch may expire.
 
 **Visual decision pending.** Keep Wind crust as the working floor. The blue trial ice separates floor and wall better but makes chevrons around the tunnel and forms repeating diagonal combs on the large lift wall. Flat normals have a smaller effect. Next compare a quieter, less directional wall tile against the current one while holding the snow, projections and smooth normals fixed. Then vary the projection alone. Include a wall seen at a grazing angle and a moving shot, plus a fixed light for the occlusion test. Keep the mask off until flare and cue roles are settled. Leave generator changes for the silhouette concept gate. No gameplay default changed.
