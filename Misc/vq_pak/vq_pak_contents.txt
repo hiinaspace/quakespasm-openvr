@@ -99,3 +99,9 @@ maps/workhub.lit
 progs/hub/santa_mech.mdl
 progs/hub/santa_mech.mdl_0.png
 progs/hub/santa_mech.mdl_0_glow.png
+gfx/env/hub_aurorart.png
+gfx/env/hub_auroralf.png
+gfx/env/hub_aurorabk.png
+gfx/env/hub_auroraft.png
+gfx/env/hub_auroraup.png
+gfx/env/hub_auroradn.png

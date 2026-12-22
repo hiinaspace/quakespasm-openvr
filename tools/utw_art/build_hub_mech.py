@@ -5,7 +5,7 @@
 
 The rig (Forge/Frame, the riveted boiler suit with saw arm, helm and beard) is adapted from the colossus
 branch's tools/giant/{foundry,rigid_titan,duel_models}.py, reduced to one heroic standing pose (the idle pose
-of foundry.build()). The mech is scaled so its boots stand on z = 0 and the hat crest reaches z = 384, centred
+of foundry.build()). The mech is scaled so its boots stand on z = 0 and the hat crest reaches z = 2400, centred
 in XY on 0,0 and facing local +X, so angles[1] turns it. The atlas is 12 materials in a 4 x 3 grid of 64 px
 cells (see the material names below); the glow atlas holds the lamps and the visor.
 """
@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "Misc/workshop_assets"))
 import mdltool  # noqa: E402
 
-HEIGHT = 384.0
+HEIGHT = 2400.0
 RED, GOLD, IRON, WHITE, LAMP, STRIPE, VENT, WINE, EYE, FROST, STEEL, CHAIN = range(12)
 
 
@@ -163,6 +163,128 @@ class Forge:
 
 # pitch forward, turn, upper arm, lower arm, sweep, blade lift, guard, chin: the heroic docked stance
 STANCE = (4, 0, 13, 53, -12, -14, 18, 0)
+
+MAT_TEX = {
+    RED: "u_m_red",
+    WINE: "u_m_wine",
+    GOLD: "u_m_gold",
+    IRON: "u_m_iron",
+    STEEL: "u_m_steel",
+    WHITE: "u_m_white",
+    STRIPE: "u_m_stripe",
+    VENT: "u_m_vent",
+    FROST: "u_m_frost",
+    LAMP: "u_m_lamp",
+    EYE: "u_m_eye",
+    CHAIN: "u_m_iron",
+}
+
+
+class _HullForge(Forge):
+    """Captures Astra's exact STANCE rig as convex frustum/panel hulls for baked static BSP geometry."""
+
+    def __init__(self):
+        super().__init__()
+        self._in_lathe = False
+        self.hulls = []
+
+    def lathe(self, frame, profile, n=10, aspect=1, offset=0):
+        n_bsp = min(n, 10)
+        angles = (np.arange(n_bsp) + 0.5) * np.pi * 2 / n_bsp
+        rings = [
+            frame(np.column_stack([
+                np.cos(angles) * max(r, 0.3) + offset * z,
+                np.sin(angles) * max(r, 0.3) * aspect,
+                np.full(n_bsp, z),
+            ]))
+            for z, r, _ in profile
+        ]
+        for i, (_, _, m) in enumerate(profile[:-1]):
+            pts = np.vstack([rings[i], rings[i + 1]])
+            cap = None
+            if i == len(profile) - 2 and profile[-1][2] in (FROST, LAMP, EYE):
+                z_top, r_top, end_mat = profile[-1]
+                r_top = max(r_top, 0.3)
+                center = frame([offset * z_top, 0.0, z_top])
+                right = frame.axes[:, 0]
+                up = frame.axes[:, 1]
+                normal = frame.axes[:, 2]
+                cap = (MAT_TEX[end_mat], center, right, up, r_top, normal)
+            self.hulls.append({"points": pts, "tex": MAT_TEX[m], "cap": cap})
+        self._in_lathe = True
+        try:
+            super().lathe(frame, profile, n, aspect, offset)
+        finally:
+            self._in_lathe = False
+
+    def panel(self, v, mat):
+        super().panel(v, mat)
+        if self._in_lathe:
+            return
+        arr = np.array(v, dtype=float)
+        nrm = np.cross(arr[1] - arr[0], arr[2] - arr[0])
+        norm = float(np.linalg.norm(nrm))
+        if norm < 1e-6:
+            return
+        nrm /= norm
+        # Saw blade stripes sit at y = ±1.4 outside blade core (~1.15); extrude outward slightly for crisp non-zfighting relief
+        pts = np.vstack([arr - nrm * 0.16, arr + nrm * 0.30])
+        tex = "u_m_saw_r" if mat == RED else MAT_TEX[mat]
+        self.hulls.append({"points": pts, "tex": tex, "cap": None})
+
+
+def mech_bsp_hulls(origin, yaw_deg=0.0, height=HEIGHT):
+    """Return (hulls, anchors) for the docked Santa Mech transformed to world space.
+
+    Matches main()'s exact boot-centered, height-normalized, yaw-rotated transform so boots rest at z = origin[2].
+    Each hull dict has: points (N,3 world array), tex (WAD2 texture name), cap (None or snowflake badge projection tuple).
+    """
+    forge = _HullForge().build(STANCE)
+    pts = np.array(forge.points, dtype=float)
+    zmin = float(pts[:, 2].min())
+    zmax = float(pts[:, 2].max())
+    scale = height / (zmax - zmin)
+    norm_pts = pts.copy()
+    norm_pts[:, 2] -= zmin
+    norm_pts *= scale
+    feet = norm_pts[norm_pts[:, 2] < height * 0.05]
+    off_xy = (feet[:, :2].min(axis=0) + feet[:, :2].max(axis=0)) / 2.0
+
+    ang = np.radians(yaw_deg)
+    c, s = np.cos(ang), np.sin(ang)
+    rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    org = np.array(origin, dtype=float)
+
+    def xform(arr):
+        p = np.array(arr, dtype=float)
+        p[..., 2] -= zmin
+        p *= scale
+        p[..., :2] -= off_xy
+        return p @ rot.T + org
+
+    out = []
+    for h in forge.hulls:
+        cap = None
+        if h["cap"] is not None:
+            tex, ctr, right, up, rad, nrm = h["cap"]
+            cap = (
+                tex,
+                xform(ctr),
+                rot @ np.array(right, dtype=float),
+                rot @ np.array(up, dtype=float),
+                rad * scale,
+                rot @ np.array(nrm, dtype=float),
+            )
+        out.append({"points": xform(h["points"]), "tex": h["tex"], "cap": cap})
+
+    # Compute world-space landmark centroids from Forge.parts ranges for dramatic spotlight aiming
+    part_names = list(forge.parts.keys())
+    part_starts = list(forge.parts.values()) + [len(pts)]
+    anchors = {}
+    for name, i0, i1 in zip(part_names, part_starts[:-1], part_starts[1:]):
+        if i1 > i0:
+            anchors[name] = xform(pts[i0:i1]).mean(axis=0)
+    return out, anchors
 
 
 def atlas():
