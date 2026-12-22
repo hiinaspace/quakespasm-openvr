@@ -2269,8 +2269,8 @@ static qboolean VR_WeaponMenu_EntryOwned (const vr_weapon_menu_entry_t *entry,
 	qboolean owned = false;
 	if (entry->source == VR_WEAPON_CATALOG_SOURCE_DISCOVERED)
 		return active;
-	if (VR_WeaponMenu_WorkshopTool (entry) >= 0)
-		return CL_Workshop_Active () != 0;
+	if (VR_WeaponMenu_WorkshopTool (entry) >= 0) /* row 0, the grapple, also works without a cave (the boss arena) */
+		return CL_Workshop_Active () && (terrain_client || VR_WeaponMenu_WorkshopTool (entry) == 0);
 	if (entry->owned_stat >= 0)
 	{
 		stat = entry->owned_stat == STAT_ITEMS ?

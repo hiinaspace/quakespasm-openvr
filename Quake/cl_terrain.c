@@ -85,14 +85,12 @@ void CL_Terrain_Clear (void)
 static void CL_Terrain_Init_f (void)
 {
 	// the workshop state was cleared with the server info; the server's workshop_flarecount can
-	// come ahead of this line, so clearing it again here would lose it
+	// come ahead of this line, so clearing it here would lose it. That goes for "none" too: the boss
+	// arena has no cave but does have the grapple. workshop_flarecount without a number ends it.
 	CL_Terrain_Free ();
 	const int argc = Cmd_Argc ();
 	if (argc != 10 && argc != 11 && argc != 12 && argc != 12 + RELIEF_PARAM_COUNT && argc != 13 + RELIEF_PARAM_COUNT && argc != 13 + RELIEF_PARAM_COUNT + VAULT_PARAM_COUNT)
-	{
-		CL_Workshop_Clear (); // "none": this map has no cave, or terrain_clear removed it
-		return;
-	}
+		return; // "none": this map has no cave, or terrain_clear removed it
 	int32_t origin[3], size[3];
 	for (int a = 0; a < 3; ++a)
 	{

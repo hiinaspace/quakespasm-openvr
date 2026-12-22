@@ -55,7 +55,7 @@ static qmodel_t *WS_ClientModel (const char *name)
 }
 
 /*
-//workshop_flarecount <count>
+//workshop_flarecount [<count>]   (no count: the tools do not work here)
 */
 static cvar_t cl_workshop_binds = {"cl_workshop_binds", "1", CVAR_ARCHIVE}; // bind the workshop keys left free
 
@@ -343,7 +343,8 @@ static void VRHolsters (void)
 
 	// flares clipped along the wrist, one fewer drawn while one is in the other hand
 	const int shown = cl_workshop_flares - (holding_flare ? 1 : 0);
-	AddModelAt (WRIST_MODEL, wrist, wrist_angles, 0);
+	if (terrain_client) // flares are for caves; the boss arena has the grapple only
+		AddModelAt (WRIST_MODEL, wrist, wrist_angles, 0);
 	for (int i = 0; i < shown && i < 6; ++i)
 	{
 		vec3_t at;

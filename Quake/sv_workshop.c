@@ -305,6 +305,37 @@ static void WS_Shatter (const float origin[3], const float dir[3])
 }
 
 /*
+Where a tool points from. In VR that is the weapon hand (the command carries its pose relative to the body;
+v_angle is the head there), otherwise the eye and the view. Returns true for a hand.
+*/
+static qboolean WS_Aim (const edict_t *player, int num, vec3_t from, vec3_t forward, vec3_t right, vec3_t up)
+{
+	const usercmd_t *cmd = &svs.clients[num - 1].cmd;
+	vec3_t			 angles;
+	qboolean		 hand = cmd->vr_active && cmd->vr_handpos_relative && VectorLength (cmd->vr_handpos) <= 96.0f;
+	for (int a = 0; a < 3; ++a)
+		hand = hand && isfinite (cmd->vr_handpos[a]) && isfinite (cmd->vr_handrot[a]);
+	VectorAdd (player->v.origin, hand ? cmd->vr_handpos : player->v.view_ofs, from);
+	VectorCopy (hand ? cmd->vr_handrot : player->v.v_angle, angles);
+	AngleVectors (angles, forward, right, up);
+	return hand;
+}
+
+// The same for something launched: a hand poked through a wall launches from the eye instead.
+static qboolean WS_LaunchAim (edict_t *player, int num, vec3_t from, vec3_t forward, vec3_t right, vec3_t up)
+{
+	if (!WS_Aim (player, num, from, forward, right, up))
+		return false;
+	vec3_t eye;
+	VectorAdd (player->v.origin, player->v.view_ofs, eye);
+	const trace_t tr = SV_Move (eye, vec3_origin, vec3_origin, from, MOVE_NOMONSTERS, player);
+	if (tr.fraction == 1.0f && !tr.startsolid)
+		return true;
+	VectorCopy (eye, from);
+	return false;
+}
+
+/*
 ==============================================================================
 
 PLATFORM GUN
@@ -321,9 +352,10 @@ static void Platgun_Fire (edict_t *player, int num, ws_player_t *p)
 		memmove (ws_blobs, ws_blobs + 1, (MAX_BLOBS - 1) * sizeof (ws_blobs[0]));
 		--ws_num_blobs;
 	}
-	vec3_t forward, right, up;
-	AngleVectors (player->v.v_angle, forward, right, up);
-	edict_t *blob = ED_Alloc ();
+	vec3_t		   from, forward, right, up;
+	const qboolean hand = WS_LaunchAim (player, num, from, forward, right, up);
+	const float	   side = hand ? 0.0f : 4.0f; // the view model sits right of and below the eye; a hand is already there
+	edict_t		  *blob = ED_Alloc ();
 	blob->v.classname = PR_SetEngineString ("workshop_blob");
 	blob->v.movetype = MOVETYPE_NONE; // moved in SV_Workshop_Frame, under half gravity
 	blob->v.solid = SOLID_NOT;
@@ -332,7 +364,7 @@ static void Platgun_Fire (edict_t *player, int num, ws_player_t *p)
 	WS_Scale (blob, 0.6f);
 	for (int a = 0; a < 3; ++a)
 	{
-		blob->v.origin[a] = player->v.origin[a] + player->v.view_ofs[a] + forward[a] * 14.0f + right[a] * 4.0f - up[a] * 4.0f;
+		blob->v.origin[a] = from[a] + forward[a] * 14.0f + right[a] * side - up[a] * side;
 		blob->v.velocity[a] = forward[a] * workshop_platgun_speed.value;
 	}
 	blob->v.avelocity[0] = 400.0f;
@@ -510,8 +542,8 @@ static int Grapple_Sweep (edict_t *player, ws_player_t *p, edict_t *hook, vec3_t
 
 static void Grapple_Throw (edict_t *player, int num, ws_player_t *p)
 {
-	vec3_t forward, right, up;
-	AngleVectors (player->v.v_angle, forward, right, up);
+	vec3_t from, forward, right, up;
+	WS_LaunchAim (player, num, from, forward, right, up);
 	edict_t *hook = ED_Alloc ();
 	hook->v.classname = PR_SetEngineString ("workshop_hook");
 	hook->v.movetype = MOVETYPE_NONE; // moved in SV_Workshop_Frame
@@ -522,7 +554,7 @@ static void Grapple_Throw (edict_t *player, int num, ws_player_t *p)
 	WS_SetModel (hook, WS_HookModel ());
 	for (int a = 0; a < 3; ++a)
 	{
-		hook->v.origin[a] = player->v.origin[a] + player->v.view_ofs[a] + forward[a] * 16.0f;
+		hook->v.origin[a] = from[a] + forward[a] * 16.0f;
 		hook->v.velocity[a] = forward[a] * workshop_grapple_speed.value;
 	}
 	VectorAngles (forward, NULL, hook->v.angles);
@@ -533,12 +565,11 @@ static void Grapple_Throw (edict_t *player, int num, ws_player_t *p)
 	p->escape_pulled = false;
 	if (terrain_escape.value || SV_Giant_Duel ())
 	{
-		// Instant, authoritative: one full sweep from the eye to the first contact inside the range, through the same
+		// Instant, authoritative: one full sweep from the eye or hand to the first contact inside the range, through the same
 		// attach / monster / occlusion rules as the flying hook, so the pull starts this frame.
-		vec3_t eye, end;
-		VectorAdd (player->v.origin, player->v.view_ofs, eye);
-		VectorCopy (eye, hook->v.origin);
-		VectorMA (eye, workshop_grapple_range.value * SV_Giant_GrappleReach (), forward, end);
+		vec3_t end;
+		VectorCopy (from, hook->v.origin);
+		VectorMA (from, workshop_grapple_range.value * SV_Giant_GrappleReach (), forward, end);
 		Con_DPrintf ("escape: grapple fire at %.2f\n", qcvm->time);
 		const int result = Grapple_Sweep (player, p, hook, end);
 		static const char *names[] = {"miss", "hit world", "hit giant", "hit monster", "miss"};
@@ -850,12 +881,25 @@ static void WS_SetTool (edict_t *player, ws_player_t *p, int tool)
 // Once a server frame per player, before its commands run: things that follow the clock.
 void SV_Workshop_PlayerFrame (edict_t *ent, int num)
 {
-	if (!WS_Active () || num < 1 || num > MAX_SCOREBOARD)
+	if (num < 1 || num > MAX_SCOREBOARD)
 		return;
 	ws_player_t *p = &ws_players[num];
 	client_t	*client = &svs.clients[num - 1];
 
-	// flares on the wrist come back over time, and the client is told how many it carries
+	// The count also tells the client that the tools work here, which its VR holster and weapon wheel wait for.
+	// A giant's arena has the grapple but nowhere to use a flare: 0. No number: the tools are gone.
+	const int count = !WS_Active () ? -1 : terrain_active ? p->flares : 0;
+	if (count != p->flares_sent && client->spawned && client->protocol_qsvr == QSVR_PROTOCOL_PINNED && !client->message.overflowed &&
+		client->message.cursize + 64 < client->message.maxsize)
+	{
+		MSG_WriteByte (&client->message, svc_stufftext);
+		MSG_WriteString (&client->message, count < 0 ? "//workshop_flarecount\n" : va ("//workshop_flarecount %d\n", count));
+		p->flares_sent = count;
+	}
+	if (!WS_Active ())
+		return;
+
+	// flares on the wrist come back over time
 	if (p->flares < (int)workshop_flares.value && workshop_flare_regen.value > 0)
 	{
 		if (!p->flare_regen_at)
@@ -865,13 +909,6 @@ void SV_Workshop_PlayerFrame (edict_t *ent, int num)
 			++p->flares;
 			p->flare_regen_at = 0;
 		}
-	}
-	if (p->flares != p->flares_sent && client->spawned && client->protocol_qsvr == QSVR_PROTOCOL_PINNED && !client->message.overflowed &&
-		client->message.cursize + 64 < client->message.maxsize)
-	{
-		MSG_WriteByte (&client->message, svc_stufftext);
-		MSG_WriteString (&client->message, va ("//workshop_flarecount %d\n", p->flares));
-		p->flares_sent = p->flares;
 	}
 
 	// platform reserve comes back slowly, the way resupply would
@@ -938,17 +975,8 @@ static void Lavagun_Spray (edict_t *player, int num, ws_player_t *p)
 		}
 		return;
 	}
-	const usercmd_t *cmd = &svs.clients[num - 1].cmd;
-	vec3_t			 angles, forward, right, up, eye;
-	VectorCopy (player->v.v_angle, angles);
-	VectorAdd (player->v.origin, player->v.view_ofs, eye);
-	if (cmd->vr_active && cmd->vr_handpos_relative && isfinite (cmd->vr_handpos[0]) && isfinite (cmd->vr_handpos[1]) && isfinite (cmd->vr_handpos[2]) &&
-		isfinite (cmd->vr_handrot[0]) && isfinite (cmd->vr_handrot[1]) && isfinite (cmd->vr_handrot[2]) && VectorLength (cmd->vr_handpos) <= 96.0f)
-	{
-		VectorAdd (player->v.origin, cmd->vr_handpos, eye);
-		VectorCopy (cmd->vr_handrot, angles);
-	}
-	AngleVectors (angles, forward, right, up);
+	vec3_t forward, right, up, eye;
+	WS_Aim (player, num, eye, forward, right, up);
 	if (!SV_Terrain_LavaSpray (num, eye, forward, up, player->v.velocity))
 		return; // nozzle against rock: nothing comes out, and nothing is used
 	const double dt = (qcvm->time - p->lava_last) < 0.1 ? qcvm->time - p->lava_last : 0.0;
