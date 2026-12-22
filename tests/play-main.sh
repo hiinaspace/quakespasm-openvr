@@ -14,6 +14,7 @@ for f in pak0.pak progs maps gfx textures; do
 done
 args=(-basedir "$play" -userdir "$play" +skill 1 +coop 0 +terrain_escape 1 +terrain_hub workhub +terrain_hub_boss_after "${BOSS:-2}")
 if [[ $mode == vr ]]; then
-    exec nix develop -c host-run ./build-drg/vkquake -vr "${args[@]}" "$@" +map workhub
+    cp tests/vr-binds.cfg "$play/id1/"
+    exec nix develop -c host-run ./build-drg/vkquake -vr "${args[@]}" +exec vr-binds.cfg "$@" +map workhub
 fi
 exec nix develop -c ./build-drg/vkquake -novr -window -width 1600 -height 900 "${args[@]}" "$@" +map workhub
