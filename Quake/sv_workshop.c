@@ -105,8 +105,8 @@ static cvar_t workshop_lava_drain = {"workshop_lava_drain", "12", CVAR_NONE};	  
 static cvar_t workshop_lava_refill = {"workshop_lava_refill", "5", CVAR_NONE};	   // tank percent restored per second once the nozzle is shut; 0 never
 static cvar_t workshop_lava_delay = {"workshop_lava_delay", "1.0", CVAR_NONE};	   // seconds the nozzle stays shut before the tank starts to refill
 static cvar_t workshop_lava_restart = {"workshop_lava_restart", "20", CVAR_NONE};  // tank percent needed to spray again after running dry
-static cvar_t workshop_flares = {"workshop_flares", "4", CVAR_NONE};			// flares a VR wrist carries
-static cvar_t workshop_flare_regen = {"workshop_flare_regen", "15", CVAR_NONE}; // seconds per flare restored
+static cvar_t workshop_flares = {"workshop_flares", "6", CVAR_NONE};			// flares a VR wrist carries
+static cvar_t workshop_flare_regen = {"workshop_flare_regen", "10", CVAR_NONE}; // seconds per flare restored
 
 #define PLATGUN_CLIP	  4
 #define PLATGUN_MAX		  16

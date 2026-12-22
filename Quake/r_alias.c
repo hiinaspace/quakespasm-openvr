@@ -798,6 +798,23 @@ qboolean R_VRIKSampleEntityLowerTargets (const entity_t *entity,
 	return out->present_mask != 0;
 }
 
+extern cvar_t r_terrain_monster_glow;
+
+// A living thing the players fight, by its model: the client is told nothing else about it.
+static qboolean R_AliasIsMonster (const qmodel_t *m)
+{
+	static const char *const names[] = {"dog", "knight", "hknight", "demon", "wizard", "enforcer", "shambler", "ogre", "soldier", "zombie", "shalrath", "tarbaby"};
+	if (strncmp (m->name, "progs/", 6))
+		return false;
+	for (int i = 0; i < (int)countof (names); ++i)
+	{
+		const size_t len = strlen (names[i]);
+		if (!strncmp (m->name + 6, names[i], len) && m->name[6 + len] == '.')
+			return true;
+	}
+	return false;
+}
+
 /*
 =================
 R_SetupAliasLighting -- johnfitz -- broken out from R_DrawAliasModel and rewritten
@@ -819,14 +836,15 @@ static void R_SetupAliasLighting (entity_t *e, vec3_t *shadevector, vec3_t *ligh
 	if (cave)
 	{
 		// The same light as the ice around it, with a low floor so a monster in the dark is a shape and not a hole, and a little
-		// more on spinning pickups.
+		// more on monsters and spinning pickups.
 		float		 rgb[3], ambient[4], lamp[4];
 		const vec3_t mid = {e->origin[0], e->origin[1], e->origin[2] + 0.5f * (e->model->mins[2] + e->model->maxs[2])};
 		const float	 accent = (e->model->flags & EF_ROTATE) ? 0.12f : 0.0f;
+		const float	 glow = R_AliasIsMonster (e->model) ? CLAMP (0.0f, r_terrain_monster_glow.value, 1.0f) : 0.0f; // stands out from the rock
 		R_TerrainLightAt (mid, NULL, rgb);
 		R_TerrainLightTerms (ambient, lamp);
 		for (i = 0; i < 3; ++i)
-			(*lightcolor)[i] = 100.0f * (q_max (rgb[i], ambient[i] * 2.5f) + accent * (i == 0 ? 1.0f : i == 1 ? 0.8f : 0.4f));
+			(*lightcolor)[i] = 100.0f * (q_max (rgb[i], ambient[i] * 2.5f) + glow + accent * (i == 0 ? 1.0f : i == 1 ? 0.8f : 0.4f));
 	}
 	else if (workshop)
 	{
