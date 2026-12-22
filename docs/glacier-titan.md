@@ -85,7 +85,7 @@ fastload, landing on all six moving decks, phase gates, and victory.
 Run `tests/play-rig.sh` with a built `build-drg/vkquake` and a local
 `run/id1/pak0.pak`. The launcher generates the separate `giant_rig` BSP,
 model and skins using uv and the lab qbsp tool. F2 restarts this map.
-The hub still goes to `giant_glacier`. For LAN play, generate the assets on
+The hub never goes here. For LAN play, generate the assets on
 each machine, start the same build on the server with `+coop 1 +deathmatch 0
 +terrain_escape 1 +map giant_rig` and connect with the same game data.
 

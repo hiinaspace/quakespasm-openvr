@@ -154,7 +154,7 @@ static qboolean Duel_Objective (obj_snapshot_t *o)
 		// Nothing over the credits; the invitation comes after the last card.
 		const float air = qcvm->time - boss->v.ltime - 3;
 		if (stage != DUEL_AIR || air > DUEL_REVEAL + 7)
-			q_strlcpy (o->action, stage == DUEL_AIR ? "F2 to fight again" : "Santa wins!", sizeof (o->action));
+			q_strlcpy (o->action, stage == DUEL_AIR && !SV_Hub_RunActive () ? "F2 to fight again" : "Santa wins!", sizeof (o->action));
 		return true;
 	}
 	const qboolean shoot = stage == DUEL_OPEN && bank == (int)boss->v.armorvalue;

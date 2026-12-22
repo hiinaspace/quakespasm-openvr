@@ -531,7 +531,7 @@ static void Grapple_Throw (edict_t *player, int num, ws_player_t *p)
 	p->hook_state = 1;
 	SV_StartSound (player, NULL, CHAN_WEAPON, "weapons/ax1.wav", 255, ATTN_NORM);
 	p->escape_pulled = false;
-	if (terrain_escape.value)
+	if (terrain_escape.value || SV_Giant_Duel ())
 	{
 		// Instant, authoritative: one full sweep from the eye to the first contact inside the range, through the same
 		// attach / monster / occlusion rules as the flying hook, so the pull starts this frame.
@@ -1031,7 +1031,7 @@ void SV_Workshop_PreThink (edict_t *ent)
 			Grapple_LetGo (ent, p);
 		if (p->hook_state == 2)
 		{
-			if (terrain_escape.value && !p->escape_pulled)
+			if ((terrain_escape.value || SV_Giant_Duel ()) && !p->escape_pulled)
 			{
 				p->escape_pulled = true;
 				Con_DPrintf ("escape: grapple first pull at %.2f\n", qcvm->time);

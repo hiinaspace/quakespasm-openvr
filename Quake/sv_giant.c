@@ -17,6 +17,7 @@
 #include "quakedef.h"
 #include "terrain.h"
 #include "objective.h"
+#include "sv_hub.h"
 #include <float.h>
 
 #define TITAN_MAP			 "giant_glacier"
@@ -165,9 +166,15 @@ static void Giant_Free (void)
 	memset (&giant, 0, sizeof (giant));
 }
 
-int SV_Giant_FinaleAvailable (void)
+// The map of the last fight: Santa's duel with the Titan when its files are installed, else the Glacier Titan
+// that ships in the pack; NULL when there is neither.
+const char *SV_Giant_FinaleMap (void)
 {
-	return !deathmatch.value && COM_FileExists ("maps/" TITAN_MAP ".bsp", NULL) && COM_FileExists (TITAN_MODEL, NULL);
+	if (deathmatch.value)
+		return NULL;
+	if (COM_FileExists ("maps/giant_duel.bsp", NULL) && COM_FileExists ("progs/titan/duel.mdl", NULL) && COM_FileExists ("progs/titan/santa.mdl", NULL))
+		return "giant_duel";
+	return COM_FileExists ("maps/" TITAN_MAP ".bsp", NULL) && COM_FileExists (TITAN_MODEL, NULL) ? TITAN_MAP : NULL;
 }
 
 int SV_Giant_TitanDefeated (void)

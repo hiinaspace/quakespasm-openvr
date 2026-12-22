@@ -2738,11 +2738,11 @@ static void KarstPlayerFrame (edict_t *player, int clientNumber)
 			karst_result_total = (int)pr_global_struct->total_monsters;
 			karst_result_kills = (int)pr_global_struct->killed_monsters;
 			karst_finished = KARST_COMPLETE;
-			if (sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && karst_finale.value && !SV_Hub_RunActive () && SV_Giant_FinaleAvailable ())
+			if (sv_karst_version == TERRAIN_KARST_GLACIER_VERSION && karst_finale.value && !SV_Hub_RunActive () && SV_Giant_FinaleMap ())
 			{
 				karst_finished = KARST_ENTERING_FINALE;
 				Con_Printf ("Glacier extraction opens the Titan arena\n");
-				Cbuf_AddText ("changelevel giant_glacier\n");
+				Cbuf_AddText (va ("changelevel %s\n", SV_Giant_FinaleMap ()));
 				return;
 			}
 			Con_Printf ("Karst Survey complete in %d:%02d, %d/%d enemies defeated\n",
@@ -3043,7 +3043,7 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 	if (terrain_vault.value && ent->v.movetype == MOVETYPE_WALK)
 	{
 		__typeof__ (sv_terrain_vaults[0]) *vs = &sv_terrain_vaults[num];
-		const qboolean escape = terrain_escape.value != 0.0f;
+		const qboolean escape = terrain_escape.value != 0.0f || SV_Giant_Duel (); // the duel is always played with it
 		const qboolean jump = (buttons & 2) != 0;
 		if (escape)
 		{

@@ -41,7 +41,6 @@ static cvar_t terrain_hub_seeds_vaults = {"terrain_hub_seeds_vaults", "", CVAR_N
 static cvar_t terrain_hub_seeds_holdout = {"terrain_hub_seeds_holdout", "", CVAR_NONE};
 static cvar_t terrain_hub_seeds_worm = {"terrain_hub_seeds_worm", "", CVAR_NONE};
 
-#define HUB_TITAN_MAP "giant_glacier"
 #define HUB_MECH_MODEL "progs/hub/santa_mech.mdl"
 #define HUB_MAX_PORTALS 8
 #define HUB_LABEL_REPEAT 3.0   // seconds between repeats of a label while a player stays near
@@ -361,15 +360,16 @@ static int Hub_Titan (const hub_entry_t *entry, char *map, size_t size)
 		Hub_CenterprintAll ("The ancient stone seal is dormant.");
 		return SV_HUB_HANDLED;
 	}
-	if (!SV_Giant_FinaleAvailable ())
+	const char *finale = SV_Giant_FinaleMap ();
+	if (!finale)
 	{
 		Con_Printf ("hub: the Titan map or model is missing, or deathmatch is on\n");
 		Hub_CenterprintAll ("The Glacier Titan is not available on this server.");
 		return SV_HUB_HANDLED;
 	}
-	Con_Printf ("hub: Glacier Titan unlocked, going to %s\n", HUB_TITAN_MAP);
+	Con_Printf ("hub: Glacier Titan unlocked, going to %s\n", finale);
 	hub_run_pending = true;
-	q_strlcpy (map, HUB_TITAN_MAP, size);
+	q_strlcpy (map, finale, size);
 	return SV_HUB_LEVEL;
 }
 

@@ -7,7 +7,7 @@
 #   c  hub_portal titan while locked: refused, the message names 2 remaining, nobody leaves the hub
 #   d  mission 1: karst_new, hashes match in the cave, karst_finish, both back on the hub, count 1
 #   e  mission 2: the same, count 2, Titan unlocked
-#   f  hub_portal titan: both clients arrive on giant_glacier (no cave, no reconnect)
+#   f  hub_portal titan: both clients arrive on giant_duel, or giant_glacier without its files (no cave, no reconnect)
 #   g  giant_defeat: after the dwell both clients are back on the hub without reconnecting, count reset
 #   h  hub_portal titan is refused again, 2 remaining
 # Prints PASS or FAIL with the reason. Needs run/id1/maps/{workhub,drgbox}.bsp, build-drg/vkquake, nix,
@@ -22,6 +22,8 @@ mkfifo "$fifo"
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; [ -s "$T/clients.pids" ] && while read -r p; do kill "$p" 2>/dev/null; done < "$T/clients.pids"; }
 trap cleanup EXIT
+# the last fight: the duel when it is generated (tests/build-duel.sh), else the Glacier Titan
+finale=giant_glacier; [ -f "$repo/run/id1/maps/giant_duel.bsp" ] && finale=giant_duel
 fail() { echo "FAIL: $*"; echo "logs: $T"; exit 1; }
 say() { echo "$*" > "$fifo"; }
 # wait_for <file> <extended regex> <seconds> [count]  -> succeeds once the regex has matched count lines
@@ -29,7 +31,7 @@ wait_for() { local n=0 limit=$(( $3 * 5 )); while [ $n -lt "$limit" ]; do
 	[ "$(grep -a -c -E "$2" "$1" 2>/dev/null)" -ge "${4:-1}" ] && return 0; sleep 0.2; n=$((n + 1)); done; return 1; }
 last() { grep -a -E "$2" "$1" | tail -1; }
 # the engine ignores -userdir here, so every instance gets its own basedir of symlinks into run/
-mkbase() { mkdir -p "$1/id1/maps"; for f in "$repo"/run/id1/*.pak "$repo"/run/id1/progs; do ln -sfn "$(readlink -f "$f")" "$1/id1/$(basename "$f")"; done
+mkbase() { mkdir -p "$1/id1/maps"; for f in "$repo"/run/id1/*.pak "$repo"/run/id1/{progs,gfx,textures}; do ln -sfn "$(readlink -f "$f")" "$1/id1/$(basename "$f")"; done
 	for f in "$repo"/run/id1/maps/*.bsp; do ln -sfn "$(readlink -f "$f")" "$1/id1/maps/$(basename "$f")"; done; }
 
 # cl <client> <field>: the field of that client's latest probe line: map, signon, hash, ops
@@ -138,13 +140,13 @@ wait_for "$srv" "hub: mission 2 complete, 0 remaining" 5 || fail "e: Titan not u
 
 # f: the Titan
 say "hub_portal titan"
-wait_for "$srv" "hub: Glacier Titan unlocked, going to giant_glacier" 20 || fail "f: the unlocked portal did nothing ($(last "$srv" 'hub:'))"
+wait_for "$srv" "hub: Glacier Titan unlocked, going to $finale" 20 || fail "f: the unlocked portal did nothing ($(last "$srv" 'hub:'))"
 wait_for "$srv" "^giant: .* weak points" 60 || fail "f: the server did not build the Titan"
-on_map "f" giant_glacier "A B"
+on_map "f" $finale "A B"
 for c in A B; do
 	[ "$(cl $c hash)" = 0000000000000000 ] || fail "f: client $c has a cave hash on the Titan map"
 done
-echo "ok f: both clients on giant_glacier ($(last "$srv" '^giant: .* weak points'))"
+echo "ok f: both clients on $finale ($(last "$srv" '^giant: .* weak points'))"
 
 # g: defeat
 sleep 3
