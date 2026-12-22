@@ -372,17 +372,61 @@ range or older than what is held is dropped without touching the held snapshot. 
 
 ==============================================================================
 */
-static cvar_t		  cl_objective_line = {"cl_objective_line", "1", CVAR_ARCHIVE}; // the one-line reminder of the team's next action
+// The one-line reminder of the team's next action. 0 off, 1 always on a monitor and now and then in VR, 2 always, 3 now
+// and then everywhere. "Now and then": for cl_objective_show seconds when the step changes and every cl_objective_repeat
+// seconds after that (0: no repeat), and while the scoreboard is held.
+static cvar_t		  cl_objective_line = {"cl_objective_line", "1", CVAR_ARCHIVE};
+static cvar_t		  cl_objective_show = {"cl_objective_show", "5", CVAR_ARCHIVE};
+static cvar_t		  cl_objective_repeat = {"cl_objective_repeat", "30", CVAR_ARCHIVE};
 static cvar_t		  cl_objective_debug = {"cl_objective_debug", "0", CVAR_NONE}; // print each received step (tests)
 static obj_snapshot_t cl_obj;
 static qboolean		  cl_obj_valid;
 static double		  cl_obj_realtime;
+static double		  cl_obj_shown_at; // when the current step's line first came up; 0: not yet
+static qboolean		  cl_obj_line_was;
 
 void CL_Objective_Clear (void)
 {
 	memset (&cl_obj, 0, sizeof (cl_obj));
 	cl_obj_valid = false;
 	cl_obj_realtime = 0;
+	cl_obj_shown_at = 0;
+	cl_obj_line_was = false;
+}
+
+// Whether two reminder lines say the same thing apart from their numbers (a clock counting down is not news).
+static qboolean CL_Obj_SameWords (const char *a, const char *b)
+{
+	for (;; ++a, ++b)
+	{
+		while (*a >= '0' && *a <= '9')
+			++a;
+		while (*b >= '0' && *b <= '9')
+			++b;
+		if (*a != *b)
+			return false;
+		if (!*a)
+			return true;
+	}
+}
+
+static qboolean CL_Obj_LineDue (void)
+{
+	const int mode = (int)cl_objective_line.value;
+	qboolean  due = true;
+	if (mode == 3 || (mode == 1 && GL_OpenXRFrame ()))
+	{
+		if (!cl_obj_shown_at)
+			cl_obj_shown_at = realtime;
+		double since = realtime - cl_obj_shown_at;
+		if (cl_objective_repeat.value > 0)
+			since = fmod (since, cl_objective_repeat.value);
+		due = since < cl_objective_show.value || Sbar_IsShowingScores ();
+	}
+	if (due != cl_obj_line_was && cl_objective_debug.value)
+		Con_Printf ("mission_obj: line %s at %.1f\n", due ? "shown" : "hidden", realtime);
+	cl_obj_line_was = due;
+	return due;
 }
 
 const obj_snapshot_t *CL_Objective_Get (double *received_realtime, qboolean *targets_fresh)
@@ -456,6 +500,8 @@ static void CL_Mission_Obj_f (void)
 		return; // older than the one held (cannot happen on one reliable stream; kept as a guard)
 	const qboolean step = !cl_obj_valid || o.generation != cl_obj.generation || o.kind != cl_obj.kind || o.phase != cl_obj.phase ||
 						  o.count != cl_obj.count || o.carrier != cl_obj.carrier;
+	if (step || !CL_Obj_SameWords (o.action, cl_obj.action))
+		cl_obj_shown_at = 0; // news: bring the line up again
 	cl_obj = o;
 	cl_obj_valid = true;
 	cl_obj_realtime = realtime;
@@ -618,7 +664,7 @@ void CL_Objective_DrawLine (cb_context_t *cbx)
 	if (cls.state == ca_connected && cls.signon == SIGNONS && !cl.intermission && key_dest == key_game)
 		Scanner_Draw (cbx);
 	if (!cl_obj_valid || cl_obj.kind == OBJ_KIND_NONE || !cl_objective_line.value || cls.state != ca_connected || cls.signon != SIGNONS || cl.intermission ||
-		key_dest != key_game)
+		key_dest != key_game || !CL_Obj_LineDue ())
 		return;
 	char text[OBJ_ACTION_SIZE];
 	if (cl_obj.phase == OBJ_PHASE_KEY_CARRIED && cl_obj.carrier && cl_obj.carrier == cl.viewentity &&
@@ -689,6 +735,8 @@ void CL_Terrain_Init (void)
 	Cmd_AddCommand_ServerCommand ("terrain_ops", CL_Terrain_Ops_f);
 	Cmd_AddCommand_ServerCommand ("mission_obj", CL_Mission_Obj_f);
 	Cvar_RegisterVariable (&cl_objective_line);
+	Cvar_RegisterVariable (&cl_objective_show);
+	Cvar_RegisterVariable (&cl_objective_repeat);
 	Cvar_RegisterVariable (&cl_objective_debug);
 	Cmd_AddCommand ("terrain_clhash", CL_Terrain_Hash_f);
 	Cvar_RegisterVariable (&cl_terrain_probe);

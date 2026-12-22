@@ -138,7 +138,9 @@ cave's own `//terrain_init`:
   good one; a client without the command ignores it (unknown hidden commands print only with `developer`).
 - Works in the hub, the Karst Survey on any recipe (1-7), every cave variant and the Titan (none of it depends on
   `terrain_active`).
-- The client draws `action` as one quiet line under the middle of the view (`cl_objective_line 0` hides it). The
+- The client draws `action` as one quiet line under the middle of the view (`cl_objective_line 0` hides it). In
+  VR it shows for 5 s when the step changes and again every 30 s (`cl_objective_show`, `cl_objective_repeat`), and while
+  the scoreboard is held; `cl_objective_line 2` keeps it up always, 3 times it on a monitor too. The
   centerprints stay as they were for transitions and warnings; the Titan's pulse warning keeps its centerprint.
   The vault key's carrier sees "You have the key - go to the blue knight" instead of the escort line.
 - Per variant: Survey shows both live targets, then the survivor, then the beacon. Vaults: the ogre, the key on the
