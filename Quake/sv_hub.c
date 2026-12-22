@@ -926,7 +926,7 @@ void SV_Hub_Frame (void)
 The start loadout of a hub-launched level. Stock coop carries each player's items from level to level through
 SetChangeParms and the spawn parms, so a grenade launcher found in one cave (or anything held in the hub) was in
 hand at the start of the next. Called by changelevel right after SV_SaveSpawnparms when a portal sent everyone to
-a level: the parms are made fresh by the progs' SetNewParms and then the terrain_hub_loadout words are applied
+a level, or a run sent them back to the hub: the parms are made fresh by the progs' SetNewParms and then the terrain_hub_loadout words are applied
 (stock parm layout: parm1 items, parm2 health, parm3 armour, parm4-7 shells, nails, rockets, cells, parm8 the
 weapon, parm9 armour type). Only parm1-9 change, so the engine's own parms (the avatar skin) ride on. The
 workshop tools are not items and are untouched. Weapons picked up in the level are kept through deaths by the
@@ -981,11 +981,11 @@ static qboolean Hub_ParseLoadout (int *weapons, float parms[7])
 	return !bad;
 }
 
-void SV_Hub_StartLoadout (void)
+void SV_Hub_StartLoadout (qboolean portal)
 {
 	int	  weapons;
 	float parms[7];
-	if (!hub_run_pending || !terrain_hub_loadout.string[0] || !Hub_ParseLoadout (&weapons, parms))
+	if (!(portal ? hub_run_pending : hub_returning) || !terrain_hub_loadout.string[0] || !Hub_ParseLoadout (&weapons, parms))
 		return;
 	// the best weapon of the loadout that has ammunition, else the axe
 	static const struct { int bit, ammo; } order[] = {

@@ -12,7 +12,7 @@ mkdir -p "$play/id1"
 for f in pak0.pak progs maps gfx textures; do
     ln -sfn "$(realpath "run/id1/$f")" "$play/id1/$f"
 done
-args=(-basedir "$play" -userdir "$play" +skill 1 +coop 0 +terrain_escape 1 +terrain_hub workhub +terrain_hub_boss_after "${BOSS:-2}")
+args=(-basedir "$play" -userdir "$play" +skill 1 +coop 0 +sv_nofriendlyfire 1 +terrain_escape 1 +terrain_hub workhub +terrain_hub_boss_after "${BOSS:-2}")
 if [[ $mode == vr ]]; then
     cp tests/vr-binds.cfg "$play/id1/"
     exec nix develop -c host-run ./build-drg/vkquake -vr "${args[@]}" +exec vr-binds.cfg "$@" +map workhub

@@ -14,7 +14,7 @@
  *    texture (progs/workshop/elf_hat_*.lmp) is added as rows under the skin.
  * The grunt's model keeps its own frames, so the progs' animations play on it unchanged.
  *
- * Seal: the Thunderbolt becomes a glowing Baikal seal pup held in both hands
+ * Seal (the caves and the boss duel): the Thunderbolt becomes a glowing Baikal seal pup held in both hands
  * (progs/workshop/v_seal.mdl). It wriggles while held, squirms while it fires, and fires the
  * lightning from its eyes as two magenta beams (progs/workshop/bolt_seal.mdl, made when it loads from
  * the player's own progs/bolt2.mdl in pink and white, and drawn glowing). Now and then it barks.
@@ -784,6 +784,8 @@ static unsigned int Festive_ModelLimit (void)
 static void Festive_FindElves (void)
 {
 	elves_checked = qcvm ? qcvm->time : 0.0;
+	if (SV_Giant_Duel ())
+		return; // the boss fight takes only the seal
 	for (size_t i = 0; i < countof (elf_recipes); ++i)
 		if (!elf_to[i] && COM_FileExists (elf_recipes[i].hat, NULL) && (elf_from[i] = Festive_Precached (elf_recipes[i].source)) &&
 			Festive_Usable (elf_recipes[i].name))
@@ -792,10 +794,10 @@ static void Festive_FindElves (void)
 
 static qboolean Festive_Active (void)
 {
-	return festive_precached && terrain_active && terrain_festive.value;
+	return festive_precached && (terrain_active || SV_Giant_Duel ()) && terrain_festive.value;
 }
 
-// While a drg* map loads, after its own entities spawned (so the progs' models are precached).
+// While a drg* map or the boss duel loads, after its own entities spawned (so the progs' models are precached).
 void SV_Festive_Precache (void)
 {
 	festive_precached = have_seal = have_barks = false;
@@ -943,7 +945,7 @@ static qboolean Festive_IsModel (const qmodel_t *m, const char *name)
 // The model a player's lightning is drawn with: the seal's beam when the server precached it.
 qmodel_t *CL_Festive_BeamModel (int ent)
 {
-	if (ent < 1 || ent > cl.maxclients || !terrain_client)
+	if (ent < 1 || ent > cl.maxclients) // only a server that dresses this map precaches the bolt
 		return NULL;
 	for (int i = 1; i < MAX_MODELS && cl.model_precache[i]; ++i)
 		if (Festive_IsModel (cl.model_precache[i], SEAL_BOLT))

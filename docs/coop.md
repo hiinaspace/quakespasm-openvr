@@ -52,7 +52,7 @@ label (again every 3 seconds while they stay). The Karst portal's label ends wit
 
 ## Start loadout
 
-Every level a portal starts (a Karst mission or the Titan) begins each player on the same loadout,
+Every level a portal starts (a Karst mission or the Titan), and the hub when a run returns there, begins each player on the same loadout,
 `terrain_hub_loadout` (default `axe shotgun shells 25`, the stock new-player loadout; recipe 7 also puts a super
 shotgun and shells at the start). Before, coop carried each player's items from level to level through the
 progs' `SetChangeParms`, so a grenade launcher found in one cave, or held in the hub, was in hand at the start
@@ -65,13 +65,18 @@ ammunition. Empty carries the weapons over as before. Only the stock parm layout
 - The workshop tools (grapple, platform gun, flares) are engine state, not items, and stay.
 - Weapons picked up in a mission are kept through deaths by the coop respawn rules as before (the keep-weapons
   rule, and the team weapon set from 983cc1d9, which starts empty on every map).
-- The hub keeps whatever was carried back to it; nothing from it reaches the next mission.
+- Nothing carries back to the hub from a run (a completed mission, the defeated Titan or `hub_return`).
 - The Titan map gives everyone its own full arsenal when it starts (`sv_giant.c`), whatever the loadout.
 
 `hub_loadout` on the server console prints each player's weapons, ammunition and health.
 `tests/coop_loadout_loopback.sh [port]` (default 27963) checks it with a dedicated server and two clients: a
 rocket launcher given on the hub is gone in mission 1, a grenade launcher given in mission 1 survives a death
-there, and mission 2 starts both players on exactly the start loadout with the tools present.
+there, every return to the hub and mission 2 start both players on exactly the start loadout, and the Titan
+duel arms both.
+
+Players cannot hurt each other on the beta server: `Packaging/utw/server.cfg` sets `sv_nofriendlyfire 1`, which
+shields teammates during the progs' own callbacks (`sv_phys.c`) and in the grapple's and platform gun's engine
+damage (`SV_Workshop_Damage`). The engine default is still off.
 
 ## Returning to the hub
 

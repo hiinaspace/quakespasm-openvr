@@ -18,7 +18,7 @@ void SV_Hub_NewMap (void);
 void SV_Hub_PrepareMissionRestart (void);
 void SV_Hub_Frame (void);
 int	 SV_Hub_RunActive (void);		// this level was entered from a hub portal
-void SV_Hub_StartLoadout (void); // after SV_SaveSpawnparms: a portal's level starts everyone on terrain_hub_loadout
+void SV_Hub_StartLoadout (qboolean portal); // after SV_SaveSpawnparms: a portal's level, and the hub after a run, start on terrain_hub_loadout
 void SV_Hub_NewSession (void); // a new server: the mission count starts over
 const char *terrain_hub_name (void); // the terrain_hub cvar: the map a finished cave or flight returns to (empty: none)
 

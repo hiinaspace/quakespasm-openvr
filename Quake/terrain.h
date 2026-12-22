@@ -502,7 +502,7 @@ struct entity_s;
 struct qmodel_s;
 struct aliashdr_s;
 void			 SV_Festive_Init (void);
-void			 SV_Festive_Precache (void); // while a drg* map loads, after its entities spawn
+void			 SV_Festive_Precache (void); // while a drg* map or the boss duel loads, after its entities spawn
 void			 SV_Festive_Frame (void);
 void			 SV_Festive_LoadingSave (void); // a saved game is being loaded over this map
 int				 SV_Festive_ViewModel (struct client_s *client, int *modelindex, float *frame);

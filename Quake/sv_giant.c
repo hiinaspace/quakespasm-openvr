@@ -1070,6 +1070,7 @@ void SV_Giant_PlaceEntities (void)
 		if (Giant_FindFrames ("recoil", &count) != giant.titan_frames[3]+4 || count != 3)
 			Host_Error ("Rebuild the Titan duel poses");
 		Duel_Init ();
+		SV_Festive_Precache (); // the seal lightning gun
 	}
 	else if (giant.finale)
 		Titan_WeakPoints (0);

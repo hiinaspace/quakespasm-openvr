@@ -246,6 +246,10 @@ void SV_Workshop_Damage (edict_t *targ, edict_t *inflictor, edict_t *attacker, f
 	dfunction_t *f = ED_FindFunction ("T_Damage");
 	if (!f || !targ->v.takedamage)
 		return;
+	// the engine's own tools do not pass through the QuakeC callback shield (sv_phys.c)
+	const int t = NUM_FOR_EDICT (targ), a = NUM_FOR_EDICT (attacker);
+	if (sv_nofriendlyfire.value && coop.value && t != a && t >= 1 && t <= svs.maxclients && a >= 1 && a <= svs.maxclients)
+		return;
 	const int self = pr_global_struct->self, other = pr_global_struct->other;
 	G_INT (OFS_PARM0) = EDICT_TO_PROG (targ);
 	G_INT (OFS_PARM1) = EDICT_TO_PROG (inflictor);
