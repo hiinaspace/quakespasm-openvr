@@ -41,6 +41,9 @@ static cvar_t mission_key_wave = {"mission_key_wave", "2", CVAR_NONE};		 // size
 static cvar_t mission_ward_range = {"mission_ward_range", "220", CVAR_NONE};	 // how close the key must come to the warded guardian
 static cvar_t mission_ice_traps = {"mission_ice_traps", "5", CVAR_NONE}; // icicles the drill grows over its arena, dropped by any shot; 0 is none
 static cvar_t mission_worm_bursts = {"mission_worm_bursts", "8", CVAR_NONE};	 // worm attacks to outlast instead of killing it
+static cvar_t mission_clear_hold_time = {"mission_clear_hold_time", "60", CVAR_NONE}; // seconds per big gallery hold in Deep Hold
+static cvar_t mission_extract_hold_time = {"mission_extract_hold_time", "60", CVAR_NONE}; // seconds for extraction defense in Deep Hold
+static cvar_t mission_gather_radius = {"mission_gather_radius", "650", CVAR_NONE}; // how close living crew must gather to start a gallery hold
 
 #define KEY_MODEL	"progs/w_g_key.mdl"
 #define KEY_SOUND	"misc/medkey.wav"
@@ -52,7 +55,10 @@ static cvar_t mission_worm_bursts = {"mission_worm_bursts", "8", CVAR_NONE};	 //
 #define M_SET(v, a, b, c) ((v)[0] = (a), (v)[1] = (b), (v)[2] = (c))
 #define WARD_COLOR	208 // light blue in the Quake palette
 
-static const char *const mission_names[MISSION_COUNT] = {"none", "survey", "vaults", "holdout", "worm"};
+static const char *const mission_names[MISSION_COUNT] = {"none", "survey", "vaults", "holdout", "worm", "clear"};
+
+#define CLEAR_MAX_HOLDS	 3
+#define CLEAR_MAX_GUARDS 16
 
 static struct
 {
@@ -89,6 +95,21 @@ static struct
 	qboolean worm_seen, worm_done, worm_timer;
 	int		 worm_bursts0, worm_bursts_seen;
 	double	 worm_deadline;
+	// clear (Deep Hold: 3 big holdout galleries + quick-clear smaller rooms + furthest-room extraction defense)
+	struct
+	{
+		int room;
+		int ent;
+		int state; // 0 waiting, 1 holding, 2 cleared
+	} holds[CLEAR_MAX_HOLDS];
+	int		 nholds, holds_done, active_hold, last_hold_room;
+	int		 clear_stage; // 0 clearing, 1 final button ready, 2 extract traveling, 3 extract defending, 4 extract open
+	unsigned cleared_mask, hold_mask, discovered_mask;
+	int		 active_room, extract_room;
+	int		 room_guards[TERRAIN_PLAN_ROOMS][CLEAR_MAX_GUARDS];
+	int		 room_nguards[TERRAIN_PLAN_ROOMS];
+	double	 btn_warn_at, melee_check_at;
+	int		 rooms_seq;
 } ms;
 
 static void M_Marks (const int targets[2], int beacon);
@@ -207,6 +228,7 @@ void SV_Mission_NewMap (void)
 {
 	const int type = ms.pending;
 	memset (&ms, 0, sizeof (ms));
+	ms.active_room = ms.extract_room = ms.last_hold_room = ms.active_hold = -1;
 	Obj_NewMap ();
 	if (!strncmp (sv.name, "drg", 3) && strncmp (sv.name, "drgarena", 8))
 		ms.type = type;
@@ -536,8 +558,13 @@ static void Holdout_Traps (const float at[3])
 		M_Note ("ice_traps", va ("%d icicles over the drill", ms.ntraps));
 }
 
+static void Clear_ButtonHit (int hold_idx, edict_t *who);
+static void Clear_StartExtractHold (void);
+
 qboolean SV_Mission_WantsImpacts (void)
 {
+	if (ms.type == MISSION_CLEAR)
+		return (ms.clear_stage == 0 && ms.active_room < 0) || ms.clear_stage == 1 || ms.clear_stage == 2 || ms.ntraps > ms.traps_dropped;
 	return ms.type == MISSION_HOLDOUT && ms.ntraps > ms.traps_dropped;
 }
 
@@ -545,6 +572,34 @@ void SV_Mission_Impact (const float pos[3])
 {
 	if (!SV_Mission_WantsImpacts () || !terrain_active)
 		return;
+	if (ms.type == MISSION_CLEAR)
+	{
+		if ((ms.clear_stage == 0 && ms.active_room < 0) || ms.clear_stage == 1)
+		{
+			for (int h = 0; h < ms.nholds; ++h)
+			{
+				if (ms.holds[h].ent <= 0 || EDICT_NUM (ms.holds[h].ent)->free)
+					continue;
+				edict_t	  *btn = EDICT_NUM (ms.holds[h].ent);
+				const vec3_t ctr = {btn->v.origin[0], btn->v.origin[1], btn->v.origin[2] + 30.0f};
+				if (M_Dist (pos, ctr) <= 96.0f)
+				{
+					Clear_ButtonHit (h, NULL);
+					return;
+				}
+			}
+		}
+		else if (ms.clear_stage == 2 && ms.beacon > 0 && !EDICT_NUM (ms.beacon)->free)
+		{
+			edict_t	  *b = EDICT_NUM (ms.beacon);
+			const vec3_t ctr = {b->v.origin[0], b->v.origin[1], b->v.origin[2] + 32.0f};
+			if (M_Dist (pos, ctr) <= 112.0f)
+			{
+				Clear_StartExtractHold ();
+				return;
+			}
+		}
+	}
 	for (int i = 0; i < ms.ntraps; ++i)
 	{
 		if (ms.trap[i].dropped)
@@ -573,7 +628,7 @@ static void Holdout_Through (const char *why)
 	edict_t *d = EDICT_NUM (ms.drill);
 	d->v.skin = 0;
 	d->v.frame = 0;
-	d->v.effects = EF_DIMLIGHT;
+	d->v.effects = EF_DIMLIGHT | EF_QEX_CANDLELIGHT; // steady green: done
 	M_CenterprintAll ("The drill is through\n\nGet to the extraction beacon.");
 	M_SoundAll (DRILL_SOUND);
 	M_Note ("hold_done", why);
@@ -602,7 +657,7 @@ static void Holdout_Frame (void)
 			ms.hold = 1;
 			ms.hold_last = qcvm->time;
 			d->v.skin = 1;
-			d->v.effects = EF_BRIGHTFIELD | EF_BRIGHTLIGHT;
+			d->v.effects = EF_BRIGHTFIELD | EF_DIMLIGHT; // pulsing yellow (no EF_BRIGHTLIGHT white blowout)
 			M_SoundAll (DRILL_SOUND);
 			M_Note ("hold_started", svs.clients[i].name);
 			Holdout_Traps (d->v.origin);
@@ -788,6 +843,572 @@ static void Worm_Frame (void)
 }
 
 /* ---------------------------------------------------------------------------------------------
+ * Deep Hold (MISSION_CLEAR): 3 big holdout caverns + quick-clear galleries + furthest-room
+ * extraction defense, tied to the connector Christmas lights via //mission_rooms.
+ * ------------------------------------------------------------------------------------------ */
+
+static int Clear_RoomGuardsAlive (int r)
+{
+	if (r < 0 || r >= TERRAIN_PLAN_ROOMS || !terrain_active || !terrain_active->plan || r >= terrain_active->plan->num_rooms)
+		return 0;
+	const terrain_plan_room_t *rm = &terrain_active->plan->rooms[r];
+	const float				   limit = q_max (rm->rx, rm->ry) + 380.0f;
+	int						   alive = 0;
+	for (int i = 0; i < ms.room_nguards[r]; ++i)
+	{
+		const int e = ms.room_guards[r][i];
+		if (e <= 0 || e >= qcvm->num_edicts)
+			continue;
+		edict_t *ed = EDICT_NUM (e);
+		if (ed->free || ed->v.health <= 0)
+			continue;
+		const float dx = ed->v.origin[0] - rm->center[0], dy = ed->v.origin[1] - rm->center[1];
+		if (dx * dx + dy * dy <= limit * limit)
+			++alive;
+	}
+	return alive;
+}
+
+static void Clear_PickFurthestExtract (int from_room, int *out_room, vec3_t out_spot)
+{
+	const terrain_plan_t *plan = terrain_active ? terrain_active->plan : NULL;
+	*out_room = -1;
+	if (!plan || plan->num_rooms <= 0)
+		return;
+	int hop[TERRAIN_PLAN_ROOMS];
+	for (int i = 0; i < TERRAIN_PLAN_ROOMS; ++i)
+		hop[i] = 999;
+	int q[TERRAIN_PLAN_ROOMS], head = 0, tail = 0;
+	if (from_room >= 0 && from_room < plan->num_rooms)
+	{
+		hop[from_room] = 0;
+		q[tail++] = from_room;
+		while (head < tail)
+		{
+			const int u = q[head++];
+			for (int e = 0; e < plan->num_edges; ++e)
+			{
+				const int a = plan->edges[e].a, b = plan->edges[e].b;
+				const int v = (a == u) ? b : (b == u) ? a : -1;
+				if (v >= 0 && v < plan->num_rooms && hop[v] > hop[u] + 1)
+				{
+					hop[v] = hop[u] + 1;
+					q[tail++] = v;
+				}
+			}
+		}
+	}
+	// Tier 0 (preferred): the 3 non-drill gallery caverns (role == 2, not in hold_mask) — spacious fights without repeating a drill room.
+	// Tier 1 (fallback): another big gallery cavern (role == 2, != from_room).
+	// Tier 2 (last resort): any non-pocket room (!= from_room).
+	for (int tier = 0; tier < 3 && *out_room < 0; ++tier)
+	{
+		float best_score = -1e9f;
+		for (int r = 0; r < plan->num_rooms; ++r)
+		{
+			if (r == from_room)
+				continue;
+			const terrain_plan_room_t *rm = &plan->rooms[r];
+			const qboolean			   is_gallery = rm->role == 2;
+			const qboolean			   is_drill = ((ms.hold_mask >> r) & 1u) != 0;
+			if (tier == 0 && (!is_gallery || is_drill))
+				continue;
+			if (tier == 1 && !is_gallery)
+				continue;
+			if (tier == 2 && rm->role == 4)
+				continue;
+			vec3_t spot;
+			if (!SV_Terrain_FindFloorNear (rm->center, 220.0f, spot))
+				continue;
+			const float d = from_room >= 0 ? M_Dist (rm->center, plan->rooms[from_room].center) : 0.0f;
+			const float hscore = hop[r] < 999 ? (float)hop[r] * 900.0f : 0.0f;
+			const float area = rm->rx * rm->ry;
+			const float shaft_pen = (rm->macro == 5) ? -1200.0f : 0.0f; // avoid narrow vertical shafts when a wide gallery exists
+			const float score = hscore + d + area * 0.008f + shaft_pen;
+			if (score > best_score)
+			{
+				best_score = score;
+				*out_room = r;
+				VectorCopy (spot, out_spot);
+			}
+		}
+	}
+}
+
+static void Clear_Activated (int targets[2], int beacon)
+{
+	M_Precache (DRILL_MODEL);
+	M_Precache (BEACON_MODEL);
+	M_PrecacheSound (DRILL_SOUND);
+	M_PrecacheSound (KEY_SOUND);
+	M_PrecacheSound (WARD_SOUND);
+	// Strip highlight from stock targets; all galleries have normal guards here
+	for (int i = 0; i < 2; ++i)
+		if (targets[i] > 0 && targets[i] < qcvm->num_edicts && !EDICT_NUM (targets[i])->free)
+			EDICT_NUM (targets[i])->v.effects = (int)EDICT_NUM (targets[i])->v.effects & ~(EF_BRIGHTFIELD | EF_DIMLIGHT);
+	ms.beacon = beacon;
+	if (beacon > 0 && beacon < qcvm->num_edicts && !EDICT_NUM (beacon)->free)
+	{
+		edict_t *b = EDICT_NUM (beacon);
+		b->v.modelindex = 0; // lift stays hidden until the extraction button calls it
+		b->v.effects = 0;
+		SV_LinkEdict (b, false);
+	}
+	const terrain_plan_t *plan = terrain_active ? terrain_active->plan : NULL;
+	if (!plan || plan->num_rooms <= 0)
+	{
+		// Fallback on non-macro caves: behave like a single hold at targets[1]
+		edict_t *hk = EDICT_NUM (targets[1]);
+		vec3_t	 at = {hk->v.origin[0], hk->v.origin[1], hk->v.origin[2] + hk->v.mins[2]};
+		edict_t *d = M_Marker ("mission_button", DRILL_MODEL, at);
+		d->v.solid = SOLID_BBOX;
+		d->v.takedamage = DAMAGE_NO;
+		d->v.effects = EF_DIMLIGHT;
+		M_SET (d->v.mins, -20, -20, 0);
+		M_SET (d->v.maxs, 20, 20, 60);
+		SV_LinkEdict (d, false);
+		ms.holds[0].room = 0;
+		ms.holds[0].ent = NUM_FOR_EDICT (d);
+		ms.holds[0].state = 0;
+		ms.nholds = 1;
+		ms.hold_mask = 1u;
+		ms.rooms_seq++;
+		return;
+	}
+	int entry_room = 0;
+	for (int r = 0; r < plan->num_rooms; ++r)
+		if (plan->rooms[r].role == 0)
+		{
+			entry_room = r;
+			break;
+		}
+	ms.cleared_mask = 1u << entry_room;
+	ms.discovered_mask = 1u << entry_room;
+
+	// Rank galleries (role == 2) by horizontal floor area, preferring non-shaft (macro != 5) for the 3 big holds
+	int	  cands[TERRAIN_PLAN_ROOMS];
+	float cscore[TERRAIN_PLAN_ROOMS];
+	int	  ncands = 0;
+	for (int r = 0; r < plan->num_rooms; ++r)
+	{
+		if (plan->rooms[r].role != 2)
+			continue;
+		cands[ncands] = r;
+		cscore[ncands] = plan->rooms[r].rx * plan->rooms[r].ry + (plan->rooms[r].macro != 5 ? 200000.0f : 0.0f);
+		++ncands;
+	}
+	for (int a = 0; a < ncands; ++a)
+	{
+		int best = a;
+		for (int b = a + 1; b < ncands; ++b)
+			if (cscore[b] > cscore[best])
+				best = b;
+		if (best != a)
+		{
+			const int	tr = cands[a];
+			const float ts = cscore[a];
+			cands[a] = cands[best];
+			cscore[a] = cscore[best];
+			cands[best] = tr;
+			cscore[best] = ts;
+		}
+	}
+	for (int i = 0; i < ncands && ms.nholds < CLEAR_MAX_HOLDS; ++i)
+	{
+		const int				   r = cands[i];
+		const terrain_plan_room_t *rm = &plan->rooms[r];
+		vec3_t					   spot;
+		if (!SV_Terrain_FindFloorNear (rm->center, 220.0f, spot))
+			continue;
+		spot[2] -= 24.0f; // KarstFloor returns player origin 26u above floor
+		edict_t *d = M_Marker ("mission_button", DRILL_MODEL, spot);
+		d->v.solid = SOLID_BBOX;
+		d->v.takedamage = DAMAGE_NO;
+		d->v.skin = 0;
+		d->v.effects = EF_DIMLIGHT;
+		M_SET (d->v.mins, -20, -20, 0);
+		M_SET (d->v.maxs, 20, 20, 60);
+		SV_LinkEdict (d, false);
+		ms.holds[ms.nholds].room = r;
+		ms.holds[ms.nholds].ent = NUM_FOR_EDICT (d);
+		ms.holds[ms.nholds].state = 0;
+		ms.hold_mask |= 1u << r;
+		++ms.nholds;
+	}
+	// Assign initial placed monsters to their nearest non-entrance room
+	for (int e = svs.maxclients + 1; e < qcvm->num_edicts; ++e)
+	{
+		edict_t *ed = EDICT_NUM (e);
+		if (ed->free || ed->v.health <= 0 || !((int)ed->v.flags & FL_MONSTER))
+			continue;
+		int	  best_r = -1;
+		float best_d = 1e9f;
+		for (int r = 0; r < plan->num_rooms; ++r)
+		{
+			if (r == entry_room)
+				continue;
+			const float d = M_Dist (ed->v.origin, plan->rooms[r].center);
+			if (d < best_d)
+			{
+				best_d = d;
+				best_r = r;
+			}
+		}
+		if (best_r >= 0 && ms.room_nguards[best_r] < CLEAR_MAX_GUARDS)
+			ms.room_guards[best_r][ms.room_nguards[best_r]++] = e;
+	}
+	ms.rooms_seq++;
+	Con_Printf ("mission: clear, %d rooms (%d edges), %d holdout caverns (mask 0x%x), entry %d\n", plan->num_rooms, plan->num_edges, ms.nholds, ms.hold_mask,
+		entry_room);
+}
+
+static void Clear_StartHold (int h, edict_t *btn, double duration, qboolean heavy)
+{
+	const int stages = (int)CLAMP (1.0f, mission_hold_stages.value, 6.0f);
+	ms.hold_left = q_max (5.0, duration);
+	ms.hold_last = qcvm->time;
+	ms.stage = 0;
+	ms.stalled = ms.shown_stalled = false;
+	ms.shown = -1;
+	ms.shown_at = 0;
+	ms.ntraps = ms.traps_dropped = 0;
+	if (h >= 0)
+	{
+		ms.holds[h].state = 1;
+		ms.active_hold = h;
+		ms.active_room = ms.holds[h].room;
+		btn->v.skin = 1;
+		btn->v.effects = EF_BRIGHTFIELD | EF_DIMLIGHT; // pulsing yellow defend status (no EF_BRIGHTLIGHT blowout)
+		Holdout_Traps (btn->v.origin);
+	}
+	else
+	{
+		ms.active_hold = -1;
+		ms.active_room = ms.extract_room;
+	}
+	ms.rooms_seq++;
+	M_SoundAll (DRILL_SOUND);
+	SV_Director_HoldHeavy (heavy);
+	hold_paced = SV_Director_HoldBegin (btn->v.origin);
+	const float size = (heavy ? 1.15f : 0.85f) * q_max (0.0f, mission_hold_waves.value);
+	ms.stage = 1;
+	if (hold_paced)
+		SV_Director_HoldStage (1, stages, q_max (5.0, duration), ms.hold_left, size);
+	else if (size > 0)
+		SV_Director_Beat (heavy ? "extract1" : "clear1", size, 1);
+	ms.next_topup = qcvm->time + q_max (5.0f, mission_hold_topup.value);
+	M_Note (heavy ? "extract_hold_started" : "clear_hold_started", va ("room %d", ms.active_room));
+}
+
+static void Clear_StartExtractHold (void)
+{
+	if (ms.clear_stage != 2 || ms.beacon <= 0 || EDICT_NUM (ms.beacon)->free)
+		return;
+	ms.clear_stage = 3;
+	edict_t *b = EDICT_NUM (ms.beacon);
+	Clear_StartHold (-1, b, q_max (5.0f, mission_extract_hold_time.value), true);
+	M_CenterprintAll ("EXTRACTION DEFENSE!\nHold the lift against heavy resistance!");
+}
+
+static void Clear_ButtonHit (int h, edict_t *who)
+{
+	(void)who;
+	if (ms.type != MISSION_CLEAR || ms.active_room >= 0 || h < 0 || h >= ms.nholds)
+		return;
+	if (ms.clear_stage == 1)
+	{
+		// Final button: pick the furthest room on the graph for extraction and reverse all Christmas lights!
+		int	   ex_room = -1;
+		vec3_t ex_spot = {0};
+		Clear_PickFurthestExtract (ms.last_hold_room, &ex_room, ex_spot);
+		if (ex_room >= 0 && ms.beacon > 0 && !EDICT_NUM (ms.beacon)->free)
+		{
+			edict_t *b = EDICT_NUM (ms.beacon);
+			ex_spot[2] -= 4.0f;
+			VectorCopy (ex_spot, b->v.origin);
+			b->v.model = PR_SetEngineString (BEACON_MODEL);
+			b->v.modelindex = SV_ModelIndex (BEACON_MODEL);
+			b->v.effects = EF_BRIGHTFIELD | EF_DIMLIGHT;
+			b->v.solid = SOLID_NOT;
+			SV_LinkEdict (b, false);
+			ms.extract_room = ex_room;
+		}
+		else if (ms.beacon > 0 && !EDICT_NUM (ms.beacon)->free)
+		{
+			edict_t *b = EDICT_NUM (ms.beacon);
+			b->v.model = PR_SetEngineString (BEACON_MODEL);
+			b->v.modelindex = SV_ModelIndex (BEACON_MODEL);
+			b->v.effects = EF_BRIGHTFIELD | EF_DIMLIGHT;
+			SV_LinkEdict (b, false);
+			ms.extract_room = 0;
+		}
+		for (int i = 0; i < ms.nholds; ++i)
+			if (ms.holds[i].ent > 0 && !EDICT_NUM (ms.holds[i].ent)->free)
+				EDICT_NUM (ms.holds[i].ent)->v.effects = EF_DIMLIGHT | EF_QEX_CANDLELIGHT; // steady green: done
+		ms.clear_stage = 2;
+		ms.rooms_seq++;
+		SV_Director_HoldHeavy (true);
+		SV_Director_Beat ("extract_call", 1.15f, 0);
+		M_SoundAll (WARD_SOUND);
+		M_CenterprintAll ("Extraction lift dispatched to the far cavern!\nFollow the blinking lights back!");
+		M_Note ("extract_called", va ("room %d", ms.extract_room));
+		return;
+	}
+	if (ms.clear_stage != 0 || ms.holds[h].state != 0)
+		return;
+	const int r = ms.holds[h].room;
+	const int alive = Clear_RoomGuardsAlive (r);
+	if (alive > 0)
+	{
+		if (qcvm->time >= ms.btn_warn_at)
+		{
+			ms.btn_warn_at = qcvm->time + 2.0;
+			M_CenterprintAll (va ("Clear the cavern's guards first! (%d left)", alive));
+		}
+		return;
+	}
+	edict_t *btn = EDICT_NUM (ms.holds[h].ent);
+	int		 living = 0, gathered = 0;
+	const float gather_r = q_max (160.0f, mission_gather_radius.value);
+	for (int i = 0; i < svs.maxclients; ++i)
+	{
+		edict_t *pl = M_Player (i);
+		if (!pl)
+			continue;
+		++living;
+		if (M_Dist (pl->v.origin, btn->v.origin) <= gather_r)
+			++gathered;
+	}
+	if (living > 1 && gathered < living)
+	{
+		if (qcvm->time >= ms.btn_warn_at)
+		{
+			ms.btn_warn_at = qcvm->time + 2.0;
+			M_CenterprintAll (va ("Gather the crew by the beacon (%d/%d)\nthen hit it again to start!", gathered, living));
+		}
+		return;
+	}
+	Clear_StartHold (h, btn, q_max (5.0f, mission_clear_hold_time.value), false);
+}
+
+void SV_Mission_MeleeCheck (edict_t *player, const float eye[3], const float forward[3])
+{
+	if (ms.type != MISSION_CLEAR || qcvm->time < ms.melee_check_at)
+		return;
+	const float range = ((int)player->v.weapon == IT_LIGHTNING) ? 550.0f : 112.0f;
+	if ((ms.clear_stage == 0 && ms.active_room < 0) || ms.clear_stage == 1)
+	{
+		for (int h = 0; h < ms.nholds; ++h)
+		{
+			if (ms.holds[h].ent <= 0 || EDICT_NUM (ms.holds[h].ent)->free)
+				continue;
+			edict_t	  *btn = EDICT_NUM (ms.holds[h].ent);
+			const vec3_t ctr = {btn->v.origin[0], btn->v.origin[1], btn->v.origin[2] + 30.0f};
+			vec3_t		 to;
+			VectorSubtract (ctr, eye, to);
+			const float proj = DotProduct (to, forward);
+			if (proj < 0.0f || proj > range)
+				continue;
+			vec3_t closest;
+			VectorMA (eye, proj, forward, closest);
+			if (M_Dist (closest, ctr) <= 52.0f)
+			{
+				ms.melee_check_at = qcvm->time + 0.4;
+				Clear_ButtonHit (h, player);
+				return;
+			}
+		}
+	}
+	else if (ms.clear_stage == 2 && ms.beacon > 0 && !EDICT_NUM (ms.beacon)->free)
+	{
+		edict_t	  *b = EDICT_NUM (ms.beacon);
+		const vec3_t ctr = {b->v.origin[0], b->v.origin[1], b->v.origin[2] + 32.0f};
+		vec3_t		 to;
+		VectorSubtract (ctr, eye, to);
+		const float proj = DotProduct (to, forward);
+		if (proj >= 0.0f && proj <= range)
+		{
+			vec3_t closest;
+			VectorMA (eye, proj, forward, closest);
+			if (M_Dist (closest, ctr) <= 64.0f)
+			{
+				ms.melee_check_at = qcvm->time + 0.4;
+				Clear_StartExtractHold ();
+			}
+		}
+	}
+}
+
+static void Clear_FinishActiveHold (const char *why)
+{
+	if (hold_paced)
+		SV_Director_HoldEnd (why), hold_paced = false;
+	SV_Director_HoldHeavy (false);
+	if (ms.clear_stage == 3)
+	{
+		ms.clear_stage = 4;
+		ms.active_room = -1;
+		ms.hold_left = 0;
+		ms.rooms_seq++;
+		M_SoundAll (WARD_SOUND);
+		M_CenterprintAll ("Extraction lift ready!\nStep onto the lift to escape!");
+		M_Note ("extract_ready", why);
+		return;
+	}
+	const int h = ms.active_hold;
+	if (h < 0 || h >= ms.nholds)
+		return;
+	const int r = ms.holds[h].room;
+	edict_t	 *btn = EDICT_NUM (ms.holds[h].ent);
+	ms.holds[h].state = 2;
+	ms.cleared_mask |= 1u << r;
+	ms.last_hold_room = r;
+	ms.active_room = -1;
+	ms.active_hold = -1;
+	ms.hold_left = 0;
+	++ms.holds_done;
+	ms.rooms_seq++;
+	btn->v.skin = 0;
+	btn->v.frame = 0;
+	SV_Director_DropSupply (btn->v.origin, 2); // reward the hold with tailored ammo backpacks
+	M_SoundAll (DRILL_SOUND);
+	if (ms.holds_done >= ms.nholds)
+	{
+		ms.clear_stage = 1;
+		btn->v.effects = EF_BRIGHTFIELD | EF_DIMLIGHT | EF_QEX_CANDLELIGHT; // pulsing green: ready to call extraction
+		M_CenterprintAll ("All caverns secured!\nHit the green beacon to call extraction!");
+		M_Note ("clear_all_holds_done", va ("%d/%d", ms.holds_done, ms.nholds));
+	}
+	else
+	{
+		btn->v.effects = EF_DIMLIGHT | EF_QEX_CANDLELIGHT; // steady green: done
+		M_CenterprintAll (va ("Cavern secured! (%d/%d)\nFollow the blinking lights to the next cavern.", ms.holds_done, ms.nholds));
+		M_Note ("clear_hold_done", va ("room %d (%d/%d)", r, ms.holds_done, ms.nholds));
+	}
+}
+
+static void Clear_Frame (void)
+{
+	const terrain_plan_t *plan = terrain_active ? terrain_active->plan : NULL;
+	// 1. Track room discovery and auto-clear smaller non-holdout rooms once visited and cleared of initial guards
+	if (plan && plan->num_rooms > 0)
+	{
+		for (int i = 0; i < svs.maxclients; ++i)
+		{
+			edict_t *pl = M_Player (i);
+			if (!pl)
+				continue;
+			for (int r = 0; r < plan->num_rooms; ++r)
+			{
+				if ((ms.discovered_mask >> r) & 1u)
+					continue;
+				const terrain_plan_room_t *rm = &plan->rooms[r];
+				const float				   dx = pl->v.origin[0] - rm->center[0], dy = pl->v.origin[1] - rm->center[1];
+				const float				   rad = q_max (rm->rx, rm->ry) + 140.0f;
+				if (dx * dx + dy * dy <= rad * rad && pl->v.origin[2] >= rm->center[2] - 96.0f && pl->v.origin[2] <= rm->center[2] + rm->h + 96.0f)
+					ms.discovered_mask |= 1u << r;
+			}
+		}
+		for (int r = 0; r < plan->num_rooms; ++r)
+		{
+			if (((ms.cleared_mask >> r) & 1u) || ((ms.hold_mask >> r) & 1u) || !((ms.discovered_mask >> r) & 1u))
+				continue;
+			if (Clear_RoomGuardsAlive (r) == 0)
+			{
+				ms.cleared_mask |= 1u << r;
+				ms.rooms_seq++;
+				M_SoundAll (KEY_SOUND);
+				M_Note ("room_cleared", va ("room %d (%s)", r, plan->rooms[r].name));
+				if (plan->rooms[r].role == 2 && ms.active_room < 0 && ms.clear_stage == 0)
+					M_CenterprintAll ("Passage secured!\nLights updated - follow the blinking path.");
+			}
+		}
+	}
+	// 2. Extraction travel: start extraction defense when any living player approaches the lift
+	if (ms.clear_stage == 2 && ms.beacon > 0 && !EDICT_NUM (ms.beacon)->free)
+	{
+		edict_t *b = EDICT_NUM (ms.beacon);
+		for (int i = 0; i < svs.maxclients; ++i)
+		{
+			edict_t *pl = M_Player (i);
+			if (pl && M_Dist (pl->v.origin, b->v.origin) <= 520.0f)
+			{
+				Clear_StartExtractHold ();
+				break;
+			}
+		}
+	}
+	// 3. Active holdout tick (big gallery hold or extraction defense)
+	if (ms.active_room < 0)
+		return;
+	const qboolean extract_hold = (ms.clear_stage == 3);
+	edict_t		  *anchor = extract_hold ? EDICT_NUM (ms.beacon) : (ms.active_hold >= 0 ? EDICT_NUM (ms.holds[ms.active_hold].ent) : NULL);
+	if (!anchor || anchor->free)
+		return;
+	int near = 0;
+	for (int i = 0; i < svs.maxclients; ++i)
+	{
+		edict_t *pl = M_Player (i);
+		if (pl && M_Dist (pl->v.origin, anchor->v.origin) <= q_max (mission_hold_radius.value, 750.0f))
+			++near;
+	}
+	const int	 stages = (int)CLAMP (1.0f, mission_hold_stages.value, 6.0f);
+	const double total = q_max (5.0f, extract_hold ? mission_extract_hold_time.value : mission_clear_hold_time.value);
+	const double dt = qcvm->time - ms.hold_last;
+	ms.hold_last = qcvm->time;
+	if (hold_paced)
+		SV_Director_HoldTick (near ? dt : 0.0, ms.hold_left - (near ? dt : 0.0));
+	if (!near)
+	{
+		if (!ms.stalled)
+		{
+			ms.stalled = true;
+			M_Note ("hold_stalled", NULL);
+		}
+	}
+	else
+	{
+		if (ms.stalled)
+			M_Note ("hold_resumed", NULL);
+		ms.stalled = false;
+		ms.hold_left -= dt;
+	}
+	if (!extract_hold)
+	{
+		anchor->v.skin = ms.stalled ? 2 : 1;
+		anchor->v.frame = ms.stalled ? 0 : 1 + ((int)(qcvm->time * 4.0) & 1);
+	}
+	if (ms.hold_left <= 0.0)
+	{
+		Clear_FinishActiveHold ("timer");
+		return;
+	}
+	const int stage = 1 + (int)((total - ms.hold_left) / (total / stages));
+	if (stage > ms.stage && stage <= stages)
+	{
+		ms.stage = stage;
+		const float size = ((extract_hold ? 1.15f : 0.85f) + 0.45f * (float)(stage - 1)) * q_max (0.0f, mission_hold_waves.value);
+		if (hold_paced)
+			SV_Director_HoldStage (stage, stages, total, ms.hold_left, size);
+		else if (size > 0)
+			SV_Director_Beat (va ("%s%d", extract_hold ? "extract" : "clear", stage), size, 1);
+		ms.next_topup = qcvm->time + q_max (5.0f, mission_hold_topup.value);
+		M_Note ("hold_stage", va ("%d of %d", stage, stages));
+	}
+	const int left = (int)ceil (ms.hold_left);
+	if (left != ms.shown || ms.stalled != ms.shown_stalled || (ms.stalled && qcvm->time - ms.shown_at >= 3.0))
+	{
+		ms.shown = left;
+		ms.shown_stalled = ms.stalled;
+		ms.shown_at = qcvm->time;
+		const char *title = extract_hold ? "EXTRACTION DEFENSE" : "CAVERN HOLD";
+		M_CenterprintAll (ms.stalled ? va ("%s PAUSED  %d:%02d\n\nReturn to the %s!", title, left / 60, left % 60, extract_hold ? "lift" : "beacon") :
+			va ("%s  %d:%02d\nWave %d of %d%s%s", title, left / 60, left % 60, ms.stage, stages,
+				hold_paced && *SV_Director_HoldWarning () ? "\n" : "", hold_paced ? SV_Director_HoldWarning () : ""));
+	}
+}
+
+/* ---------------------------------------------------------------------------------------------
  * Hooks
  * ------------------------------------------------------------------------------------------ */
 
@@ -823,6 +1444,8 @@ void SV_Mission_KarstActivated (int targets[2], int beacon)
 		Vaults_Activated (targets);
 	else if (ms.type == MISSION_HOLDOUT)
 		Holdout_Activated (targets);
+	else if (ms.type == MISSION_CLEAR)
+		Clear_Activated (targets, beacon);
 	M_Marks (targets, beacon);
 }
 
@@ -830,6 +1453,8 @@ unsigned SV_Mission_Gate (unsigned dead)
 {
 	if (ms.type == MISSION_HOLDOUT)
 		return ms.hold == 2 ? 3u : 0u; // the drill, not the targets, opens extraction
+	if (ms.type == MISSION_CLEAR)
+		return ms.clear_stage == 4 ? 3u : 0u; // extraction opens only after the extraction defense completes
 	return dead;
 }
 
@@ -859,6 +1484,18 @@ const char *SV_Mission_Message (unsigned dead, qboolean near)
 			return "Extraction locked\nStart the drill and hold the area first.";
 		return "Drill Holdout\nFind the glowing relay in the galleries and stand by it.\nHold the area until the drill is through.";
 	}
+	if (ms.type == MISSION_CLEAR)
+	{
+		if ((dead & 3) == 3)
+			return "Extraction lift ready\nStep onto the lift to escape.";
+		if (ms.clear_stage == 3)
+			return "Extraction Defense\nHold the lift until the timer finishes.";
+		if (ms.clear_stage == 2)
+			return "Extraction Called\nFollow the blinking lights to the far cavern lift.";
+		if (ms.clear_stage == 1)
+			return "All caverns secured\nHit the beacon button to call extraction.";
+		return "Deep Hold\nFollow the blinking lights into uncleared caverns.\nClear guards, gather by the beacon, and hit it to start the hold.";
+	}
 	return NULL;
 }
 
@@ -883,6 +1520,8 @@ void SV_Mission_Frame (void)
 		Holdout_Frame ();
 	else if (ms.type == MISSION_WORM)
 		Worm_Frame ();
+	else if (ms.type == MISSION_CLEAR)
+		Clear_Frame ();
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -901,6 +1540,7 @@ static struct
 	{
 		qboolean live;
 		int		 seq;
+		int		 rooms_seq;
 		double	 at;
 	} sent[MAX_SCOREBOARD];
 } obj;
@@ -961,7 +1601,8 @@ static void Obj_Build (obj_snapshot_t *o)
 		SV_Hub_Objective (o); // the hub, or nothing (kind none)
 		return;
 	}
-	o->kind = type == MISSION_VAULTS ? OBJ_KIND_VAULTS : type == MISSION_HOLDOUT ? OBJ_KIND_HOLDOUT : type == MISSION_WORM ? OBJ_KIND_WORM : OBJ_KIND_SURVEY;
+	o->kind = type == MISSION_VAULTS ? OBJ_KIND_VAULTS : type == MISSION_HOLDOUT ? OBJ_KIND_HOLDOUT : type == MISSION_WORM ? OBJ_KIND_WORM :
+			  type == MISSION_CLEAR ? OBJ_KIND_CLEAR : OBJ_KIND_SURVEY;
 	if (SV_Terrain_KarstComplete ())
 	{
 		o->phase = OBJ_PHASE_DONE;
@@ -992,6 +1633,68 @@ static void Obj_Build (obj_snapshot_t *o)
 			o->total = q_max (1, (int)mission_worm_bursts.value);
 			q_snprintf (o->action, sizeof (o->action), "Kill the worm or outlast it - %d/%d", o->count, o->total);
 		}
+		return;
+	}
+	if (type == MISSION_CLEAR)
+	{
+		const int stages = (int)CLAMP (1.0f, mission_hold_stages.value, 6.0f);
+		if (ms.clear_stage == 4)
+		{
+			o->phase = OBJ_PHASE_EXTRACT;
+			q_strlcpy (o->action, "Step onto the extraction lift", sizeof (o->action));
+			Obj_EdictTarget (o, OBJ_TARGET_EXTRACT, ms.beacon);
+			return;
+		}
+		if (ms.clear_stage == 3)
+		{
+			o->phase = OBJ_PHASE_CLEAR_EXTRACT_DEFEND;
+			o->timer = (int)ceil (ms.hold_left);
+			o->count = ms.stage;
+			o->total = stages;
+			Obj_Clock (clock, sizeof (clock), o->timer);
+			Obj_EdictTarget (o, OBJ_TARGET_EXTRACT, ms.beacon);
+			q_snprintf (o->action, sizeof (o->action), ms.stalled ? "Paused - return to the lift - %s" : "Defend extraction - %s - wave %d/%d", clock, ms.stage,
+				stages);
+			return;
+		}
+		if (ms.clear_stage == 2)
+		{
+			o->phase = OBJ_PHASE_EXTRACT;
+			q_strlcpy (o->action, "Follow the lights to extraction", sizeof (o->action));
+			Obj_EdictTarget (o, OBJ_TARGET_EXTRACT, ms.beacon);
+			return;
+		}
+		if (ms.clear_stage == 1)
+		{
+			o->phase = OBJ_PHASE_CLEAR_FINAL_BTN;
+			o->count = ms.holds_done;
+			o->total = ms.nholds;
+			q_strlcpy (o->action, "Hit the beacon button to call extraction", sizeof (o->action));
+			for (int h = 0; h < ms.nholds; ++h)
+				if (ms.holds[h].room == ms.last_hold_room)
+					Obj_EdictTarget (o, OBJ_TARGET_DRILL, ms.holds[h].ent);
+			return;
+		}
+		if (ms.active_room >= 0 && ms.active_hold >= 0)
+		{
+			o->phase = ms.stalled ? OBJ_PHASE_CLEAR_HOLD_STALLED : OBJ_PHASE_CLEAR_HOLD;
+			o->timer = (int)ceil (ms.hold_left);
+			o->count = ms.stage;
+			o->total = stages;
+			Obj_Clock (clock, sizeof (clock), o->timer);
+			Obj_EdictTarget (o, OBJ_TARGET_DRILL, ms.holds[ms.active_hold].ent);
+			q_snprintf (o->action, sizeof (o->action), ms.stalled ? "Paused - return to the beacon - %s" : "Hold the cavern - %s - wave %d/%d", clock,
+				ms.stage, stages);
+			return;
+		}
+		// Exploration phase: do NOT wallhack unvisited rooms; only show discovered unheld beacons
+		o->phase = OBJ_PHASE_CLEAR_EXPLORE;
+		o->count = ms.holds_done;
+		o->total = ms.nholds;
+		for (int h = 0; h < ms.nholds; ++h)
+			if (ms.holds[h].state == 0 && ((ms.discovered_mask >> ms.holds[h].room) & 1u))
+				Obj_EdictTarget (o, OBJ_TARGET_DRILL, ms.holds[h].ent);
+		q_snprintf (o->action, sizeof (o->action), "Follow the lights - hold caverns %d/%d", ms.holds_done, ms.nholds);
 		return;
 	}
 	if ((dead & 3) == 3)
@@ -1152,6 +1855,23 @@ void SV_Objective_SendToClient (client_t *client)
 	{
 		obj.sent[slot].live = true;
 		obj.sent[slot].seq = 0; // a new or returning client gets the snapshot now
+		obj.sent[slot].rooms_seq = -1;
+	}
+	// Sync //mission_rooms for Deep Hold (hallway Christmas lights + cleared room lights)
+	if (ms.type == MISSION_CLEAR && obj.sent[slot].rooms_seq != ms.rooms_seq)
+	{
+		const int guide = (ms.clear_stage == 1) ? ms.last_hold_room : -1;
+		char	  rcmd[128];
+		q_snprintf (rcmd, sizeof (rcmd), "//mission_rooms %d %u %u %d %d %d\n", obj.generation, ms.cleared_mask, ms.hold_mask, ms.active_room,
+			ms.extract_room, guide);
+		sizebuf_t *rmsg = &client->message;
+		if (!rmsg->overflowed && rmsg->cursize + (int)strlen (rcmd) + 2 <= rmsg->maxsize / 2)
+		{
+			MSG_WriteByte (rmsg, svc_stufftext);
+			MSG_WriteString (rmsg, rcmd);
+			if (!rmsg->overflowed)
+				obj.sent[slot].rooms_seq = ms.rooms_seq;
+		}
 	}
 	if (obj.sent[slot].seq == obj.cur.seq && realtime - obj.sent[slot].at < OBJ_HEARTBEAT)
 		return;
@@ -1212,6 +1932,9 @@ static void Mission_Status_f (void)
 		const int alive = SV_Terrain_WormStatus (&bursts, &hunts);
 		Con_Printf (" worm %s bursts %d hunts %d objective %s", alive ? "alive" : ms.worm_seen ? "dead" : "not seen", bursts, hunts, ms.worm_done ? "done" : "open");
 	}
+	else if (ms.type == MISSION_CLEAR)
+		Con_Printf (" stage %d holds %d/%d cleared 0x%x hold_mask 0x%x active %d extract %d left %.0f", ms.clear_stage, ms.holds_done, ms.nholds,
+			ms.cleared_mask, ms.hold_mask, ms.active_room, ms.extract_room, ms.hold_left);
 	Con_Printf ("\n");
 	Con_Printf ("objective: gen %d seq %d kind %d phase %d count %d/%d timer %d carrier %d targets %d \"%s\"\n", obj.cur.generation, obj.cur.seq, obj.cur.kind,
 		obj.cur.phase, obj.cur.count, obj.cur.total, obj.cur.timer, obj.cur.carrier, obj.cur.num_targets, obj.cur.action);
@@ -1239,16 +1962,124 @@ static void Mission_Key_f (void)
 	PR_SwitchQCVM (NULL);
 }
 
-// holdout_finish: the drill is through now
+// holdout_finish: the drill or active Deep Hold defense is through now
 static void Holdout_Finish_f (void)
 {
-	if (!sv.active || ms.type != MISSION_HOLDOUT || ms.hold == 2)
+	if (!sv.active)
+		return;
+	if (ms.type == MISSION_CLEAR && ms.active_room >= 0)
+	{
+		PR_SwitchQCVM (&sv.qcvm);
+		Clear_FinishActiveHold ("holdout_finish");
+		PR_SwitchQCVM (NULL);
+		return;
+	}
+	if (ms.type != MISSION_HOLDOUT || ms.hold == 2)
 	{
 		Con_Printf ("holdout_finish: no drill running\n");
 		return;
 	}
 	PR_SwitchQCVM (&sv.qcvm);
 	Holdout_Through ("holdout_finish");
+	PR_SwitchQCVM (NULL);
+}
+
+// mission_button [idx]: hits a Deep Hold beacon button (default: nearest/next unheld, or final button)
+static void Mission_Button_f (void)
+{
+	if (!sv.active || ms.type != MISSION_CLEAR)
+	{
+		Con_Printf ("mission_button: no Deep Hold mission\n");
+		return;
+	}
+	PR_SwitchQCVM (&sv.qcvm);
+	if (ms.clear_stage == 2)
+		Clear_StartExtractHold ();
+	else if (ms.clear_stage == 1)
+		Clear_ButtonHit (0, NULL);
+	else
+	{
+		int h = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) : -1;
+		if (h < 0 || h >= ms.nholds)
+		{
+			edict_t *pl = M_FirstPlayer (NULL);
+			float	 best = 1e9f;
+			for (int i = 0; i < ms.nholds; ++i)
+			{
+				if (ms.holds[i].state != 0 || ms.holds[i].ent <= 0)
+					continue;
+				const float d = pl ? M_Dist (pl->v.origin, EDICT_NUM (ms.holds[i].ent)->v.origin) : (float)i;
+				if (d < best)
+					best = d, h = i;
+			}
+		}
+		if (h >= 0 && h < ms.nholds)
+			Clear_ButtonHit (h, NULL);
+	}
+	PR_SwitchQCVM (NULL);
+}
+
+// mission_gather: teleports all living players beside the first living player (test helper)
+static void Mission_Gather_f (void)
+{
+	if (!sv.active)
+		return;
+	PR_SwitchQCVM (&sv.qcvm);
+	int		 first = -1;
+	edict_t *lead = M_FirstPlayer (&first);
+	if (lead)
+	{
+		for (int i = 0; i < svs.maxclients; ++i)
+		{
+			if (i == first)
+				continue;
+			edict_t *pl = M_Player (i);
+			if (!pl)
+				continue;
+			vec3_t p = {lead->v.origin[0] + 40.0f * (float)(i + 1), lead->v.origin[1], lead->v.origin[2] + 8.0f};
+			trace_t tr = SV_Move (p, pl->v.mins, pl->v.maxs, p, MOVE_NOMONSTERS, pl);
+			if (tr.startsolid || tr.allsolid)
+				VectorCopy (lead->v.origin, p);
+			VectorCopy (p, pl->v.origin);
+			VectorCopy (vec3_origin, pl->v.velocity);
+			SV_LinkEdict (pl, false);
+		}
+		Con_Printf ("mission_gather: gathered crew at %.0f %.0f %.0f\n", lead->v.origin[0], lead->v.origin[1], lead->v.origin[2]);
+	}
+	PR_SwitchQCVM (NULL);
+}
+
+// mission_clear_guards [room]: kills initial guards assigned to the active/nearest hold room (test helper)
+static void Mission_ClearGuards_f (void)
+{
+	if (!sv.active || ms.type != MISSION_CLEAR)
+		return;
+	PR_SwitchQCVM (&sv.qcvm);
+	int r = Cmd_Argc () > 1 ? atoi (Cmd_Argv (1)) : -1;
+	if (r < 0 && terrain_active && terrain_active->plan)
+	{
+		edict_t *pl = M_FirstPlayer (NULL);
+		float	 best = 1e9f;
+		for (int i = 0; i < terrain_active->plan->num_rooms; ++i)
+			if (pl && M_Dist (pl->v.origin, terrain_active->plan->rooms[i].center) < best)
+				best = M_Dist (pl->v.origin, terrain_active->plan->rooms[i].center), r = i;
+	}
+	int killed = 0;
+	if (r >= 0 && r < TERRAIN_PLAN_ROOMS)
+		for (int i = 0; i < ms.room_nguards[r]; ++i)
+		{
+			edict_t *ed = EDICT_NUM (ms.room_guards[r][i]);
+			if (!ed->free && ed->v.health > 0)
+			{
+				ed->v.health = 0;
+				ed->v.deadflag = DEAD_DEAD;
+				ed->v.solid = SOLID_NOT;
+				ed->v.takedamage = DAMAGE_NO;
+				SV_LinkEdict (ed, false);
+				++killed;
+			}
+		}
+	Con_Printf ("mission_clear_guards: cleared %d guards in room %d\n", killed, r);
 	PR_SwitchQCVM (NULL);
 }
 
@@ -1299,6 +2130,30 @@ static void Mission_Goto_f (void)
 		e = ms.pump;
 	if (!strcmp (what, "cache"))
 		e = ms.cache;
+	if (!strncmp (what, "hold", 4) && what[4] >= '0' && what[4] <= '2')
+	{
+		const int idx = what[4] - '0';
+		if (idx < ms.nholds)
+			e = ms.holds[idx].ent;
+	}
+	if (!strcmp (what, "small") && terrain_active && terrain_active->plan)
+	{
+		edict_t *pl = M_FirstPlayer (NULL);
+		for (int r = 0; r < terrain_active->plan->num_rooms && pl; ++r)
+			if (terrain_active->plan->rooms[r].role == 2 && !((ms.hold_mask >> r) & 1u) && !((ms.cleared_mask >> r) & 1u))
+			{
+				vec3_t spot;
+				if (SV_Terrain_FindFloorNear (terrain_active->plan->rooms[r].center, 200.0f, spot))
+				{
+					VectorCopy (spot, pl->v.origin);
+					VectorCopy (vec3_origin, pl->v.velocity);
+					SV_LinkEdict (pl, false);
+					Con_Printf ("mission_goto: small room %d at %.0f %.0f %.0f\n", r, spot[0], spot[1], spot[2]);
+				}
+				PR_SwitchQCVM (NULL);
+				return;
+			}
+	}
 	if (!strcmp (what, "beacon") && !e)
 		SV_Terrain_KarstState (NULL, NULL, &e);
 	edict_t *pl = M_FirstPlayer (NULL);
@@ -1360,10 +2215,16 @@ void SV_Mission_Init (void)
 	Cvar_RegisterVariable (&mission_ward_range);
 	Cvar_RegisterVariable (&mission_worm_bursts);
 	Cvar_RegisterVariable (&mission_ice_traps);
+	Cvar_RegisterVariable (&mission_clear_hold_time);
+	Cvar_RegisterVariable (&mission_extract_hold_time);
+	Cvar_RegisterVariable (&mission_gather_radius);
 	Cmd_AddCommand ("mission_status", Mission_Status_f);
 	Cmd_AddCommand ("mission_key", Mission_Key_f);
 	Cmd_AddCommand ("mission_goto", Mission_Goto_f);
 	Cmd_AddCommand ("holdout_finish", Holdout_Finish_f);
+	Cmd_AddCommand ("mission_button", Mission_Button_f);
+	Cmd_AddCommand ("mission_gather", Mission_Gather_f);
+	Cmd_AddCommand ("mission_clear_guards", Mission_ClearGuards_f);
 	Cmd_AddCommand ("worm_kill", Worm_Kill_f);
 	Cmd_AddCommand ("mission_trap", Mission_Trap_f);
 }

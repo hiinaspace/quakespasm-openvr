@@ -7707,7 +7707,7 @@ static void LabRecordRoom (terrain_t *t, const gcave_t *c, int idx)
 static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 {
 	const int turn = c->P.turn;
-	t->plan->count = t->plan->num_chords = t->plan->num_rooms = 0;
+	t->plan->count = t->plan->num_chords = t->plan->num_rooms = t->plan->num_edges = 0;
 	t->plan->macro_mode = c->P.macro_mode;
 	memset (t->plan->macro_rooms, 0, sizeof (t->plan->macro_rooms));
 	memset (t->plan->macro_tunnels, 0, sizeof (t->plan->macro_tunnels));
@@ -7747,9 +7747,34 @@ static void LabPlan (terrain_t *t, const gcave_t *c, const gtunnel_t *tunnels)
 	for (int i = 0; i < c->m.nedges; ++i)
 	{
 		const gtunnel_t *tn = &tunnels[i];
+		const gedge_t	*ge = &c->m.edges[i];
 		if (tn->path.n >= 2)
 			LabChord (t, turn, tn->path.p[0], tn->path.p[tn->path.n-1]);
-		const uint32_t color = c->m.edges[i].kind == E_MAIN ? 0xffbd44ffu : 0xe594ffffu;
+		if (t->plan->num_edges < TERRAIN_PLAN_EDGES && ge->a >= 0 && ge->a < t->plan->num_rooms && ge->b >= 0 && ge->b < t->plan->num_rooms)
+		{
+			terrain_plan_edge_t *pe = &t->plan->edges[t->plan->num_edges++];
+			pe->a = ge->a;
+			pe->b = ge->b;
+			pe->kind = ge->kind;
+			if (tn->path.n >= 2)
+			{
+				const int want = tn->path.n < TERRAIN_PLAN_EDGE_PTS ? tn->path.n : TERRAIN_PLAN_EDGE_PTS;
+				pe->npts = want;
+				for (int k = 0; k < want; ++k)
+				{
+					const int idx = (want == 1) ? 0 : (k * (tn->path.n - 1)) / (want - 1);
+					LabWorldPt (t, turn, tn->path.p[idx][0], tn->path.p[idx][1], tn->path.p[idx][2], pe->pts[k]);
+				}
+			}
+			else
+			{
+				const gnode_t *na = &c->m.nodes[ge->a], *nb = &c->m.nodes[ge->b];
+				pe->npts = 2;
+				LabWorldPt (t, turn, na->x, na->y, na->z0 + 64.0, pe->pts[0]);
+				LabWorldPt (t, turn, nb->x, nb->y, nb->z0 + 64.0, pe->pts[1]);
+			}
+		}
+		const uint32_t color = ge->kind == E_MAIN ? 0xffbd44ffu : 0xe594ffffu;
 		for (int j = 0; j < tn->spines.n; ++j)
 			LabLine (t, turn, tn->spines.s[j], tn->spines.s[j] + 3, color, 1);
 	}

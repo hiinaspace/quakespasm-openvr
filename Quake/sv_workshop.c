@@ -100,6 +100,7 @@ static cvar_t workshop_grapple_range = {"workshop_grapple_range", "1600", CVAR_N
 static cvar_t workshop_lava = {"workshop_lava", "0", CVAR_NONE};			   // 1 offers the lava sprayer at all (off for the friends' missions)
 static cvar_t workshop_grapple_damage = {"workshop_grapple_damage", "0", CVAR_NONE};   // damage when the hook hits a monster (0: the grapple is not a weapon)
 static cvar_t workshop_grapple_rethrow = {"workshop_grapple_rethrow", "0.5", CVAR_NONE}; // seconds after a monster hit before fire throws the hook again
+static cvar_t workshop_grapple_cooldown = {"workshop_grapple_cooldown", "3.5", CVAR_NONE}; // seconds after a cave grapple pull releases before it can fire again (0 off; boss duel stays unlimited)
 static cvar_t workshop_grapple_mantle = {"workshop_grapple_mantle", "1", CVAR_NONE}; // climb over the lip the hook caught (the duel arena; caves keep the jump vault)
 static cvar_t workshop_lava_coop = {"workshop_lava_coop", "0", CVAR_NONE};	   // 1 offers the lava sprayer on dedicated and multi-slot servers (remote clients cannot see its particles)
 static cvar_t workshop_lava_drain = {"workshop_lava_drain", "12", CVAR_NONE};	   // tank percent used per second of spraying
@@ -122,7 +123,9 @@ typedef struct
 	int		 tool;
 	int		 clip, reserve;
 	double	 next_fire, reload_until, regen_at;
-	double	 hook_rethrow_at; // no new throw before this time (after the hook hit a monster)
+	double	 hook_rethrow_at; // no new throw before this time (after a monster hit or cave pull cooldown)
+	qboolean hook_cd_armed;	  // play the ready click once hook_rethrow_at passes
+	qboolean hook_cd_dry;	  // already clicked on this trigger pull while recharging
 	double	 fire_frame_until;
 	edict_t *hook;
 	int		 hook_state; // 0 none, 1 flying, 2 holding
@@ -526,6 +529,13 @@ GRAPPLE
 
 static void Grapple_Release (ws_player_t *p)
 {
+	if (p->hook_state == 2 && terrain_active && !SV_Giant_Duel () && workshop_grapple_cooldown.value > 0.0f)
+	{
+		const double ready = qcvm->time + (double)workshop_grapple_cooldown.value;
+		if (ready > p->hook_rethrow_at)
+			p->hook_rethrow_at = ready;
+		p->hook_cd_armed = true;
+	}
 	if (p->hook && !p->hook->free)
 		ED_Free (p->hook);
 	p->hook = NULL;
@@ -951,6 +961,13 @@ void SV_Workshop_PlayerFrame (edict_t *ent, int num)
 			p->lava_dry = false;
 	}
 
+	if (p->hook_cd_armed && qcvm->time >= p->hook_rethrow_at)
+	{
+		p->hook_cd_armed = false;
+		if (!ent->free && ent->v.health > 0 && p->tool == TOOL_GRAPPLE)
+			SV_StartSound (ent, NULL, CHAN_ITEM, "weapons/lock4.wav", 95, ATTN_NORM);
+	}
+
 	if (ent->free || ent->v.health <= 0)
 		WS_SetTool (ent, p, TOOL_NONE);
 	else if (p->hook_state == 2)
@@ -1058,8 +1075,15 @@ void SV_Workshop_PreThink (edict_t *ent)
 	}
 	else if (p->tool == TOOL_GRAPPLE)
 	{
+		if (!attack)
+			p->hook_cd_dry = false;
 		if (attack && !p->hook_spent && !p->mantle && !p->hook_state && qcvm->time >= p->hook_rethrow_at)
 			Grapple_Throw (ent, num, p);
+		else if (attack && !p->hook_spent && !p->mantle && !p->hook_state && p->hook_cd_armed && !p->hook_cd_dry && qcvm->time < p->hook_rethrow_at)
+		{
+			p->hook_cd_dry = true;
+			SV_StartSound (ent, NULL, CHAN_WEAPON, "weapons/tink1.wav", 90, ATTN_NORM);
+		}
 		else if (!attack && p->hook_state)
 			Grapple_LetGo (ent, p);
 		if (p->hook_state == 2)
@@ -1379,6 +1403,7 @@ void SV_Workshop_Init (void)
 	Cvar_RegisterVariable (&workshop_grapple_damage);
 	Cvar_RegisterVariable (&workshop_grapple_mantle);
 	Cvar_RegisterVariable (&workshop_grapple_rethrow);
+	Cvar_RegisterVariable (&workshop_grapple_cooldown);
 	Cvar_RegisterVariable (&workshop_lava_coop);
 	Cvar_RegisterVariable (&workshop_lava_drain);
 	Cvar_RegisterVariable (&workshop_lava_refill);

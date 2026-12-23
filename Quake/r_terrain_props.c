@@ -10,17 +10,21 @@
  */
 #include "quakedef.h"
 #include "r_terrain_style.h"
+#include "objective.h"
 
 entity_t *CL_NewTempEntity (void); // cl_tent.c
 
 #define MAX_TERRAIN_PROPS	 160
 #define MAX_TERRAIN_STRINGS	 40
 #define MAX_STRING_BULBS	 28
-#define MAX_TERRAIN_GLOWS	 48
-#define MAX_TERRAIN_CRYSTALS 64
+#define MAX_TERRAIN_GLOWS	 96
+#define MAX_TERRAIN_DLIGHTS	 20 // keep CPU per-chunk relighting fast and leave ample MAX_DLIGHTS (64) headroom for flares and combat
+#define MAX_TERRAIN_CRYSTALS 192
 #define MAX_TERRAIN_CABLES	 24
 #define MAX_CABLE_PTS		 9
 #define MAX_CABLE_BULBS		 16
+#define MAX_NAV_STRINGS		 TERRAIN_PLAN_EDGES
+#define MAX_NAV_BULBS		 48
 #define CRYSTAL_SHARDS		 5
 #define CRYSTAL_SHARD_VERTS	 54
 #define TERRAIN_LIGHT_KEY	 0x7e770000
@@ -59,18 +63,35 @@ typedef struct
 	float  flicker;
 	vec3_t	 anchor;
 	qboolean has_anchor, kit_anchored, active;
+	int		 room;	   // -1 always on, >= 0 only when room is cleared/holding (mission_rooms)
+	int		 priority; // higher gets a distance bonus when capping active dlights
 } terrain_glow_t;
 
-// A cluster of faceted shards jutting from a surface (macro caves): cold ice crystals, or dark volcanic talus.
+// A cluster of faceted shards jutting from a surface (macro caves): cold ice crystals, subtle roof crystals, or dark volcanic talus.
 typedef struct
 {
 	vec3_t	 origin, normal;
 	float	 size;
 	uint32_t seed;
-	qboolean dark;
+	qboolean dark, ceiling;
 	vec3_t	 anchor;
 	qboolean kit_anchored, active;
 } terrain_crystal_t;
+
+// Hallway connector Christmas lights between two macro rooms (emissive only, zero dlights).
+typedef struct
+{
+	int		 a, b; // rooms[] indices
+	int		 npts, nbulbs;
+	vec3_t	 pts[TERRAIN_PLAN_EDGE_PTS];
+	vec3_t	 anchors[TERRAIN_PLAN_EDGE_PTS];
+	qboolean anchored[TERRAIN_PLAN_EDGE_PTS];
+	qboolean alive[TERRAIN_PLAN_EDGE_PTS];
+	vec3_t	 bulbs[MAX_NAV_BULBS];
+	byte	 colors[MAX_NAV_BULBS];
+	byte	 seg[MAX_NAV_BULBS];
+	qboolean active;
+} terrain_nav_string_t;
 
 // A dark conduit run along a ceiling or wall to a doorway frame, with an amber marker bulb every ~96 units.
 typedef struct
@@ -90,6 +111,8 @@ static terrain_crystal_t terrain_crystals[MAX_TERRAIN_CRYSTALS];
 static int				 terrain_num_crystals;
 static terrain_cable_t	 terrain_cables[MAX_TERRAIN_CABLES];
 static int				 terrain_num_cables;
+static terrain_nav_string_t terrain_nav_strings[MAX_NAV_STRINGS];
+static int				 terrain_num_nav_strings;
 static const terrain_t *terrain_props_for;
 
 // Prayer-flag cloth (monastery crimson, ochre gold, glacier cyan, weathered cream), as 0..255 colour; the terrain pass halves light, so 0.5 is full
@@ -210,6 +233,8 @@ static void AddGlow (const vec3_t origin, float radius, float r, float g, float 
 	gl->flicker = flicker;
 	gl->has_anchor = gl->kit_anchored = false;
 	gl->active = true;
+	gl->room = -1;
+	gl->priority = 0;
 }
 
 static void BuildStrings (const terrain_t *t, uint32_t *rng)
@@ -533,6 +558,149 @@ static qboolean RoomSurface (const terrain_t *t, uint32_t *rng, const terrain_pl
 		return true;
 	}
 	return false;
+}
+
+static void MacroRoofCrystals (const terrain_t *t, uint32_t *rng, const terrain_plan_room_t *r)
+{
+	const int want = r->role == 2 ? 7 : 3;
+	int		  placed = 0;
+	for (int attempt = 0; attempt < want * 10 && placed < want && terrain_num_crystals < MAX_TERRAIN_CRYSTALS; ++attempt)
+	{
+		const float f = 0.12f + 0.72f * PropFrac (rng), ang = PropFrac (rng) * 6.2832f;
+		const float u = cosf (ang) * r->rx * f, v = sinf (ang) * r->ry * f, c = cosf (r->theta), sn = sinf (r->theta);
+		vec3_t		p = {r->center[0] + u * c - v * sn, r->center[1] + u * sn + v * c, r->center[2] + q_max (96.0f, r->h * (0.35f + 0.35f * PropFrac (rng)))};
+		if (Terrain_SampleWorld (t, p) < 28.0f)
+			continue;
+		const float a2 = PropFrac (rng) * 6.2832f;
+		vec3_t		dir = {cosf (a2) * 0.28f, sinf (a2) * 0.28f, 0.96f}, hit, n;
+		VectorNormalize (dir);
+		if (!PropMarch (t, p, dir, q_max (420.0f, r->h * 1.1f), hit))
+			continue;
+		PropNormal (t, hit, n);
+		if (n[2] > -0.45f || NearKit (t, hit, 140.0f))
+			continue;
+		const vec3_t out = {hit[0] + n[0] * 24.0f, hit[1] + n[1] * 24.0f, hit[2] + n[2] * 24.0f};
+		if (Terrain_SampleWorld (t, out) < 12.0f)
+			continue;
+		terrain_crystal_t *cr = AddCrystal (hit, n, 14.0f + 13.0f * PropFrac (rng), PropRandom (rng), false);
+		if (!cr)
+			break;
+		cr->ceiling = true;
+		++placed;
+	}
+}
+
+static void MacroRoomClearLights (const terrain_t *t)
+{
+	if (!t->plan)
+		return;
+	static const float warm[3] = {0.90f, 0.72f, 0.42f};
+	for (int i = 0; i < t->plan->num_rooms; ++i)
+	{
+		const terrain_plan_room_t *r = &t->plan->rooms[i];
+		const float				   c = cosf (r->theta), sn = sinf (r->theta);
+		const int				   nlights = (r->role == 2 && r->rx > 340.0f) ? 2 : 1;
+		for (int k = 0; k < nlights; ++k)
+		{
+			if (terrain_num_glows >= MAX_TERRAIN_GLOWS)
+				return;
+			const float off = nlights == 2 ? (k ? 0.34f : -0.34f) * r->rx : 0.0f;
+			vec3_t		p = {r->center[0] + off * c, r->center[1] + off * sn, r->center[2] + CLAMP (110.0f, r->h * 0.42f, 240.0f)};
+			if (Terrain_SampleWorld (t, p) < 18.0f)
+			{
+				VectorCopy (r->center, p);
+				p[2] += 110.0f;
+				if (Terrain_SampleWorld (t, p) < 8.0f)
+					VectorCopy (r->view, p);
+			}
+			// flicker = 0.0f so cleared-room dlights never invalidate Terrain_LitFresh chunk caches
+			AddGlow (p, r->role == 2 ? 460.0f : 360.0f, warm[0], warm[1], warm[2], 0.0f);
+			terrain_glow_t *g = &terrain_glows[terrain_num_glows - 1];
+			g->room = i;
+			g->priority = 1;
+			g->kit_anchored = true;
+		}
+	}
+}
+
+static void MacroNavStrings (const terrain_t *t)
+{
+	if (!t->plan || t->plan->num_edges <= 0)
+		return;
+	static const vec3_t up = {0, 0, 1};
+	for (int ei = 0; ei < t->plan->num_edges && terrain_num_nav_strings < MAX_NAV_STRINGS; ++ei)
+	{
+		const terrain_plan_edge_t *pe = &t->plan->edges[ei];
+		if (pe->npts < 2)
+			continue;
+		terrain_nav_string_t ns;
+		memset (&ns, 0, sizeof (ns));
+		ns.a = pe->a;
+		ns.b = pe->b;
+		ns.npts = pe->npts;
+		for (int k = 0; k < pe->npts; ++k)
+		{
+			vec3_t base, hit;
+			VectorCopy (pe->pts[k], base);
+			// Lift off floor centerline into open air, then hang from ceiling or side wall along the connector
+			if (Terrain_SampleWorld (t, base) < 16.0f)
+				base[2] += 48.0f;
+			if (PropMarch (t, base, up, 220.0f, hit))
+			{
+				VectorCopy (hit, ns.pts[k]);
+				ns.pts[k][2] -= 8.0f;
+				VectorCopy (hit, ns.anchors[k]);
+				ns.anchors[k][2] += 8.0f;
+				ns.anchored[k] = true;
+			}
+			else
+			{
+				// High vault/archway: string along upper-mid height across the breach
+				VectorCopy (base, ns.pts[k]);
+				ns.pts[k][2] += 108.0f;
+				ns.anchored[k] = false;
+			}
+			ns.alive[k] = true;
+		}
+		// Compute total length and place evenly spaced festive bulbs along a -> b
+		float total_len = 0.0f;
+		for (int k = 0; k + 1 < ns.npts; ++k)
+		{
+			vec3_t segd;
+			VectorSubtract (ns.pts[k + 1], ns.pts[k], segd);
+			total_len += VectorLength (segd);
+		}
+		if (total_len < 32.0f)
+			continue;
+		const float step = q_max (44.0f, total_len / (float)(MAX_NAV_BULBS - 1));
+		float		next_d = step * 0.5f, travelled = 0.0f;
+		for (int k = 0; k + 1 < ns.npts && ns.nbulbs < MAX_NAV_BULBS; ++k)
+		{
+			vec3_t d;
+			VectorSubtract (ns.pts[k + 1], ns.pts[k], d);
+			const float len = VectorLength (d);
+			if (len > 1.0f)
+			{
+				for (; next_d < travelled + len && ns.nbulbs < MAX_NAV_BULBS; next_d += step)
+				{
+					const float frac = (next_d - travelled) / len;
+					vec3_t		pt;
+					VectorMA (ns.pts[k], frac, d, pt);
+					pt[2] -= 5.0f;
+					VectorCopy (pt, ns.bulbs[ns.nbulbs]);
+					ns.colors[ns.nbulbs] = (byte)((ns.nbulbs + ei) % 5);
+					ns.seg[ns.nbulbs] = (byte)k;
+					++ns.nbulbs;
+				}
+			}
+			travelled += len;
+		}
+		if (ns.nbulbs > 0)
+		{
+			ns.active = true;
+			terrain_nav_strings[terrain_num_nav_strings++] = ns;
+		}
+	}
 }
 
 static void MacroWorkshopRoom (const terrain_t *t, uint32_t *rng, const terrain_plan_room_t *r, qmodel_t *xmas, qmodel_t *tree, qmodel_t *baubles, qmodel_t *gift)
@@ -1106,7 +1274,10 @@ static void BuildMacro (const terrain_t *t, uint32_t *rng)
 			default:
 				break;
 			}
+			MacroRoofCrystals (t, rng, r);
 		}
+	MacroRoomClearLights (t);
+	MacroNavStrings (t);
 	if (festive)
 		MacroStrings (t, rng);
 	MacroCables (t, rng);
@@ -1116,7 +1287,7 @@ static void BuildMacro (const terrain_t *t, uint32_t *rng)
 void R_TerrainProps_Rebuild (const terrain_t *t)
 {
 	terrain_num_props = terrain_num_strings = terrain_num_glows = 0;
-	terrain_num_crystals = terrain_num_cables = 0;
+	terrain_num_crystals = terrain_num_cables = terrain_num_nav_strings = 0;
 	terrain_props_for = t;
 	if (!t)
 		return;
@@ -1288,6 +1459,15 @@ static void RefreshActive (const terrain_t *t)
 		for (int k = 0; k + 1 < c->n; ++k)
 			c->active |= c->alive[k] && c->alive[k + 1];
 	}
+	for (int i = 0; i < terrain_num_nav_strings; ++i)
+	{
+		terrain_nav_string_t *ns = &terrain_nav_strings[i];
+		ns->active = false;
+		for (int k = 0; k < ns->npts; ++k)
+			ns->alive[k] = !ns->anchored[k] || !AnchorDug (t, ns->anchors[k]);
+		for (int k = 0; k + 1 < ns->npts; ++k)
+			ns->active |= ns->alive[k] && ns->alive[k + 1];
+	}
 }
 
 static void TerrainPropsStats_f (void)
@@ -1309,8 +1489,8 @@ static void TerrainPropsStats_f (void)
 		g += terrain_glows[i].active;
 	for (int i = 0; i < terrain_num_cables; ++i)
 		k += terrain_cables[i].active;
-	Con_Printf ("terrain_props: props %d/%d crystals %d/%d strings %d/%d glows %d/%d cables %d/%d\n", p, terrain_num_props, c, terrain_num_crystals, s,
-				terrain_num_strings, g, terrain_num_glows, k, terrain_num_cables);
+	Con_Printf ("terrain_props: props %d/%d crystals %d/%d strings %d/%d glows %d/%d cables %d/%d nav_strings %d\n", p, terrain_num_props, c, terrain_num_crystals, s,
+				terrain_num_strings, g, terrain_num_glows, k, terrain_num_cables, terrain_num_nav_strings);
 	if (Cmd_Argc () > 1)
 	{
 		for (int i = 0; i < terrain_num_props; ++i)
@@ -1355,15 +1535,63 @@ void R_Terrain_AddEntities (void)
 		ent->frame = p->frame;
 		ent->netstate.scale = p->scale;
 	}
+	const room_sync_t *rs = CL_MissionRooms_Get ();
+	int				   order[MAX_TERRAIN_GLOWS];
+	float			   score[MAX_TERRAIN_GLOWS];
+	int				   nglows = 0;
 	for (int i = 0; i < terrain_num_glows; ++i)
 	{
 		const terrain_glow_t *g = &terrain_glows[i];
 		if (!g->active || (!g->kit_anchored && InStructure (g->origin)))
 			continue;
-		dlight_t *dl = CL_AllocDlight (TERRAIN_LIGHT_KEY + i);
+		if (g->room >= 0)
+		{
+			if (!rs)
+				continue;
+			const qboolean lit = ((rs->cleared_mask >> g->room) & 1u) != 0 || rs->active_room == g->room || rs->extract_room == g->room;
+			if (!lit)
+				continue;
+		}
+		vec3_t d;
+		VectorSubtract (g->origin, r_origin, d);
+		const float dist2 = DotProduct (d, d);
+		if (dist2 > 1800.0f * 1800.0f)
+			continue; // cull distant room/kit glows to keep CPU chunk lighting fast
+		float s = dist2;
+		if (g->priority > 0)
+			s *= 0.25f; // keep cleared/active room lights near the front of the dlight budget
+		order[nglows] = i;
+		score[nglows] = s;
+		++nglows;
+	}
+	// Selection-sort the top MAX_TERRAIN_DLIGHTS nearest glows so MAX_DLIGHTS (64) never starves flares or the current room
+	const int	emit = q_min (nglows, MAX_TERRAIN_DLIGHTS);
+	const float qtime = floorf ((float)cl.time * 8.0f) * 0.125f; // 8 Hz flicker step preserves Terrain_LitFresh cache
+	for (int a = 0; a < emit; ++a)
+	{
+		int best = a;
+		for (int b = a + 1; b < nglows; ++b)
+			if (score[b] < score[best])
+				best = b;
+		if (best != a)
+		{
+			const int	ti = order[a];
+			const float ts = score[a];
+			order[a] = order[best];
+			score[a] = score[best];
+			order[best] = ti;
+			score[best] = ts;
+		}
+		const int			  idx = order[a];
+		const terrain_glow_t *g = &terrain_glows[idx];
+		dlight_t			 *dl = CL_AllocDlight (TERRAIN_LIGHT_KEY + a);
 		VectorCopy (g->origin, dl->origin);
-		const float wobble = 1.0f - g->flicker * (0.5f + 0.5f * sinf ((float)cl.time * 9.0f + (float)i * 2.3f) * sinf ((float)cl.time * 3.7f + (float)i));
-		dl->radius = g->radius * wobble * (R_TerrainStyle_Current () == 1 ? 0.54f : 1.0f);
+		vec3_t gd;
+		VectorSubtract (g->origin, r_origin, gd);
+		const float flick = (g->flicker > 0.0f && DotProduct (gd, gd) < 650.0f * 650.0f) ? g->flicker : 0.0f;
+		const float wobble = flick > 0.0f ? (1.0f - flick * (0.5f + 0.5f * sinf (qtime * 9.0f + (float)idx * 2.3f) * sinf (qtime * 3.7f + (float)idx))) : 1.0f;
+		const float style_scale = g->room >= 0 ? 1.0f : (R_TerrainStyle_Current () == 1 ? 0.85f : 1.0f);
+		dl->radius = g->radius * wobble * style_scale;
 		dl->die = cl.time + 0.1;
 		VectorCopy (g->color, dl->color);
 	}
@@ -1405,13 +1633,10 @@ static void LitColor (const vec3_t at, const byte rgb[3], float glow, byte out[3
 		out[c] = (byte)q_min (255.0f, rgb[c] * q_min (1.4f, R_TerrainLightsModels () ? glow + light[c] : 1.0f));
 }
 
-static int PushCord (terrain_gpuvert_t *out, const vec3_t a, const vec3_t b)
+static int PushCordColor (terrain_gpuvert_t *out, const vec3_t a, const vec3_t b, const byte cord[3])
 {
-	static const byte cord_color[3] = {14, 30, 16};
-	byte			  cord[3];
-	const vec3_t	  offs[2] = {{0.8f, 0.0f, 0.0f}, {0.0f, 0.8f, 0.0f}};
-	int				  n = 0;
-	LitColor (a, cord_color, 0.0f, cord);
+	const vec3_t offs[2] = {{0.8f, 0.0f, 0.0f}, {0.0f, 0.8f, 0.0f}};
+	int			 n = 0;
 	for (int s = 0; s < 2; ++s)
 	{
 		vec3_t q[4];
@@ -1435,6 +1660,14 @@ static int PushCord (terrain_gpuvert_t *out, const vec3_t a, const vec3_t b)
 		}
 	}
 	return n;
+}
+
+static int PushCord (terrain_gpuvert_t *out, const vec3_t a, const vec3_t b)
+{
+	static const byte cord_color[3] = {14, 30, 16};
+	byte			  cord[3];
+	LitColor (a, cord_color, 0.0f, cord);
+	return PushCordColor (out, a, b, cord);
 }
 
 static void PushTri (terrain_gpuvert_t *v, const vec3_t a, const vec3_t b, const vec3_t c, const byte rgb[3])
@@ -1471,7 +1704,7 @@ static void FacetColor (const vec3_t a, const vec3_t b, const vec3_t c, const fl
 // A cluster of 3 to 5 hexagonal pointed shards leaning out of a surface along its normal. CRYSTAL_SHARD_VERTS vertices per shard.
 static int PushCrystal (terrain_gpuvert_t *out, const terrain_crystal_t *cr)
 {
-	static const float ice[3] = {0.62f, 0.93f, 1.0f}, rock[3] = {0.2f, 0.18f, 0.19f};
+	static const float ice[3] = {0.62f, 0.93f, 1.0f}, roof[3] = {0.42f, 0.78f, 0.96f}, rock[3] = {0.2f, 0.18f, 0.19f};
 	uint32_t		   rng = cr->seed ? cr->seed : 1u;
 	const int		   shards = 3 + (int)(PropRandom (&rng) % 3);
 	int				   n = 0;
@@ -1488,6 +1721,16 @@ static int PushCrystal (terrain_gpuvert_t *out, const terrain_crystal_t *cr)
 	}
 	VectorNormalize (side0);
 	CrossProduct (cr->normal, side0, side1);
+	// Sample cave lighting ONCE per crystal cluster instead of 60x across every shard facet
+	float cr_light[3] = {1.0f, 1.0f, 1.0f};
+	const qboolean use_light = R_TerrainLightsModels ();
+	if (use_light)
+		R_TerrainLightAt (cr->origin, NULL, cr_light);
+	const float *col = cr->dark ? rock : cr->ceiling ? roof : ice;
+	const float	 glow = cr->dark ? 0.0f : cr->ceiling ? 0.28f : 0.35f;
+	float		 lscale[3];
+	for (int c = 0; c < 3; ++c)
+		lscale[c] = use_light ? q_min (1.25f, glow + cr_light[c]) : 1.0f;
 	for (int sh = 0; sh < shards; ++sh)
 	{
 		vec3_t axis, base, ring0[6], ring1[6], tip;
@@ -1514,18 +1757,19 @@ static int PushCrystal (terrain_gpuvert_t *out, const terrain_crystal_t *cr)
 			}
 		}
 		VectorMA (base, len, axis, tip);
-		const float *col = cr->dark ? rock : ice;
 		for (int k = 0; k < 6; ++k)
 		{
 			const int k2 = (k + 1) % 6;
 			byte	  rgb[3];
 			FacetColor (ring0[k], ring0[k2], ring1[k2], col, cr->dark ? 0.0f : 0.05f, rgb);
-			LitColor (cr->origin, rgb, cr->dark ? 0.0f : 0.35f, rgb); // ice crystals keep a third of their colour as a glow
+			for (int c = 0; c < 3; ++c)
+				rgb[c] = (byte)q_min (255.0f, (float)rgb[c] * lscale[c]);
 			PushTri (out + n, ring0[k], ring0[k2], ring1[k2], rgb);
 			PushTri (out + n + 3, ring0[k], ring1[k2], ring1[k], rgb);
 			n += 6;
 			FacetColor (ring1[k], ring1[k2], tip, col, cr->dark ? 0.0f : 0.22f, rgb);
-			LitColor (cr->origin, rgb, cr->dark ? 0.0f : 0.35f, rgb); // ice crystals keep a third of their colour as a glow
+			for (int c = 0; c < 3; ++c)
+				rgb[c] = (byte)q_min (255.0f, (float)rgb[c] * lscale[c]);
 			PushTri (out + n, ring1[k], ring1[k2], tip, rgb);
 			n += 3;
 		}
@@ -1588,10 +1832,125 @@ static int PushCableRun (terrain_gpuvert_t *out, const terrain_cable_t *c)
 	return n;
 }
 
+static int NavStringVertBound (const terrain_nav_string_t *ns)
+{
+	return (ns->npts - 1) * 12 + ns->nbulbs * 24;
+}
+
+// Multi-source BFS hop distance to the active navigation targets over the macro room graph (<= 16 rooms):
+// extraction room > active defense room > final button room > all remaining unheld holdout rooms.
+static void NavTargetHops (const terrain_plan_t *plan, const room_sync_t *rs, int hop[TERRAIN_PLAN_ROOMS])
+{
+	for (int i = 0; i < TERRAIN_PLAN_ROOMS; ++i)
+		hop[i] = 999;
+	if (!plan || !rs || plan->num_rooms <= 0)
+		return;
+	int q[TERRAIN_PLAN_ROOMS], head = 0, tail = 0;
+	if (rs->extract_room >= 0 && rs->extract_room < plan->num_rooms)
+	{
+		hop[rs->extract_room] = 0;
+		q[tail++] = rs->extract_room;
+	}
+	else if (rs->active_room >= 0 && rs->active_room < plan->num_rooms)
+	{
+		hop[rs->active_room] = 0;
+		q[tail++] = rs->active_room;
+	}
+	else if (rs->guide_room >= 0 && rs->guide_room < plan->num_rooms)
+	{
+		hop[rs->guide_room] = 0;
+		q[tail++] = rs->guide_room;
+	}
+	else
+	{
+		const unsigned remain = rs->hold_mask & ~rs->cleared_mask;
+		for (int r = 0; r < plan->num_rooms; ++r)
+			if ((remain >> r) & 1u)
+			{
+				hop[r] = 0;
+				q[tail++] = r;
+			}
+	}
+	while (head < tail)
+	{
+		const int u = q[head++];
+		for (int e = 0; e < plan->num_edges; ++e)
+		{
+			const int a = plan->edges[e].a, b = plan->edges[e].b;
+			const int v = (a == u) ? b : (b == u) ? a : -1;
+			if (v >= 0 && v < plan->num_rooms && hop[v] > hop[u] + 1)
+			{
+				hop[v] = hop[u] + 1;
+				q[tail++] = v;
+			}
+		}
+	}
+}
+
+// Hallway connector Christmas lights: unlit until one end clears; once either (or both!) ends clear,
+// continuously chase toward the next remaining objective room(s) instead of going static, and reverse
+// across the whole cave toward extraction once called.
+static int PushNavString (terrain_gpuvert_t *out, const terrain_nav_string_t *ns, const room_sync_t *rs, const int hop[TERRAIN_PLAN_ROOMS], float time)
+{
+	static const byte nav_cord[3] = {10, 22, 12};
+	int				  n = 0;
+	for (int k = 0; k + 1 < ns->npts; ++k)
+		if (ns->alive[k] && ns->alive[k + 1])
+			n += PushCordColor (out + n, ns->pts[k], ns->pts[k + 1], nav_cord);
+	// mode: 0 unlit, 1 chase a->b, -1 chase b->a, 2 gentle dim solid (equal-hop cleared tie), 3 extraction equal-hop pulse
+	int mode = 0;
+	const int ha = (ns->a >= 0 && ns->a < TERRAIN_PLAN_ROOMS) ? hop[ns->a] : 999;
+	const int hb = (ns->b >= 0 && ns->b < TERRAIN_PLAN_ROOMS) ? hop[ns->b] : 999;
+	if (rs->extract_room >= 0)
+	{
+		mode = ha > hb ? 1 : hb > ha ? -1 : 3;
+	}
+	else
+	{
+		const qboolean ca = ns->a >= 0 && ((rs->cleared_mask >> ns->a) & 1u) != 0;
+		const qboolean cb = ns->b >= 0 && ((rs->cleared_mask >> ns->b) & 1u) != 0;
+		if (ca || cb)
+		{
+			if (ha < 999 && hb < 999 && ha != hb)
+				mode = ha > hb ? 1 : -1; // keep pointing through cleared rooms toward the next target cavern(s)
+			else if (ca != cb)
+				mode = ca ? 1 : -1;
+			else
+				mode = 2;
+		}
+	}
+	const int phase = (int)(time * 5.0f);
+	for (int i = 0; i < ns->nbulbs; ++i)
+	{
+		const int seg = ns->seg[i];
+		if (seg + 1 >= ns->npts || !ns->alive[seg] || !ns->alive[seg + 1])
+			continue;
+		const float *c = bulb_colors[ns->colors[i] % 5];
+		float		 level = 0.03f; // unlit glass bulb
+		if (mode == 2)
+			level = 0.22f; // subtle solid on equal-hop side ties so directional chases stand out
+		else if (mode == 3)
+			level = (phase & 1) ? 0.52f : 0.20f;
+		else if (mode == 1 || mode == -1)
+		{
+			// Traveling chase pulse of 2 bright bulbs every 5 steps, moving toward the target room
+			const int pos = mode > 0 ? (i - phase) : (i + phase);
+			const int m = ((pos % 5) + 5) % 5;
+			level = (m < 2) ? 0.54f : (rs->extract_room >= 0 ? 0.10f : 0.05f);
+		}
+		const byte rgb[3] = {(byte)q_min (255.0f, c[0] * level * 255.0f), (byte)q_min (255.0f, c[1] * level * 255.0f),
+							 (byte)q_min (255.0f, c[2] * level * 255.0f)};
+		n += PushBulb (out + n, ns->bulbs[i], mode == 0 ? 3.0f : 4.2f, rgb);
+	}
+	return n;
+}
+
 // Strings of lights, crystals and cable runs, drawn with the terrain pipeline already bound.
 void R_TerrainProps_Draw (cb_context_t *cbx)
 {
-	if ((!terrain_num_strings && !terrain_num_crystals && !terrain_num_cables) || terrain_props_for != terrain_client || !r_terrain_props.value)
+	const room_sync_t *rs = CL_MissionRooms_Get ();
+	const qboolean	   draw_nav = rs != NULL && terrain_num_nav_strings > 0;
+	if ((!terrain_num_strings && !terrain_num_crystals && !terrain_num_cables && !draw_nav) || terrain_props_for != terrain_client || !r_terrain_props.value)
 		return;
 	int total = 0;
 	for (int s = 0; s < terrain_num_strings; ++s)
@@ -1603,6 +1962,10 @@ void R_TerrainProps_Draw (cb_context_t *cbx)
 	for (int c = 0; c < terrain_num_cables; ++c)
 		if (terrain_cables[c].active)
 			total += CableVertBound (&terrain_cables[c]);
+	if (draw_nav)
+		for (int s = 0; s < terrain_num_nav_strings; ++s)
+			if (terrain_nav_strings[s].active)
+				total += NavStringVertBound (&terrain_nav_strings[s]);
 	if (!total)
 		return;
 	VkBuffer		   buffer;
@@ -1662,6 +2025,14 @@ void R_TerrainProps_Draw (cb_context_t *cbx)
 	for (int c = 0; c < terrain_num_cables; ++c)
 		if (terrain_cables[c].active)
 			n += PushCableRun (out + n, &terrain_cables[c]);
+	if (draw_nav)
+	{
+		int hop[TERRAIN_PLAN_ROOMS];
+		NavTargetHops (terrain_client ? terrain_client->plan : NULL, rs, hop);
+		for (int s = 0; s < terrain_num_nav_strings; ++s)
+			if (terrain_nav_strings[s].active)
+				n += PushNavString (out + n, &terrain_nav_strings[s], rs, hop, time);
+	}
 	vulkan_globals.vk_cmd_bind_vertex_buffers (cbx->cb, 0, 1, &buffer, &buffer_offset);
 	vulkan_globals.vk_cmd_draw (cbx->cb, n, 1, 0, 0);
 }

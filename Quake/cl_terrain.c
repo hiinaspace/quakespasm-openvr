@@ -384,6 +384,8 @@ static qboolean		  cl_obj_valid;
 static double		  cl_obj_realtime;
 static double		  cl_obj_shown_at; // when the current step's line first came up; 0: not yet
 static qboolean		  cl_obj_line_was;
+static room_sync_t	  cl_rooms;
+static qboolean		  cl_rooms_valid;
 
 void CL_Objective_Clear (void)
 {
@@ -392,6 +394,9 @@ void CL_Objective_Clear (void)
 	cl_obj_realtime = 0;
 	cl_obj_shown_at = 0;
 	cl_obj_line_was = false;
+	memset (&cl_rooms, 0, sizeof (cl_rooms));
+	cl_rooms.active_room = cl_rooms.extract_room = cl_rooms.guide_room = -1;
+	cl_rooms_valid = false;
 }
 
 // Whether two reminder lines say the same thing apart from their numbers (a clock counting down is not news).
@@ -436,6 +441,11 @@ const obj_snapshot_t *CL_Objective_Get (double *received_realtime, qboolean *tar
 	if (targets_fresh)
 		*targets_fresh = cl_obj_valid && realtime - cl_obj_realtime < OBJ_TARGET_EXPIRE;
 	return cl_obj_valid ? &cl_obj : NULL;
+}
+
+const room_sync_t *CL_MissionRooms_Get (void)
+{
+	return cl_rooms_valid ? &cl_rooms : NULL;
 }
 
 static qboolean CL_Obj_Int (int arg, int lo, int hi, int *out)
@@ -510,8 +520,130 @@ static void CL_Mission_Obj_f (void)
 			o.phase, o.count, o.total, o.timer, o.carrier, o.num_targets, o.action);
 }
 
+// //mission_rooms <gen> <cleared_mask> <hold_mask> <active_room> <extract_room> [guide_room]
+static void CL_Mission_Rooms_f (void)
+{
+	if (Cmd_Argc () != 6 && Cmd_Argc () != 7)
+		return;
+	int gen = 0, active = -1, extract = -1, guide = -1;
+	char *end1, *end2;
+	const unsigned long cleared = strtoul (Cmd_Argv (2), &end1, 10);
+	const unsigned long hold = strtoul (Cmd_Argv (3), &end2, 10);
+	if (!CL_Obj_Int (1, 0, 0x7fffffff, &gen) || *end1 || *end2 || !CL_Obj_Int (4, -1, TERRAIN_PLAN_ROOMS - 1, &active) ||
+		!CL_Obj_Int (5, -1, TERRAIN_PLAN_ROOMS - 1, &extract))
+		return;
+	if (Cmd_Argc () == 7 && !CL_Obj_Int (6, -1, TERRAIN_PLAN_ROOMS - 1, &guide))
+		return;
+	cl_rooms.generation = gen;
+	cl_rooms.cleared_mask = (unsigned)cleared;
+	cl_rooms.hold_mask = (unsigned)hold;
+	cl_rooms.active_room = active;
+	cl_rooms.extract_room = extract;
+	cl_rooms.guide_room = guide;
+	cl_rooms_valid = true;
+}
+
 // A rotating cutaway of the replicated distance field. Keep floors on different levels
 // separate. A sample is indicative of open space, not a promise of a walkable route.
+
+static cvar_t cl_cavescan_fog = {"cl_cavescan_fog", "1", CVAR_ARCHIVE};
+static cvar_t cl_cavescan_radius = {"cl_cavescan_radius", "1050", CVAR_NONE};
+
+#define SCAN_GRID 32
+static unsigned scan_fog_epoch = ~0u;
+static byte		scan_seen[(SCAN_GRID * SCAN_GRID * SCAN_GRID) / 8];
+static vec3_t	scan_last_pos;
+static qboolean scan_has_pos;
+static unsigned scan_rooms_cleared;
+static int		scan_rooms_extract = -1;
+
+static float Scanner_CellSize (const terrain_t *t)
+{
+	const int max_chunks = q_max (t->size[0], q_max (t->size[1], t->size[2]));
+	return q_max (128.0f, ceilf ((float)(max_chunks * TERRAIN_CHUNK_UNITS) / (float)SCAN_GRID));
+}
+
+static int Scanner_CellIdx (const terrain_t *t, const float p[3])
+{
+	const float cell = Scanner_CellSize (t);
+	const int	gx = CLAMP (0, (int)floorf ((p[0] - (float)t->origin[0]) / cell), SCAN_GRID - 1);
+	const int	gy = CLAMP (0, (int)floorf ((p[1] - (float)t->origin[1]) / cell), SCAN_GRID - 1);
+	const int	gz = CLAMP (0, (int)floorf ((p[2] - (float)t->origin[2]) / cell), SCAN_GRID - 1);
+	return (gx * SCAN_GRID + gy) * SCAN_GRID + gz;
+}
+
+static void Scanner_RevealSphere (const terrain_t *t, const float center[3], float radius)
+{
+	const float cell = Scanner_CellSize (t);
+	const float r2 = radius * radius;
+	const int	lo[3] = {
+		  CLAMP (0, (int)floorf ((center[0] - radius - (float)t->origin[0]) / cell), SCAN_GRID - 1),
+		  CLAMP (0, (int)floorf ((center[1] - radius - (float)t->origin[1]) / cell), SCAN_GRID - 1),
+		  CLAMP (0, (int)floorf ((center[2] - radius - (float)t->origin[2]) / cell), SCAN_GRID - 1),
+	  };
+	const int hi[3] = {
+		CLAMP (0, (int)floorf ((center[0] + radius - (float)t->origin[0]) / cell), SCAN_GRID - 1),
+		CLAMP (0, (int)floorf ((center[1] + radius - (float)t->origin[1]) / cell), SCAN_GRID - 1),
+		CLAMP (0, (int)floorf ((center[2] + radius - (float)t->origin[2]) / cell), SCAN_GRID - 1),
+	};
+	for (int x = lo[0]; x <= hi[0]; ++x)
+	{
+		const float cx = (float)t->origin[0] + ((float)x + 0.5f) * cell - center[0];
+		for (int y = lo[1]; y <= hi[1]; ++y)
+		{
+			const float cy = (float)t->origin[1] + ((float)y + 0.5f) * cell - center[1];
+			if (cx * cx + cy * cy > r2)
+				continue;
+			for (int z = lo[2]; z <= hi[2]; ++z)
+			{
+				const float cz = (float)t->origin[2] + ((float)z + 0.5f) * cell - center[2];
+				if (cx * cx + cy * cy + cz * cz <= r2)
+				{
+					const int idx = (x * SCAN_GRID + y) * SCAN_GRID + z;
+					scan_seen[idx >> 3] |= (byte)(1u << (idx & 7));
+				}
+			}
+		}
+	}
+}
+
+static void Scanner_UpdateFog (void)
+{
+	const terrain_t *t = terrain_client;
+	if (!t || !cl.entities || cl.viewentity <= 0 || cl.viewentity >= cl.num_entities)
+		return;
+	if (scan_fog_epoch != terrain_client_epoch)
+	{
+		scan_fog_epoch = terrain_client_epoch;
+		memset (scan_seen, 0, sizeof (scan_seen));
+		scan_has_pos = false;
+		scan_rooms_cleared = 0;
+		scan_rooms_extract = -1;
+	}
+	const float *me = cl.entities[cl.viewentity].origin;
+	vec3_t		 d;
+	if (scan_has_pos)
+		VectorSubtract (me, scan_last_pos, d);
+	if (!scan_has_pos || DotProduct (d, d) >= 64.0f * 64.0f)
+	{
+		VectorCopy (me, scan_last_pos);
+		scan_has_pos = true;
+		Scanner_RevealSphere (t, me, CLAMP (256.0f, cl_cavescan_radius.value, 4096.0f));
+	}
+	const room_sync_t *rs = CL_MissionRooms_Get ();
+	if (rs && t->plan && (rs->cleared_mask != scan_rooms_cleared || rs->extract_room != scan_rooms_extract))
+	{
+		scan_rooms_cleared = rs->cleared_mask;
+		scan_rooms_extract = rs->extract_room;
+		for (int r = 0; r < t->plan->num_rooms; ++r)
+			if (((rs->cleared_mask >> r) & 1u) || rs->extract_room == r)
+			{
+				const terrain_plan_room_t *rm = &t->plan->rooms[r];
+				vec3_t					   mid = {rm->center[0], rm->center[1], rm->center[2] + rm->h * 0.35f};
+				Scanner_RevealSphere (t, mid, q_max (rm->rx, rm->ry) + 220.0f);
+			}
+	}
+}
 
 static void Scanner_Down (void) { scanner_held = true; }
 static void Scanner_Up (void) { scanner_held = false; }
@@ -535,7 +667,8 @@ static void Scanner_Draw (cb_context_t *cbx)
 	const terrain_t *t = terrain_client;
 	if (!scanner_held || !t || !cl.entities || cl.viewentity <= 0 || cl.viewentity >= cl.num_entities)
 		return;
-	static vec3_t floors[16384];
+	Scanner_UpdateFog ();
+	static vec3_t floors[32768];
 	static unsigned epoch = ~0u;
 	static int ops, count;
 	static double next;
@@ -545,8 +678,9 @@ static void Scanner_Draw (cb_context_t *cbx)
 		ops = cl_terrain_ops_applied;
 		next = realtime + 0.4;
 		count = 0;
-		for (int x = 2; x < t->size[0] * TERRAIN_CHUNK; x += 4)
-			for (int y = 2; y < t->size[1] * TERRAIN_CHUNK; y += 4)
+		const int step = (t->size[0] >= 12 || t->size[1] >= 12) ? 6 : 4;
+		for (int x = 2; x < t->size[0] * TERRAIN_CHUNK; x += step)
+			for (int y = 2; y < t->size[1] * TERRAIN_CHUNK; y += step)
 			{
 				int air = 0;
 				for (int z = 1; z < t->size[2] * TERRAIN_CHUNK; z += 2)
@@ -566,35 +700,62 @@ static void Scanner_Draw (cb_context_t *cbx)
 	const float tilt = DEG2RAD (CLAMP (10, 40 + cl.viewangles[PITCH], 89));
 	scanner_view_t v = {sinf (yaw), cosf (yaw), sinf (tilt), cosf (tilt)};
 	v.scale = 1;
-	for (int j = 0; j < 3; ++j)
-	{
-		const float extent = t->size[j] * TERRAIN_CHUNK_UNITS * 0.5f;
-		v.centre[j] = t->origin[j] + extent;
-	}
-	// Fit the actual cave instead of its enclosing rock volume.
-	float sx = 1, sy = 1;
+	const float	  *me = cl.entities[cl.viewentity].origin;
+	const qboolean fog = cl_cavescan_fog.value != 0.0f;
+	if (fog)
+		VectorCopy (me, v.centre);
+	else
+		for (int j = 0; j < 3; ++j)
+		{
+			const float extent = t->size[j] * TERRAIN_CHUNK_UNITS * 0.5f;
+			v.centre[j] = t->origin[j] + extent;
+		}
+	static int visible[32768];
+	int		   nvis = 0;
 	for (int i = 0; i < count; ++i)
 	{
+		if (fog)
+		{
+			const int idx = Scanner_CellIdx (t, floors[i]);
+			if (!((scan_seen[idx >> 3] >> (idx & 7)) & 1u))
+				continue;
+		}
+		visible[nvis++] = i;
+	}
+	// Fit the revealed cave (with a comfortable minimum span so a single room doesn't over-zoom).
+	float sx = fog ? 1100.0f : 1.0f, sy = fog ? 700.0f : 1.0f;
+	for (int k = 0; k < nvis; ++k)
+	{
 		float x, y;
-		Scanner_Project (&v, floors[i], &x, &y);
+		Scanner_Project (&v, floors[visible[k]], &x, &y);
 		sx = q_max (sx, fabsf (x - 160));
 		sy = q_max (sy, fabsf (y - 100));
 	}
+	qboolean			  fresh;
+	const obj_snapshot_t *o = CL_Objective_Get (NULL, &fresh);
+	if (o && fresh)
+		for (int i = 0; i < o->num_targets; ++i)
+		{
+			if (o->targets[i].type == OBJ_TARGET_CARRIER)
+				continue;
+			float x, y;
+			Scanner_Project (&v, o->targets[i].pos, &x, &y);
+			sx = q_max (sx, fabsf (x - 160));
+			sy = q_max (sy, fabsf (y - 100));
+		}
 	v.scale = q_min (0.10f, q_min (120 / sx, 60 / sy));
-	const float *me = cl.entities[cl.viewentity].origin;
 	GL_SetCanvas (cbx, CANVAS_MENU);
 	Draw_Fill (cbx, 26, 14, 268, 168, 0, 0.96f);
 	Draw_String (cbx, 38, 20, "CAVE SCAN    LOOK TO ROTATE");
-	static draw_dot_t dots[16384];
-	for (int i = 0; i < count; ++i)
+	static draw_dot_t dots[32768];
+	for (int k = 0; k < nvis; ++k)
 	{
-		Scanner_Project (&v, floors[i], &dots[i].x, &dots[i].y);
+		const int i = visible[k];
+		Scanner_Project (&v, floors[i], &dots[k].x, &dots[k].y);
 		const float dz = floors[i][2] - me[2];
-		dots[i].color = dz > 128 ? 0xFFC68B : dz < -128 ? 0x4078AE : 0x89E7ED;
+		dots[k].color = dz > 128 ? 0xFFC68B : dz < -128 ? 0x4078AE : 0x89E7ED;
 	}
-	Draw_Dots (cbx, dots, count, 60 * v.scale);
-	qboolean fresh;
-	const obj_snapshot_t *o = CL_Objective_Get (NULL, &fresh);
+	Draw_Dots (cbx, dots, nvis, 60 * v.scale);
 	float x, y;
 	if (o && fresh)
 		for (int i = 0; i < o->num_targets; ++i)
@@ -662,7 +823,10 @@ void CL_Objective_DrawLine (cb_context_t *cbx)
 		return;
 	}
 	if (cls.state == ca_connected && cls.signon == SIGNONS && !cl.intermission && key_dest == key_game)
+	{
+		Scanner_UpdateFog ();
 		Scanner_Draw (cbx);
+	}
 	if (!cl_obj_valid || cl_obj.kind == OBJ_KIND_NONE || !cl_objective_line.value || cls.state != ca_connected || cls.signon != SIGNONS || cl.intermission ||
 		key_dest != key_game || !CL_Obj_LineDue ())
 		return;
@@ -734,10 +898,13 @@ void CL_Terrain_Init (void)
 	Cmd_AddCommand_ServerCommand ("karst_result", CL_Karst_Result_f);
 	Cmd_AddCommand_ServerCommand ("terrain_ops", CL_Terrain_Ops_f);
 	Cmd_AddCommand_ServerCommand ("mission_obj", CL_Mission_Obj_f);
+	Cmd_AddCommand_ServerCommand ("mission_rooms", CL_Mission_Rooms_f);
 	Cvar_RegisterVariable (&cl_objective_line);
 	Cvar_RegisterVariable (&cl_objective_show);
 	Cvar_RegisterVariable (&cl_objective_repeat);
 	Cvar_RegisterVariable (&cl_objective_debug);
+	Cvar_RegisterVariable (&cl_cavescan_fog);
+	Cvar_RegisterVariable (&cl_cavescan_radius);
 	Cmd_AddCommand ("terrain_clhash", CL_Terrain_Hash_f);
 	Cvar_RegisterVariable (&cl_terrain_probe);
 	Cvar_RegisterVariable (&cl_test_cmdfile);

@@ -14,6 +14,7 @@ typedef enum
 	MISSION_VAULTS,	 // key loop: O1's guardian drops a key, O2's guardian is warded until the key comes
 	MISSION_HOLDOUT, // start a drill in a gallery of a larger cave and hold the area until it is through
 	MISSION_WORM,	 // a plain sphere-carved cave: kill the worm or outlast its attacks, then return
+	MISSION_CLEAR,	 // Deep Hold: 3 big holdout caverns + quick-clear galleries + furthest-room extraction defense
 	MISSION_COUNT
 } mission_type_t;
 
@@ -33,6 +34,7 @@ unsigned	SV_Mission_Gate (unsigned dead);					 // the defeated-target mask the v
 const char *SV_Mission_Message (unsigned dead, qboolean is_near);	 // a variant's own objective text, or NULL
 qboolean	SV_Mission_WantsImpacts (void);			 // the explosion sniffer should report bullet and nail hits too
 void		SV_Mission_Impact (const float pos[3]); // a broadcast explosion, bullet or nail hit at pos
+void		SV_Mission_MeleeCheck (edict_t *player, const float eye[3], const float forward[3]); // axe/LG button check
 void		SV_Mission_Frame (void);							 // once a server frame, before entities think
 
 #endif

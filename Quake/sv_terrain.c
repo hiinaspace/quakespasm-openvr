@@ -297,8 +297,8 @@ void SV_Terrain_SpawnAt (const float center[3], uint32_t seed, const int32_t siz
 					sv_karst_features |= LabFeatures ();
 					t->plan = calloc (1, sizeof (*t->plan));
 				}
-				if (!t->plan && ((sv_karst_features >> KARST_LAB_MACRO) & 7) && cls.state != ca_dedicated)
-					t->plan = calloc (1, sizeof (*t->plan)); // the listen client takes a copy of this cave with its room list
+				if (!t->plan && ((sv_karst_features >> KARST_LAB_MACRO) & 7))
+					t->plan = calloc (1, sizeof (*t->plan)); // room list and connector graph (dedicated + listen servers)
 				Terrain_GenerateKarstGlacier (t, sv_relief, sv_karst_features);
 				if (sv_karst_features & KARST_GLACIER_ROOMS)
 				{
@@ -2258,6 +2258,68 @@ typedef struct
 
 #define KARST_VAULT_SPOTS 1024
 
+static int KarstWorldRoomSpawnSites (const float center[3], float radius, const vec3_t start, const terrain_nav_t *nav, int cls, const uint16_t *dist,
+	karst_vault_spot_t sites[KARST_VAULT_SPOTS])
+{
+	static const int heights[] = {-20, 0, 72, 128, 176, 216};
+	const int		 rad = (int)CLAMP (192.0f, radius, 432.0f);
+	int				 count = 0;
+	for (int y = -rad; y <= rad; y += 48)
+		for (int x = -rad; x <= rad; x += 48)
+		{
+			if (x * x + y * y > rad * rad)
+				continue;
+			float last_z = -65536.0f;
+			for (size_t k = 0; k < sizeof (heights) / sizeof (*heights); ++k)
+			{
+				const int point[3] = {(int)lrintf (center[0] + (float)x) - terrain_active->origin[0],
+									  (int)lrintf (center[1] + (float)y) - terrain_active->origin[1],
+									  (int)lrintf (center[2] + (float)heights[k]) - terrain_active->origin[2]};
+				vec3_t	  spot;
+				if (!KarstFloor (point, true, spot) || fabsf (spot[2] - last_z) < 32.0f)
+					continue;
+				last_z = spot[2];
+				const float dx = spot[0] - start[0], dy = spot[1] - start[1];
+				if (dx * dx + dy * dy < 640.0f * 640.0f && fabsf (spot[2] - start[2]) <= 480.0f)
+					continue;
+				const vec3_t feet = {spot[0], spot[1], spot[2] - 16.0f};
+				const int	 cell = Terrain_NavFindStand (nav, cls, feet, 1, 2);
+				karst_vault_spot_t *site = &sites[count++];
+				VectorCopy (spot, site->origin);
+				site->ground_route = cell >= 0 && dist[cell] != TERRAIN_NAV_FAR;
+				site->level = KarstStartLevel (spot, true);
+				site->tie = (unsigned)(x + 480) * 2654435761u ^ (unsigned)(y + 480) * 40503u ^ (unsigned)k * 65599u;
+				if (count == KARST_VAULT_SPOTS)
+					return count;
+			}
+		}
+	return count;
+}
+
+qboolean SV_Terrain_FindFloorNear (const float world_pos[3], float radius, float out[3])
+{
+	if (!terrain_active)
+		return false;
+	static const int heights[] = {0, 48, -24, 96, 160, -64};
+	const int		 maxr = (int)CLAMP (64.0f, radius, 448.0f);
+	for (int r = 0; r <= maxr; r += 32)
+		for (int k = 0; k < (int)(sizeof (heights) / sizeof (*heights)); ++k)
+			for (int a = 0; a < (r == 0 ? 1 : 8); ++a)
+			{
+				const float ang = (float)a * (float)(M_PI * 0.25);
+				const int	point[3] = {(int)lrintf (world_pos[0] + cosf (ang) * (float)r) - terrain_active->origin[0],
+										(int)lrintf (world_pos[1] + sinf (ang) * (float)r) - terrain_active->origin[1],
+										(int)lrintf (world_pos[2] + (float)heights[k]) - terrain_active->origin[2]};
+				vec3_t		spot;
+				if (KarstFloor (point, false, spot))
+				{
+					VectorCopy (spot, out);
+					return true;
+				}
+			}
+	return false;
+}
+
 static int KarstVaultSpawnSites (const int center[3], const vec3_t start, const terrain_nav_t *nav, int cls, const uint16_t *dist,
 	karst_vault_spot_t sites[KARST_VAULT_SPOTS])
 {
@@ -2437,8 +2499,24 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 	// terrain_roster_grunts 0). The director spawns the rest of a mission's monsters (docs/director.md).
 	static const char *regular[] = {"monster_knight", "monster_army", "monster_ogre", "monster_dog", "monster_ogre", "monster_knight"};
 	static const int galleries[] = {KARST_LOWER, KARST_UPPER, KARST_JUNCTION};
-	karst_vault_spot_t sites[3][KARST_VAULT_SPOTS];
-	int site_counts[3] = {0};
+	// Deep Hold (MISSION_CLEAR) on a macro cave: populate every gallery (typically 6) instead of only 3
+	const qboolean all_galleries =
+		SV_Mission_Type () == MISSION_CLEAR && terrain_active->plan && terrain_active->plan->num_rooms > 0 && sv_karst_version >= TERRAIN_KARST_VAULT_VERSION;
+	int room_ids[TERRAIN_PLAN_ROOMS];
+	int num_rooms = 3;
+	if (all_galleries)
+	{
+		num_rooms = 0;
+		for (int i = 0; i < terrain_active->plan->num_rooms; ++i)
+			if (terrain_active->plan->rooms[i].role == 2)
+				room_ids[num_rooms++] = i;
+		if (num_rooms < 3)
+			num_rooms = 3;
+	}
+	karst_vault_spot_t (*sites)[KARST_VAULT_SPOTS] = calloc ((size_t)num_rooms, sizeof (*sites));
+	int site_counts[TERRAIN_PLAN_ROOMS] = {0};
+	if (!sites)
+		return false;
 	if (sv_karst_version >= TERRAIN_KARST_VAULT_VERSION)
 	{
 		// The glacier only promises routes a player-sized body can walk (its own generator check), so
@@ -2458,6 +2536,7 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 		{
 			Con_Printf ("Karst placement: no approach cell\n");
 			free (dist);
+			free (sites);
 			Terrain_NavFree (&nav);
 			return false;
 		}
@@ -2471,8 +2550,26 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 			karst_from_start = from_start;
 			karst_start_nav = &nav;
 		}
-		for (int room = 0; room < 3; ++room)
-			site_counts[room] = KarstVaultSpawnSites (layout.point[galleries[room]], start, &nav, route_cls, dist, sites[room]);
+		if (all_galleries && num_rooms > 3)
+		{
+			for (int room = 0; room < num_rooms; ++room)
+			{
+				const terrain_plan_room_t *r = &terrain_active->plan->rooms[room_ids[room]];
+				site_counts[room] = KarstWorldRoomSpawnSites (r->center, q_max (r->rx, r->ry) * 0.72f, start, &nav, route_cls, dist, sites[room]);
+				// Distributed pickups per extra gallery (optional)
+				static const char *const extra_items[3] = {"item_health", "item_shells", "item_spikes"};
+				for (int it = 0; it < 3; ++it)
+				{
+					const float ang = (float)it * 2.094f + (float)room;
+					vec3_t		probe = {r->center[0] + cosf (ang) * 96.0f, r->center[1] + sinf (ang) * 96.0f, r->center[2]}, ispot;
+					if (SV_Terrain_FindFloorNear (probe, 96.0f, ispot))
+						KarstAppendEntity (lump, size, extra_items[it], ispot, turn, 0, NULL);
+				}
+			}
+		}
+		else
+			for (int room = 0; room < 3; ++room)
+				site_counts[room] = KarstVaultSpawnSites (layout.point[galleries[room]], start, &nav, route_cls, dist, sites[room]);
 		karst_from_start = NULL;
 		karst_start_nav = NULL;
 		free (from_start);
@@ -2482,13 +2579,16 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 	vec3_t occupied[41];
 	int ordinary = 0, emitted = 0;
 	// terrain_karst_roster caps the placed monsters (41 before the director took over the pacing)
-	const int roster = isfinite (karst_roster_cap.value) ? (int)CLAMP (2.0f, karst_roster_cap.value, 41.0f) : 14;
+	int roster = isfinite (karst_roster_cap.value) ? (int)CLAMP (2.0f, karst_roster_cap.value, 41.0f) : 14;
+	if (all_galleries && num_rooms > 3 && roster < num_rooms * 4)
+		roster = q_min (41, num_rooms * 4);
 	const int regulars = roster - 2;
 	const int fiends = q_min (regulars, isfinite (karst_fiends.value) ? (int)CLAMP (0.0f, karst_fiends.value, 24.0f) : 4);
+	const int nroom_pool = (all_galleries && num_rooms > 3) ? num_rooms : 3;
 	for (int i = 0; i < roster; ++i)
 	{
-		const int room = i % 3;
-		const int *center = layout.point[galleries[room]];
+		const int room = i % nroom_pool;
+		const int *center = layout.point[galleries[room % 3]];
 		const unsigned salt = terrain_active->seed * 1812433253u + (unsigned)i * 2246822519u;
 		const char *target = i == 0 ? "karst_lower_target" : i == 1 ? "karst_upper_target" : NULL;
 		const char *kind = i == 0 ? "monster_ogre" : i == 1 ? "monster_hell_knight" : regular[(salt >> 16) % (sizeof (regular) / sizeof (*regular))];
@@ -2507,9 +2607,9 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 			// enemy can join another encounter if its gallery has no room.
 			// (first the whole start clearing in every gallery it may use, then less of it)
 			for (int level = 0; level < 3 && !found; ++level)
-				for (int attempt = 0; attempt < (target ? 1 : 3) && !found; ++attempt)
+				for (int attempt = 0; attempt < (target ? 1 : nroom_pool) && !found; ++attempt)
 				{
-					const int gallery = (room + attempt) % 3;
+					const int gallery = (room + attempt) % nroom_pool;
 					found = KarstVaultEncounterSpot (sites[gallery], site_counts[gallery], occupied, emitted, salt, crawler, level, spot);
 				}
 		}
@@ -2517,21 +2617,28 @@ static qboolean KarstFullEntities (char *lump, size_t size)
 			for (int level = 0; level < 3 && !found; ++level)
 				found = KarstFullEncounterSpot (center, occupied, emitted, salt, level, spot);
 		if (!found && target) // the marked targets carry the mission, so they may stand in another gallery, and closer to the way in
-			for (int g = 0; g < 6 && !found; ++g) // a site it can walk from in any gallery first, then a ledge
-				found = KarstVaultEncounterSpot (sites[(room + g) % 3], site_counts[(room + g) % 3], occupied, emitted, salt, g >= 3, 3, spot);
+			for (int g = 0; g < nroom_pool * 2 && !found; ++g) // a site it can walk from in any gallery first, then a ledge
+				found = KarstVaultEncounterSpot (sites[(room + g) % nroom_pool], site_counts[(room + g) % nroom_pool], occupied, emitted, salt, g >= nroom_pool, 3, spot);
 		if (!found)
 		{
 			Con_Printf ("Karst placement: no site for %s in gallery %d (%d sites)\n", kind, room, site_counts[room]);
 			if (target)
+			{
+				free (sites);
 				return false;
+			}
 			continue; // a cave one monster short beats no cave
 		}
 		if (!KarstAppendEntity (lump, size, kind, spot, ((int)(salt % 4) * 90 + turn) % 360, 1, target))
+		{
+			free (sites);
 			return false;
+		}
 		VectorCopy (spot, occupied[emitted]);
 		++emitted;
 	}
-	Con_Printf ("Karst galleries: graph %d, feature mask %u, %d monsters (%d crawling fiends, terrain_karst_roster %d)\n", layout.graph, sv_karst_features, emitted, fiends, roster);
+	free (sites);
+	Con_Printf ("Karst galleries: graph %d, feature mask %u, %d monsters (%d crawling fiends, terrain_karst_roster %d, %d rooms)\n", layout.graph, sv_karst_features, emitted, fiends, roster, nroom_pool);
 	return true;
 }
 
@@ -2568,7 +2675,7 @@ const char *SV_Terrain_MapEntities (const char *original)
 	if (!sv_karst_version)
 		return PlainCaveNoGrunts (original);
 
-	static char lump[16384];
+	static char lump[24576];
 	q_strlcpy (lump, "{\"classname\" \"worldspawn\" \"message\" \"Under the Workshop: Karst Survey\"}\n", sizeof (lump));
 	if (sv_karst_version >= TERRAIN_KARST_FULL_VERSION)
 	{
@@ -3166,6 +3273,14 @@ void SV_Terrain_PlayerFrame (edict_t *ent, int num)
 		const float top = terrain_jetpack_speed.value;
 		if (ent->v.velocity[2] < top)
 			ent->v.velocity[2] = q_min (top, ent->v.velocity[2] + terrain_jetpack_thrust.value * (float)host_frametime);
+	}
+
+	if ((buttons & 1) && SV_Mission_WantsImpacts () && ((int)ent->v.weapon == IT_AXE || (int)ent->v.weapon == IT_LIGHTNING))
+	{
+		vec3_t forward, right, up, eye;
+		AngleVectors (ent->v.v_angle, forward, right, up);
+		VectorAdd (ent->v.origin, ent->v.view_ofs, eye);
+		SV_Mission_MeleeCheck (ent, eye, forward);
 	}
 
 	if (terrain_axedig.value && (buttons & 1) && (int)ent->v.weapon == IT_AXE && qcvm->time >= sv_terrain_next_dig[num])

@@ -72,9 +72,9 @@ static int			   terrain_last_remesh_chunks;
 
 static cvar_t r_terrain = {"r_terrain", "1", CVAR_NONE};
 extern cvar_t r_terrain_model_light, r_fullbright, r_lightmap, r_gpulightmapupdate;
-static cvar_t r_terrain_lamp = {"r_terrain_lamp", "205", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off (450 before 2026-12-12)
-// the eye lamp's strength straight on (0.85 before 2026-12-12: it lit everything in view, so a flare hardly showed)
-static cvar_t r_terrain_lamp_strength = {"r_terrain_lamp_strength", "0.18", CVAR_NONE};
+static cvar_t r_terrain_lamp = {"r_terrain_lamp", "290", CVAR_NONE};		// reach of the eye lamp in units; 0 turns it off (205 before 2026-12-22, 450 before 2026-12-12)
+// the eye lamp's strength straight on (0.18 before 2026-12-22, 0.85 before 2026-12-12)
+static cvar_t r_terrain_lamp_strength = {"r_terrain_lamp_strength", "0.24", CVAR_NONE};
 cvar_t r_terrain_monster_glow = {"r_terrain_monster_glow", "0.15", CVAR_ARCHIVE}; // light a monster has of its own in the caves; 0 is none
 // dynamic lights' falloff on the terrain: 1 DarkPlaces' (full to about 40% of the radius, then a smooth tail), 0 the old (1 - d/r)^2
 static cvar_t r_terrain_dlight_falloff = {"r_terrain_dlight_falloff", "1", CVAR_NONE};
@@ -87,6 +87,7 @@ static cvar_t r_terrain_crease = {"r_terrain_crease", "0.93", CVAR_NONE};
 static cvar_t r_terrain_biome = {"r_terrain_biome", "1", CVAR_NONE};		// 0 rock cave, 1 ice cave
 static cvar_t r_terrain_ambient = {"r_terrain_ambient", "0.024", CVAR_NONE};
 static cvar_t r_terrain_dlights = {"r_terrain_dlights", "1.4", CVAR_NONE}; // strength of rockets, explosions, flares on the terrain; 0 off
+static cvar_t r_terrain_maxlight = {"r_terrain_maxlight", "1.15", CVAR_ARCHIVE}; // soft luminance ceiling so stacked flares + drill + room lights do not blow out to white
 cvar_t		  r_terrain_style = {"r_terrain_style", "1", CVAR_ARCHIVE}; // 0 original untextured ice, 1 workshop, 2 glacier, 3 Agartha
 cvar_t		  r_terrain_props = {"r_terrain_props", "1", CVAR_NONE};	 // 0 hides the styles' props and their lights
 
@@ -496,6 +497,7 @@ void R_Terrain_Init (void)
 	Cvar_RegisterVariable (&r_terrain_ambient);
 	Cvar_RegisterVariable (&r_terrain_biome);
 	Cvar_RegisterVariable (&r_terrain_dlights);
+	Cvar_RegisterVariable (&r_terrain_maxlight);
 	Cvar_RegisterVariable (&r_terrain_model_light);
 	Cvar_RegisterVariable (&r_terrain_style);
 	Cvar_RegisterVariable (&r_terrain_props);
@@ -582,15 +584,40 @@ void R_TerrainLightTerms (float ambient[4], float lamp[4])
 	lamp[3] = reach > 0.0f ? 1.0f / (reach * reach * 0.08f) : 0.0f;
 }
 
+// Soft luminance-preserving shoulder capping stacked light smoothly at r_terrain_maxlight.
+static inline void Terrain_ClampLight (float lit[3])
+{
+	const float cap = r_terrain_maxlight.value;
+	if (cap <= 0.0f)
+		return;
+	const float peak = q_max (lit[0], q_max (lit[1], lit[2]));
+	const float knee = cap * 0.65f;
+	if (peak > knee)
+	{
+		const float excess = peak - knee;
+		const float span = cap - knee;
+		const float scale = (knee + span * (excess / (excess + span))) / peak;
+		lit[0] *= scale;
+		lit[1] *= scale;
+		lit[2] *= scale;
+	}
+}
+
 // The light the cave would show at a point: ambient, the eye lamp and every dynamic light, with the terrain's own curves.
 // 1 is the surface's full colour. Without a normal (a whole model) the facing term is an average one.
 void R_TerrainLightAt (const vec3_t pos, const float *normal, float rgb[3])
 {
-	const dlight_t *lights[MAX_DLIGHTS];
-	float			light_rgb[MAX_DLIGHTS][3], ambient[4], lamp[4];
-	const int		num = Terrain_GatherLights (lights, light_rgb);
-	vec3_t			to;
-	R_TerrainLightTerms (ambient, lamp);
+	static int			   cached_frame = -1;
+	static const dlight_t *lights[MAX_DLIGHTS];
+	static float		   light_rgb[MAX_DLIGHTS][3], ambient[4], lamp[4];
+	static int			   num;
+	if (cached_frame != r_framecount)
+	{
+		cached_frame = r_framecount;
+		num = Terrain_GatherLights (lights, light_rgb);
+		R_TerrainLightTerms (ambient, lamp);
+	}
+	vec3_t to;
 	VectorSubtract (r_origin, pos, to);
 	float dist2 = DotProduct (to, to);
 	float facing = normal ? q_max (0.0f, DotProduct (to, normal) / sqrtf (dist2 + 1.0f)) : 0.7f;
@@ -607,6 +634,7 @@ void R_TerrainLightAt (const vec3_t pos, const float *normal, float rgb[3])
 		if (facing > 0.0f)
 			VectorMA (rgb, Terrain_DlightFall (dist, lights[n]->radius) * facing, light_rgb[n], rgb);
 	}
+	Terrain_ClampLight (rgb);
 }
 
 static void R_Terrain_Remesh_cb (cvar_t *var)
@@ -632,6 +660,7 @@ Terrain_LitFresh (terrain_draw_t *draw, int style, float lamp, const dlight_t *c
 	key = Terrain_KeyFloat (key, r_terrain_biome.value, 1.0f);
 	key = Terrain_KeyFloat (key, r_terrain_lamp_strength.value, 0.001f);
 	key = Terrain_KeyFloat (key, r_terrain_dlight_falloff.value, 1.0f);
+	key = Terrain_KeyFloat (key, r_terrain_maxlight.value, 0.01f);
 	for (int n = 0; n < num_near; ++n)
 	{
 		const dlight_t *dl = lights[near[n]];
@@ -792,6 +821,7 @@ void R_DrawTerrain (cb_context_t *cbx)
 				for (int c = 0; c < 3; ++c)
 					lit[c] += light_rgb[near_lights[n]][c] * fall;
 			}
+			Terrain_ClampLight (lit);
 			VectorCopy (v->pos, out[k].position);
 			out[k].texcoord[0] = out[k].texcoord[1] = 0.0f;
 			for (int c = 0; c < 3; ++c)
@@ -925,6 +955,7 @@ static void R_DrawTerrainTextured (cb_context_t *cbx)
 				for (int c = 0; c < 3; ++c)
 					lit[c] += light_rgb[near_lights[n]][c] * fall;
 			}
+			Terrain_ClampLight (lit);
 			float snow = CLAMP (0.0f, ((float)v->up / 255.0f - st->snow_from) * 3.0f, 1.0f);
 			if (v->material == TERRAIN_MAT_DIRT)
 				snow = q_min (snow + st->strata_snow, 1.0f); // packed-snow strata show on the walls too

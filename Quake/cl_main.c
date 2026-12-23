@@ -3841,13 +3841,51 @@ void CL_RelinkEntities (void)
 			{
 				// Readable pools of colour around the objective and side paths.
 				const char *name = ent->model->name;
-				if (!strcmp (name, "progs/utw/lift.mdl") || !strcmp (name, "progs/utw/drill.mdl"))
+				if (!strcmp (name, "progs/utw/drill.mdl"))
+				{
+					// Status-colored drill light (quantized pulse to preserve terrain CPU lighting cache):
+					// blue = inactive, pulsing yellow = defend, pulsing red = undefended/paused, green = done.
+					dl->origin[2] += 24;
+					const float qtime = floorf ((float)cl.time * 8.0f) * 0.125f;
+					if (ent->skinnum == 1)
+					{
+						const float p = 0.5f + 0.5f * sinf (qtime * 5.0f);
+						dl->radius = 195.0f + 50.0f * p;
+						dl->color[0] = 0.95f;
+						dl->color[1] = 0.76f;
+						dl->color[2] = 0.12f;
+					}
+					else if (ent->skinnum == 2)
+					{
+						const float p = 0.5f + 0.5f * sinf (qtime * 8.5f);
+						dl->radius = 195.0f + 55.0f * p;
+						dl->color[0] = 1.0f;
+						dl->color[1] = 0.10f;
+						dl->color[2] = 0.08f;
+					}
+					else if (ent->effects & EF_QEX_CANDLELIGHT)
+					{
+						const float p = (ent->effects & EF_BRIGHTFIELD) ? (0.5f + 0.5f * sinf (qtime * 4.5f)) : 0.0f;
+						dl->radius = 200.0f + 40.0f * p;
+						dl->color[0] = 0.16f;
+						dl->color[1] = 0.92f;
+						dl->color[2] = 0.34f;
+					}
+					else
+					{
+						dl->radius = 185.0f;
+						dl->color[0] = 0.18f;
+						dl->color[1] = 0.56f;
+						dl->color[2] = 1.0f;
+					}
+				}
+				else if (!strcmp (name, "progs/utw/lift.mdl"))
 				{
 					dl->origin[2] += 18;
-					dl->radius = 144;
+					dl->radius = 160;
 					dl->color[0] = 0.82f;
-					dl->color[1] = 0.41f;
-					dl->color[2] = 0.13f;
+					dl->color[1] = 0.45f;
+					dl->color[2] = 0.16f;
 				}
 				else if (!strcmp (name, "progs/hyperborea/statue_seal.mdl"))
 				{

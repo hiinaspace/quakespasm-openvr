@@ -65,6 +65,15 @@ void	   Terrain_RunSlabs (terrain_slab_t fn, int count, void *ctx, float from, f
 #define TERRAIN_WIRE_CHUNKS 15 // chunks per axis at most: what a server may build (DRG_SIZE_MAX) and a client accepts
 #define TERRAIN_PLAN_LINES 8192
 #define TERRAIN_PLAN_ROOMS 16
+#define TERRAIN_PLAN_EDGES 24
+#define TERRAIN_PLAN_EDGE_PTS 16
+typedef struct
+{
+	int	  a, b;	  // indices into terrain_plan_t.rooms[]
+	int	  kind;	  // 0=main, 1=loop, 2=drop, 3=pocket
+	int	  npts;
+	float pts[TERRAIN_PLAN_EDGE_PTS][3]; // world coords along connector centerline from a -> b
+} terrain_plan_edge_t;
 typedef struct
 {
 	float p[2][3];
@@ -96,6 +105,8 @@ typedef struct
 	int macro_temples;	  // buried Seal Cult temple connectors (kit_temple_*), at most two per macro cave
 	int num_rooms;
 	terrain_plan_room_t rooms[TERRAIN_PLAN_ROOMS];
+	int num_edges;
+	terrain_plan_edge_t edges[TERRAIN_PLAN_EDGES];
 	float chords[64][2][3];
 	terrain_line_t lines[TERRAIN_PLAN_LINES];
 } terrain_plan_t;
@@ -606,6 +617,9 @@ void		 SV_Director_HoldStage (int stage, int stages, double total, double left, 
 void		 SV_Director_HoldTick (double active_dt, double left);														 // drill seconds that passed (0 stalled), seconds left
 const char *SV_Director_HoldWarning (void);																				 // the countdown's warning line, "" when none
 void		 SV_Director_HoldEnd (const char *why);																		 // the drill is through
+void		 SV_Director_HoldHeavy (qboolean heavy);																	 // bias waves toward tier-2 heavy/miniboss types
+void		 SV_Director_DropSupply (const float pos[3], int count);													 // drop tailored ammo resupply packs after a hold
+qboolean	 SV_Terrain_FindFloorNear (const float world_pos[3], float radius, float out[3]);							 // walkable floor near a world point
 void	 SV_Director_MissionNote (const char *variant, const char *phase, const char *detail); // a "mission" record in the director's file
 void	 SV_Terrain_MissionComplete (double started); // a variant without a Karst beacon ends the level the way the beacon does
 /* sv_terrain.c: what the director reads and the few things it touches */

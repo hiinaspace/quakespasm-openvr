@@ -81,10 +81,12 @@ static const hub_entry_t hub_table[] = {
 	 "drgbox", TERRAIN_KARST_VAULT_VERSION},
 	{"holdout_new", "DRILL HOLDOUT\nStart the drill and hold\nuntil it is through", "Big glacier: waves for 90 seconds", Hub_Mission,
 	 MISSION_HOLDOUT, "drgbig", TERRAIN_KARST_GLACIER_VERSION},
+	{"clear_new", "DEEP HOLD\nClear the caverns, hold 3 beacons,\ndefend extraction", "Macro glacier: 3 holds + extraction defense", Hub_Mission,
+	 MISSION_CLEAR, "drgtall", TERRAIN_KARST_GLACIER_VERSION},
 	// worm_new is cut from the hub for now (the Worm mission itself is untouched in sv_mission.c)
-	{"drill_easy", "EASY SLEIGH DRILL\nRandom Cave Mission (Skill 0 - Normal)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 0, "normal"},
-	{"drill_medium", "MEDIUM SLEIGH DRILL\nRandom Cave Mission (Skill 1 - Normal)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 1, "normal"},
-	{"drill_hard", "HARD SLEIGH DRILL\nRandom Cave Mission (Skill 2 - Hard)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 2, "hard"},
+	{"drill_easy", "EASY SLEIGH DRILL\nDeep Hold Cave Mission (Skill 0 - Normal)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 0, "normal"},
+	{"drill_medium", "MEDIUM SLEIGH DRILL\nDeep Hold Cave Mission (Skill 1 - Normal)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 1, "normal"},
+	{"drill_hard", "HARD SLEIGH DRILL\nDeep Hold Cave Mission (Skill 2 - Hard)\nStep in to launch", NULL, Hub_Drill, 0, NULL, 0, 2, "hard"},
 	{"flight_first", "TASTING FLIGHT\nStep in to start it", NULL, Hub_FlightFirst},
 	{"titan", "GLACIER TITAN", NULL, Hub_Titan}, // the label is made by Hub_Label
 };
@@ -282,28 +284,40 @@ static int Hub_Mission (const hub_entry_t *entry, char *map, size_t size)
 	return SV_HUB_LEVEL;
 }
 
-// A sleigh drill bay: skill and director difficulty from the row, then a random Survey, Vaults or Holdout (never the
-// Worm) on the large shell: drgtall with terrain_macro 1 when both exist, else drgbig.
+static cvar_t terrain_hub_legacy_modes = {"terrain_hub_legacy_modes", "0", CVAR_NONE}; // 1 restores random Survey/Vaults/Holdout rotation on sleigh drills
+
+// A sleigh drill bay: skill and director difficulty from the row, then Deep Hold (MISSION_CLEAR) on drgtall
+// by default, or the legacy Survey/Vaults/Holdout rotation when terrain_hub_legacy_modes is 1.
 static int Hub_Drill (const hub_entry_t *entry, char *map, size_t size)
 {
-	static const int missions[] = {MISSION_SURVEY, MISSION_VAULTS, MISSION_HOLDOUT};
-	static const char *const mission_names[] = {"Karst Survey", "Vault Run", "Drill Holdout"};
-	static int last_pick = -1;
-	int pick = (int)(Hub_NewSeed () % countof (missions));
-	if (pick == last_pick)
-		pick = (pick + 1) % (int)countof (missions);
-	last_pick = pick;
 	const qboolean macro = COM_FileExists ("maps/drgtall.bsp", NULL) && Cvar_FindVar ("terrain_macro");
 	hub_entry_t	   drill = *entry;
-	drill.mission = missions[pick];
-	drill.cave = macro ? "drgtall" : "drgbig";
+	const char	  *mname = "Deep Hold";
+	if (!terrain_hub_legacy_modes.value && macro)
+	{
+		drill.mission = MISSION_CLEAR;
+		drill.cave = "drgtall";
+	}
+	else
+	{
+		static const int		 missions[] = {MISSION_SURVEY, MISSION_VAULTS, MISSION_HOLDOUT};
+		static const char *const mission_names[] = {"Karst Survey", "Vault Run", "Drill Holdout"};
+		static int				 last_pick = -1;
+		int						 pick = (int)(Hub_NewSeed () % countof (missions));
+		if (pick == last_pick)
+			pick = (pick + 1) % (int)countof (missions);
+		last_pick = pick;
+		drill.mission = missions[pick];
+		drill.cave = macro ? "drgtall" : "drgbig";
+		mname = mission_names[pick];
+	}
 	drill.recipe = TERRAIN_KARST_GLACIER_VERSION; // the large shell is the Glacier recipe's, as in the expedition
 	Cvar_SetValue ("skill", (float)entry->skill);
 	Cvar_Set ("terrain_director_difficulty", entry->director);
 	hub_want_macro = macro;
 	static const char *const tier[] = {"EASY", "MEDIUM", "HARD"};
-	const char *text = va ("%s SLEIGH DRILL\n%s\nSkill %d - %s", tier[CLAMP (0, entry->skill, 2)], mission_names[pick], entry->skill, entry->director);
-	Con_Printf ("hub: drill %s -> %s, skill %d, director %s, shell %s\n", entry->name, mission_names[pick], entry->skill, entry->director, drill.cave);
+	const char *text = va ("%s SLEIGH DRILL\n%s\nSkill %d - %s", tier[CLAMP (0, entry->skill, 2)], mname, entry->skill, entry->director);
+	Con_Printf ("hub: drill %s -> %s, skill %d, director %s, shell %s\n", entry->name, mname, entry->skill, entry->director, drill.cave);
 	Hub_CenterprintAll (text);
 	return Hub_Mission (&drill, map, size);
 }
@@ -1136,6 +1150,7 @@ void SV_Hub_Init (void)
 	Cvar_RegisterVariable (&terrain_hub_seeds_vaults);
 	Cvar_RegisterVariable (&terrain_hub_seeds_holdout);
 	Cvar_RegisterVariable (&terrain_hub_seeds_worm);
+	Cvar_RegisterVariable (&terrain_hub_legacy_modes);
 	Cmd_AddCommand ("hub_loadout", Hub_Loadout_f);
 	Cmd_AddCommand ("hub_return", Hub_Return_f);
 	Cmd_AddCommand ("hub_portal", Hub_Portal_f);

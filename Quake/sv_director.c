@@ -86,6 +86,7 @@ static const dtype_t dtypes[] = {
 	{"robot2",	"monster_enforcer",	  "progs/enforcer.mdl",	 4,	 HAB_WALK, 40, 1, 2, 1, 16, 4,	 {-16, -16, -24}, {16, 16, 40}},
 	{"robot0",	"monster_enforcer",	  "progs/enforcer.mdl",	 2,	 HAB_WALK, 75, 1, 1, 2, 6, 3,	 {-16, -16, -24}, {16, 16, 64}},
 	{"robot1",	"monster_enforcer",	  "progs/enforcer.mdl",	 3,	 HAB_WIDE, 110, 1, 1, 2, 3, 2,	 {-32, -32, -24}, {32, 32, 64}},
+	{"vore",	"monster_shalrath",	  "progs/shalrath.mdl", -1, HAB_WIDE, 95,  1, 1, 2, 3, 2,	 {-32, -32, -24}, {32, 32, 64}},
 	{"yeti",	"monster_shambler",	  "progs/shambler.mdl",	 1,	 HAB_WIDE, 145, 1, 1, 2, 2, 1,	 {-32, -32, -24}, {32, 32, 64}},
 };
 #define NUM_TYPES ((int)(sizeof (dtypes) / sizeof (dtypes[0])))
@@ -757,8 +758,8 @@ static qboolean FindAnchor (terrain_nav_t *nav, const dtype_t *ty, int side, flo
  * respawn (world.c, item_* ammo classnames only) never refills it. Telemetry calls these pickups "drop".
  * ------------------------------------------------------------------------------------------ */
 
-static cvar_t drop_chance = {"terrain_drop_chance", "0.5", CVAR_NONE}; // share of kills that leave a backpack (0 is off)
-static cvar_t drop_ratio = {"terrain_drop_ratio", "0.5", CVAR_NONE};	 // ammo damage a kill gives back per point of the monster's health, on average
+static cvar_t drop_chance = {"terrain_drop_chance", "0.65", CVAR_NONE}; // share of kills that leave a backpack (0 is off; scales up dynamically when low on ammo)
+static cvar_t drop_ratio = {"terrain_drop_ratio", "0.90", CVAR_NONE};	 // ammo damage a kill gives back per point of the monster's health, on average
 
 #define MAX_DROPS 64
 static struct
@@ -793,13 +794,8 @@ static qboolean SelfDropper (const char *cls)
 	return !strcmp (cls, "monster_army") || !strcmp (cls, "monster_ogre") || !strcmp (cls, "monster_ogre_marksman");
 }
 
-static void KillDrop (mon_t *m, edict_t *ed)
+static qboolean Drop_ResolveProgs (dfunction_t **touch_out, dfunction_t **remove_out, int *model_out)
 {
-	const float chance = CLAMP (0.0f, drop_chance.value, 1.0f), ratio = q_max (drop_ratio.value, 0.0f);
-	if (chance <= 0.0f || ratio <= 0.0f || m->health0 <= 0.0f || SelfDropper (PR_GetString (ed->v.classname)))
-		return;
-	if (DropRand () >= chance)
-		return;
 	static dfunction_t *touch, *remove;
 	static int			model_index;
 	static void		   *funcs_of;
@@ -813,7 +809,65 @@ static void KillDrop (mon_t *m, edict_t *ed)
 			if (!strcmp (sv.model_precache[i], "progs/backpack.mdl"))
 				model_index = i;
 	}
-	if (!touch || !remove || !model_index)
+	*touch_out = touch;
+	*remove_out = remove;
+	*model_out = model_index;
+	return touch && remove && model_index;
+}
+
+static edict_t *Drop_SpawnBackpack (const float origin[3], int kind, int units, float toss_spread)
+{
+	dfunction_t *touch, *remove;
+	int			 model_index;
+	if (!Drop_ResolveProgs (&touch, &remove, &model_index))
+		return NULL;
+	edict_t		*item = ED_Alloc ();
+	const vec3_t mins = {-16, -16, 0}, maxs = {16, 16, 56};
+	vec3_t		 at;
+	VectorCopy (origin, at);
+	for (int k = 0; k < 4; ++k)
+	{
+		vec3_t p = {origin[0], origin[1], origin[2] + 24.0f * (float)k};
+		if (!terrain_active || !Terrain_BoxOverlaps (terrain_active, p, mins, maxs))
+		{
+			VectorCopy (p, at);
+			break;
+		}
+	}
+	item->v.classname = PR_SetEngineString ("item_backpack");
+	VectorCopy (at, item->v.origin);
+	item->v.ammo_shells = kind == 0 ? (float)units : 0.0f;
+	item->v.ammo_nails = kind == 1 ? (float)units : 0.0f;
+	item->v.ammo_rockets = kind == 2 ? (float)units : 0.0f;
+	item->v.ammo_cells = kind == 3 ? (float)units : 0.0f;
+	item->v.items = 0; // no weapon in it: BackpackTouch keeps the player's
+	item->v.velocity[0] = (-0.5f + DropRand ()) * toss_spread;
+	item->v.velocity[1] = (-0.5f + DropRand ()) * toss_spread;
+	item->v.velocity[2] = 280.0f;
+	item->v.flags = FL_ITEM;
+	item->v.solid = SOLID_TRIGGER;
+	item->v.movetype = MOVETYPE_TOSS;
+	item->v.model = PR_SetEngineString ("progs/backpack.mdl");
+	item->v.modelindex = model_index;
+	VectorCopy (mins, item->v.mins);
+	VectorCopy (maxs, item->v.maxs);
+	VectorSubtract (maxs, mins, item->v.size);
+	item->v.touch = touch - qcvm->functions;
+	item->v.think = remove - qcvm->functions;
+	item->v.nextthink = (float)qcvm->time + 120.0f;
+	SV_LinkEdict (item, false);
+	drops[drops_next].edict = NUM_FOR_EDICT (item);
+	drops[drops_next].nextthink = item->v.nextthink;
+	drops_next = (drops_next + 1) % MAX_DROPS;
+	++drops_made;
+	drops_units[kind] += units;
+	return item;
+}
+
+static void KillDrop (mon_t *m, edict_t *ed)
+{
+	const float chance = CLAMP (0.0f, drop_chance.value, 1.0f), ratio = q_max (drop_ratio.value, 0.0f);
+	if (chance <= 0.0f || ratio <= 0.0f || m->health0 <= 0.0f || SelfDropper (PR_GetString (ed->v.classname)))
 		return;
 	// who it is for: the killer (the progs make the attacker the enemy), else the nearest player
 	edict_t *pl = PROG_TO_EDICT (ed->v.enemy);
@@ -834,18 +888,30 @@ static void KillDrop (mon_t *m, edict_t *ed)
 		if (!pl)
 			return;
 	}
-	// which ammunition: one the player's weapons use, the emptier the likelier
-	static const float per_unit[4] = {24.0f, 9.0f, 100.0f, 30.0f}, full[4] = {100.0f, 200.0f, 100.0f, 100.0f}, base[4] = {1.0f, 1.0f, 0.6f, 0.6f};
-	static const int   lo[4] = {3, 6, 1, 3}, hi[4] = {20, 40, 5, 15};
+	// which ammunition: one the player's weapons use, the emptier the likelier; dynamically scale up when running low
+	static const float per_unit[4] = {24.0f, 9.0f, 100.0f, 30.0f}, full[4] = {100.0f, 200.0f, 100.0f, 100.0f}, base[4] = {1.0f, 1.0f, 0.75f, 0.75f};
+	static const int   lo[4] = {4, 10, 2, 5}, hi[4] = {24, 50, 8, 20};
 	const int		   items = (int)pl->v.items;
 	const qboolean	   has[4] = {true, (items & (IT_NAILGUN | IT_SUPER_NAILGUN)) != 0, (items & (IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER)) != 0, (items & IT_LIGHTNING) != 0};
 	const float		   have[4] = {pl->v.ammo_shells, pl->v.ammo_nails, pl->v.ammo_rockets, pl->v.ammo_cells};
-	float			   w[4], total = 0.0f;
+	float			   w[4], total = 0.0f, fill_sum = 0.0f;
+	int				   owned = 0;
 	for (int i = 0; i < 4; ++i)
 	{
-		w[i] = has[i] ? base[i] * (0.15f + q_max (0.0f, 1.0f - have[i] / full[i])) : 0.0f;
+		const float f = CLAMP (0.0f, have[i] / full[i], 1.0f);
+		w[i] = has[i] ? base[i] * (0.12f + (1.0f - f) * (1.0f - f)) : 0.0f;
 		total += w[i];
+		if (has[i])
+		{
+			fill_sum += f;
+			++owned;
+		}
 	}
+	const float avg_fill = owned > 0 ? fill_sum / (float)owned : 1.0f;
+	const float scarcity = CLAMP (0.0f, (0.45f - avg_fill) / 0.45f, 1.0f); // 0 when stocked, 1 when dry
+	const float eff_chance = CLAMP (0.0f, chance + (1.0f - chance) * scarcity, 1.0f);
+	if (DropRand () >= eff_chance)
+		return;
 	int	  kind = 0;
 	float r = DropRand () * total;
 	for (int i = 0; i < 4; ++i)
@@ -857,52 +923,16 @@ static void KillDrop (mon_t *m, edict_t *ed)
 		}
 		r -= w[i];
 	}
-	// how much: on average ratio x its health in damage, over the kills that drop
-	const float want = ratio * m->health0 / chance / per_unit[kind];
+	// how much: on average ratio x its health in damage, boosted up to 1.85x when the player is running dry
+	const float eff_ratio = ratio * (1.0f + 0.85f * scarcity);
+	const float want = eff_ratio * m->health0 / eff_chance / per_unit[kind];
 	int			units = (int)want + (DropRand () < want - floorf (want) ? 1 : 0);
 	units = CLAMP (lo[kind], units, hi[kind]);
 
-	edict_t		 *item = ED_Alloc ();
-	const vec3_t  mins = {-16, -16, 0}, maxs = {16, 16, 56};
-	vec3_t		  at;
-	VectorCopy (ed->v.origin, at);
-	at[2] -= 24.0f; // DropBackpack's place: the feet of a standing monster
-	for (int k = 0; k < 4; ++k)
-	{
-		vec3_t p = {ed->v.origin[0], ed->v.origin[1], ed->v.origin[2] - 24.0f + 24.0f * (float)k};
-		if (!terrain_active || !Terrain_BoxOverlaps (terrain_active, p, mins, maxs))
-		{
-			VectorCopy (p, at);
-			break;
-		}
-	}
-	item->v.classname = PR_SetEngineString ("item_backpack");
-	VectorCopy (at, item->v.origin);
-	item->v.ammo_shells = kind == 0 ? (float)units : 0.0f;
-	item->v.ammo_nails = kind == 1 ? (float)units : 0.0f;
-	item->v.ammo_rockets = kind == 2 ? (float)units : 0.0f;
-	item->v.ammo_cells = kind == 3 ? (float)units : 0.0f;
-	item->v.items = 0; // no weapon in it: BackpackTouch keeps the player's
-	item->v.velocity[0] = -100.0f + DropRand () * 200.0f;
-	item->v.velocity[1] = -100.0f + DropRand () * 200.0f;
-	item->v.velocity[2] = 300.0f;
-	item->v.flags = FL_ITEM;
-	item->v.solid = SOLID_TRIGGER;
-	item->v.movetype = MOVETYPE_TOSS;
-	item->v.model = PR_SetEngineString ("progs/backpack.mdl");
-	item->v.modelindex = model_index;
-	VectorCopy (mins, item->v.mins);
-	VectorCopy (maxs, item->v.maxs);
-	VectorSubtract (maxs, mins, item->v.size);
-	item->v.touch = touch - qcvm->functions;
-	item->v.think = remove - qcvm->functions;
-	item->v.nextthink = (float)qcvm->time + 120.0f;
-	SV_LinkEdict (item, false);
-	drops[drops_next].edict = NUM_FOR_EDICT (item);
-	drops[drops_next].nextthink = item->v.nextthink;
-	drops_next = (drops_next + 1) % MAX_DROPS;
-	++drops_made;
-	drops_units[kind] += units;
+	vec3_t	 base_at = {ed->v.origin[0], ed->v.origin[1], ed->v.origin[2] - 24.0f};
+	edict_t *item = Drop_SpawnBackpack (base_at, kind, units, 200.0f);
+	if (!item)
+		return;
 	static const char *const ammo_names[4] = {"shells", "nails", "rockets", "cells"};
 	J_Begin ("drop");
 	J_Int ("id", m->managed ? m->id : 0);
@@ -913,6 +943,53 @@ static void KillDrop (mon_t *m, edict_t *ed)
 	J_Int ("n", units);
 	J_Int ("edict", NUM_FOR_EDICT (item));
 	J_End ();
+}
+
+// Post-hold resupply: drops tailored ammo backpacks beside a cleared beacon for the crew's emptiest pools.
+void SV_Director_DropSupply (const float pos[3], int count)
+{
+	if (!sv.active || count <= 0)
+		return;
+	static const float full[4] = {100.0f, 200.0f, 100.0f, 100.0f};
+	static const int   pack_units[4] = {14, 32, 5, 14};
+	float			   min_fill[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+	qboolean		   any_has[4] = {true, false, false, false};
+	for (int i = 0; i < svs.maxclients; ++i)
+	{
+		client_t *c = &svs.clients[i];
+		if (!c->active || !c->spawned || !c->edict || c->edict->free || c->edict->v.health <= 0)
+			continue;
+		edict_t		  *pl = c->edict;
+		const int	   items = (int)pl->v.items;
+		const qboolean has[4] = {true, (items & (IT_NAILGUN | IT_SUPER_NAILGUN)) != 0, (items & (IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER)) != 0, (items & IT_LIGHTNING) != 0};
+		const float	   have[4] = {pl->v.ammo_shells, pl->v.ammo_nails, pl->v.ammo_rockets, pl->v.ammo_cells};
+		for (int a = 0; a < 4; ++a)
+			if (has[a])
+			{
+				any_has[a] = true;
+				min_fill[a] = q_min (min_fill[a], CLAMP (0.0f, have[a] / full[a], 1.0f));
+			}
+	}
+	int order[4] = {0, 1, 2, 3};
+	for (int a = 0; a < 4; ++a)
+		for (int b = a + 1; b < 4; ++b)
+		{
+			const float sa = any_has[order[a]] ? min_fill[order[a]] : 2.0f;
+			const float sb = any_has[order[b]] ? min_fill[order[b]] : 2.0f;
+			if (sb < sa)
+			{
+				const int t = order[a];
+				order[a] = order[b];
+				order[b] = t;
+			}
+		}
+	for (int k = 0; k < count; ++k)
+	{
+		const int	kind = order[k % 4];
+		const float ang = (float)k * 2.1f + 0.5f;
+		vec3_t		spot = {pos[0] + cosf (ang) * 36.0f, pos[1] + sinf (ang) * 36.0f, pos[2] + 16.0f};
+		Drop_SpawnBackpack (spot, kind, pack_units[kind], 160.0f);
+	}
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -1293,11 +1370,20 @@ static float Elapsed (void)
 	return (float)MissionTime ();
 }
 
+static qboolean hold_heavy; // extraction defense: immediately unlock and weight tier-2 heavy/miniboss enemies
+
+void SV_Director_HoldHeavy (qboolean heavy)
+{
+	hold_heavy = heavy;
+}
+
 static qboolean TypeAllowed (int type, qboolean event)
 {
 	const dtype_t *ty = &dtypes[type];
 	if (!dir.avail[type] || dir.live_by_type[type] >= ty->live)
 		return false;
+	if (hold_heavy && event)
+		return true;
 	const float t = Elapsed ();
 	const float need = ty->tier == 0 ? 0.0f : ty->tier == 1 ? 75.0f : 150.0f;
 	return t >= (event ? need * 0.5f : need);
@@ -1313,6 +1399,8 @@ static int ChooseType (float room, qboolean event)
 		w[i] = TypeAllowed (i, event) && dtypes[i].cost * dtypes[i].gmin <= room && (!walk_isolated || dtypes[i].habitat == HAB_FLY) ? dtypes[i].weight : 0;
 		if (event && dtypes[i].tier >= 1)
 			w[i] = w[i] * 2; // a swarm or a wave is not only rats
+		if (hold_heavy && event && dtypes[i].tier >= 2)
+			w[i] = w[i] * 5; // extraction finale: yeti, mechs, and vores lead the resistance
 		total += w[i];
 	}
 	if (!total)
@@ -1350,11 +1438,11 @@ static const struct
 	float		target, relax, burst, quiet, swarm;
 	float		rest; // the breather starts once the pressure is under this share of the target; 0: at once, fight or no fight
 } difficulties[] = {
-	{"normal", 0.65f, 1.8f, 0.75f, 1.75f, 1.67f, 0.4f},
+	{"normal", 0.65f, 1.35f, 0.75f, 1.75f, 1.67f, 0.4f},
 	{"hard", 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f},
 };
 
-#define RELAX_WAIT 30.0 // seconds a breather's clock waits for the fight to end, at most
+#define RELAX_WAIT 18.0 // seconds a breather's clock waits for the fight to end, at most
 
 static int Difficulty (void)
 {
@@ -1383,7 +1471,9 @@ static double SwarmPeriod (void)
 
 static float TargetThreat (void)
 {
-	const int n = q_max (1, LivePlayers ());
+	// Smooth across momentary teammate deaths in co-op so a single down does not halve a hold's threat budget
+	const int floor_n = dir.nplayers >= 2 ? dir.nplayers : 1;
+	const int n = q_max (1, q_max (LivePlayers (), (LivePlayers () + floor_n + 1) / 2));
 	return q_max (director_budget.value, 0.0f) * difficulties[Difficulty ()].target * SkillFactor () * (55.0f + 28.0f * (float)(n - 1));
 }
 
@@ -1597,7 +1687,8 @@ static void HoldPlan (int kind, double at, float mult)
 
 static void HoldWarn (void)
 {
-	const char *from = hold.lane == 3 ? "from both sides" : va ("from the %s", LaneName (hold.lane));
+	const char *lname = LaneName (hold.lane);
+	const char *from = !strcmp (lname, "both") ? "from both sides" : !strcmp (lname, "any") ? "from all sides" : va ("from the %s", lname);
 	q_snprintf (hold.warn_text, sizeof (hold.warn_text), "INCOMING %s", from);
 	CenterPrintAll (va ("Wave %d of %d\n%s", hold.stage, hold.stages, hold.warn_text));
 	SoundAll (warn_sound);
@@ -2631,6 +2722,7 @@ void SV_Director_NewMap (void)
 	mons_cap = 0;
 	memset (&dir, 0, sizeof (dir));
 	memset (&hold, 0, sizeof (hold));
+	hold_heavy = false;
 	warn_sound = NULL;
 	memset (drops, 0, sizeof (drops));
 	drops_next = drops_made = 0;

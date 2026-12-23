@@ -27,6 +27,7 @@ typedef enum
 	OBJ_KIND_HOLDOUT, // Drill Holdout
 	OBJ_KIND_WORM,	  // Worm Hunt
 	OBJ_KIND_TITAN,	  // the Glacier Titan
+	OBJ_KIND_CLEAR,	  // Deep Hold: clear galleries, hold big caverns, defend extraction
 	OBJ_KIND_COUNT
 } obj_kind_t;
 
@@ -51,6 +52,11 @@ typedef enum
 	OBJ_PHASE_TITAN_LIFT,	  // titan: ride the lifts to the deck under the next relay (targets: the deck, the relay)
 	OBJ_PHASE_TITAN_RELAY,	  // titan: the relay is exposed, break it
 	OBJ_PHASE_TITAN_FALLEN,	  // titan: defeated
+	OBJ_PHASE_CLEAR_EXPLORE,  // clear: follow the lights to uncleared caverns (count/total: holds done/3)
+	OBJ_PHASE_CLEAR_HOLD,	  // clear: holding a big cavern (timer, count/total: wave/stages)
+	OBJ_PHASE_CLEAR_HOLD_STALLED, // clear: nobody near the active beacon, timer paused
+	OBJ_PHASE_CLEAR_FINAL_BTN, // clear: all big caverns cleared, hit the beacon button to call extraction
+	OBJ_PHASE_CLEAR_EXTRACT_DEFEND, // clear: defend the extraction lift (timer, count/total: wave/stages)
 	OBJ_PHASE_COUNT
 } obj_phase_t;
 
@@ -90,6 +96,16 @@ typedef struct obj_snapshot_s
 	char		 action[OBJ_ACTION_SIZE]; // the reminder line, plain text
 } obj_snapshot_t;
 
+typedef struct
+{
+	int		 generation;
+	unsigned cleared_mask; // bit i: room i in terrain_plan_t.rooms[] is cleared (lit)
+	unsigned hold_mask;	   // bit i: room i is a big holdout cavern
+	int		 active_room;  // room currently running a defense hold, or -1
+	int		 extract_room; // room selected for extraction once called, or -1
+	int		 guide_room;   // target room when all holds are done (final button), or -1
+} room_sync_t;
+
 // Server (sv_mission.c)
 struct client_s;
 void	 SV_Objective_SendToClient (struct client_s *client); // each frame after the client's datagram (sv_terrain.c)
@@ -100,6 +116,7 @@ qboolean SV_Giant_Objective (obj_snapshot_t *o);		  // sv_giant.c: the Glacier T
 // The last snapshot received for this map, or NULL. targets_fresh is false once OBJ_TARGET_EXPIRE passed without
 // any snapshot (positions may be stale then; the action text still stands).
 const obj_snapshot_t *CL_Objective_Get (double *received_realtime, qboolean *targets_fresh);
+const room_sync_t	 *CL_MissionRooms_Get (void);
 void				  CL_Objective_Clear (void);
 void				  CL_Objective_DrawLine (struct cb_context_s *cbx);
 
