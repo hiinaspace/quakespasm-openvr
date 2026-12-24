@@ -1,0 +1,17 @@
+// Under the Workshop. Start the engine with "-game utw"; New Game goes to the workshop.
+exec default.cfg
+
+// The mod's own settings. Your changes to these belong in utw/autoexec.cfg.
+sp_start_map workhub
+terrain_hub workhub
+terrain_hub_boss_after 2
+terrain_escape 1
+sv_nofriendlyfire 1
+cl_workshop_binds 1
+bind F6 "terrain_flare"
+
+exec config.cfg
+exec autoexec.cfg
+
+menu_main
+stuffcmds

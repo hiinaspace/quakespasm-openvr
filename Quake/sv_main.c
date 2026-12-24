@@ -1113,7 +1113,7 @@ void SV_CalcStats (client_t *client, int *statsi, float *statsf, const char **st
 	if (items2_valid)
 		items = (int)((uint32_t)ent->v.items | ((uint32_t)items2 << 23));
 	else
-		items = (int)((uint32_t)ent->v.items | ((uint32_t)pr_global_struct->serverflags << 28));
+		items = (int)((uint32_t)ent->v.items | (((uint32_t)pr_global_struct->serverflags & 15) << 28));
 
 	memset (statsi, 0, sizeof (*statsi) * MAX_CL_STATS);
 	memset (statsf, 0, sizeof (*statsf) * MAX_CL_STATS);
@@ -4741,7 +4741,7 @@ void SV_WriteClientdataToMessage (client_t *client, sizebuf_t *msg)
 	if (SV_ReadOptionalInventoryField (ent, "items2", &items2))
 		items = (int)ent->v.items | ((uint32_t)items2 << 23);
 	else
-		items = (int)ent->v.items | ((int)pr_global_struct->serverflags << 28);
+		items = (int)ent->v.items | (((int)pr_global_struct->serverflags & 15) << 28); // sv_hub.c keeps a count above the sigils
 
 	bits |= SU_ITEMS;
 

@@ -146,6 +146,23 @@ static int hub_titan_glow_models[HUB_TITAN_MAX_GLOW];
 static int hub_titan_num_glow;
 static int hub_titan_revealed = -1;
 
+// Solo, the mission count also rides in serverflags, above the four sigil bits and what mods use, because saved
+// games keep those: a save made in the hub brings the Titan's gate back as it was.
+#define HUB_FLAGS_SHIFT 8
+static void Hub_SetMissions (int count)
+{
+	hub_missions = count;
+	if (svs.maxclients != 1)
+		return;
+	const qboolean switched = (qcvm != &sv.qcvm);
+	if (switched)
+		PR_SwitchQCVM (&sv.qcvm);
+	svs.serverflags = ((int)pr_global_struct->serverflags & ((1 << HUB_FLAGS_SHIFT) - 1)) | CLAMP (0, count, 255) << HUB_FLAGS_SHIFT;
+	pr_global_struct->serverflags = svs.serverflags;
+	if (switched)
+		PR_SwitchQCVM (NULL);
+}
+
 static void Hub_Event (const char *what, const char *detail)
 {
 	tel_json_t *j = Tel_SvEventBegin ("hub");
@@ -771,7 +788,7 @@ static void Hub_UnlockTitan_f (void)
 		Con_Printf ("hub_unlock_titan: no server\n");
 		return;
 	}
-	hub_missions = q_max (hub_missions, q_max (0, (int)terrain_hub_boss_after.value));
+	Hub_SetMissions (q_max (hub_missions, q_max (0, (int)terrain_hub_boss_after.value)));
 	Hub_UpdateTitanReveal ();
 }
 
@@ -865,6 +882,8 @@ void SV_Hub_Frame (void)
 	}
 	if (hub_num_portals)
 	{
+		if (svs.maxclients == 1)
+			hub_missions = svs.serverflags >> HUB_FLAGS_SHIFT; // a loaded game brings its own count
 		Hub_Labels ();
 		Hub_UpdateTitanReveal ();
 	}
@@ -879,12 +898,12 @@ void SV_Hub_Frame (void)
 		hub_mission_counted = true;
 		if (titan)
 		{
-			hub_missions = 0;
+			Hub_SetMissions (0);
 			Con_Printf ("hub: Glacier Titan defeated, the mission count is back to 0 (Titan locked)\n");
 		}
 		else
 		{
-			++hub_missions;
+			Hub_SetMissions (hub_missions + 1);
 			Con_Printf ("hub: mission %d complete, %d remaining before the Titan\n", hub_missions, Hub_MissionsLeft ());
 			Hub_Event ("mission_complete", NULL);
 			if (!Hub_MissionsLeft () && !Hub_TitanClosed ())
@@ -892,6 +911,8 @@ void SV_Hub_Frame (void)
 		}
 	}
 	if (!terrain_hub.string[0])
+		return;
+	if (titan && SV_Giant_CreditsLeft () > 0)
 		return;
 	if (!hub_ended_at)
 		hub_ended_at = now;
@@ -916,7 +937,7 @@ void SV_Hub_Frame (void)
 	{
 		// a countdown under the result, once a second (the client draws centerprints over the results screen)
 		const int left = (int)ceil (terrain_hub_dwell.value - (now - hub_complete_at));
-		if (left >= 1 && left != hub_countdown_shown)
+		if (left >= 1 && left != hub_countdown_shown && (!titan || left <= 5)) // the last credit card stands there first
 		{
 			hub_countdown_shown = left;
 			Hub_CenterprintAll (va ("Returning to the hub in %d", left));

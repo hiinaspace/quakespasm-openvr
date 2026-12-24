@@ -1119,6 +1119,19 @@ static void Con_Linefeed (void)
 	memset (&con_text[(con_current % con_totallines) * con_linewidth], ' ', con_linewidth);
 }
 
+// The mission code logs its progress as "hub: ...", "duel: ..." and so on. In single player that log and the
+// player's screen are the same console, so keep those lines out of the notify area unless "developer" is on.
+static qboolean Con_IsServerLog (const char *txt)
+{
+	static const char *const tags[] = {"hub: ", "duel: ", "terrain: ", "mission: ", "director: ", "objective: ", "giant: ", "titan: ", "rig: ", "player: "};
+	if (developer.value)
+		return false;
+	for (size_t i = 0; i < countof (tags); ++i)
+		if (!strncmp (txt, tags[i], strlen (tags[i])))
+			return true;
+	return false;
+}
+
 /*
 ================
 Con_Print
@@ -1155,7 +1168,7 @@ static void Con_Print (const char *txt)
 		mask = 0;
 
 	boundary = true;
-	skipnotify = false;
+	skipnotify = Con_IsServerLog (txt);
 	if (!strncmp (txt, "[skipnotify]", 12))
 	{
 		skipnotify = true;

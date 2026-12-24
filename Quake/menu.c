@@ -1107,6 +1107,8 @@ static void M_PrintScroll (cb_context_t *cbx, int x, int y, int maxwidth, const 
 
 int				m_singleplayer_cursor;
 static qboolean m_singleplayer_showlevels, m_singleplayer_showkarst;
+static cvar_t	menu_karst_row = {"menu_karst_row", "0", CVAR_NONE}; // 1: the cave generator's settings page is in this menu (or use menu_karst)
+static cvar_t	sp_start_map = {"sp_start_map", "start", CVAR_NONE}; // the map New Game starts; a mod's quake.rc can name its hub
 static void M_Menu_Karst_f (void);
 #define SINGLEPLAYER_KARST (3 + !!m_singleplayer_showlevels)
 #define SINGLEPLAYER_FLIGHT (SINGLEPLAYER_KARST + !!m_singleplayer_showkarst)
@@ -1120,7 +1122,7 @@ static void M_Menu_SinglePlayer_f (void)
 	IN_DeactivateForMenu ();
 	key_dest = key_menu;
 	m_state = m_singleplayer;
-	m_singleplayer_showkarst = COM_FileExists ("maps/drgbox.bsp", NULL);
+	m_singleplayer_showkarst = menu_karst_row.value && COM_FileExists ("maps/drgbox.bsp", NULL);
 	if (sv_flight_phase)
 		m_singleplayer_cursor = SINGLEPLAYER_FLIGHT; // the likely reason to open the menu mid-flight
 	else if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
@@ -1210,7 +1212,7 @@ static void M_SinglePlayer_Key (int key)
 			Cbuf_AddText ("maxplayers 1\n");
 			Cbuf_AddText ("deathmatch 0\n"); // johnfitz
 			Cbuf_AddText ("coop 0\n");		 // johnfitz
-			Cbuf_AddText ("map start\n");
+			Cbuf_AddText (va ("map \"%s\"\n", sp_start_map.string));
 			break;
 
 		case 1:
@@ -9341,6 +9343,8 @@ void M_Init (void)
 	Cmd_AddCommand ("menu_singleplayer", M_Menu_SinglePlayer_f);
 	Cmd_AddCommand ("menu_karst", M_Menu_Karst_f);
 	Cvar_RegisterVariable (&karst_menu_demo);
+	Cvar_RegisterVariable (&menu_karst_row);
+	Cvar_RegisterVariable (&sp_start_map);
 	Cmd_AddCommand ("menu_load", M_Menu_Load_f);
 	Cmd_AddCommand ("menu_save", M_Menu_Save_f);
 	Cmd_AddCommand ("menu_maps", M_Menu_Maps_Cmd_f);

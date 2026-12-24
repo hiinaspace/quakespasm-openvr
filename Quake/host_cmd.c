@@ -1729,9 +1729,12 @@ static void Host_Randmap_f (void)
 
 // Stock saves contain edicts but no mission state or edited terrain. Restoring them
 // into a freshly generated shell can leave the player inside rock or outside the cave.
+// The boss fight entered from the hub is the same: a save has its edicts but not that it is a hub run, so the
+// victory would never lead back. Both start over on death, and neither can be saved.
 static qboolean Host_SoloCaveMission (void)
 {
-	return sv.active && svs.maxclients == 1 && terrain_active && SV_Mission_Type () != MISSION_NONE;
+	return sv.active && svs.maxclients == 1 &&
+		   ((terrain_active && SV_Mission_Type () != MISSION_NONE) || (SV_Hub_RunActive () && SV_Giant_Active ()));
 }
 
 /*
@@ -2509,6 +2512,12 @@ static qboolean Host_SavegameWrite (const char *savename, host_savegame_purpose_
 	if (sv.nomonsters)
 	{
 		HOST_SAVEGAME_ERROR ("Can't save when using \"nomonsters\".\n");
+		return false;
+	}
+
+	if (Host_SoloCaveMission ())
+	{
+		HOST_SAVEGAME_ERROR ("Can't save during a mission.\nFinish it, then save in the workshop.\n");
 		return false;
 	}
 

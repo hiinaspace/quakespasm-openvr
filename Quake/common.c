@@ -4552,6 +4552,12 @@ void COM_InitFilesystem (void) // johnfitz -- modified based on topaz's tutorial
 
 	// register the remaining content roots: the main basedir above the extras
 	// added so far, the userdir on top of everything as the write target
+	// a standalone mod folder run without game data of its own: its -game is beside the engine, not in the store's
+	// install. Never its id1, which has no pak0.pak
+	const int game_parm = COM_CheckParm ("-game");
+	if (store_install && game_parm && game_parm < com_argc - 1 && !COM_ModForbiddenChars (com_argv[game_parm + 1]) &&
+		Sys_FileType (va ("%s/%s", host_parms->basedir, com_argv[game_parm + 1])) == FS_ENT_DIRECTORY)
+		COM_AddBaseDir (host_parms->basedir);
 	COM_AddBaseDir (com_basedir);
 	if (host_parms->userdir != host_parms->basedir)
 		COM_AddBaseDir (host_parms->userdir);
