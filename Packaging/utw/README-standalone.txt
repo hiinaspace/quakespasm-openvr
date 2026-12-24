@@ -1,6 +1,6 @@
 UNDER THE WORKSHOP
 
-You need your own copy of Quake.
+You need your own copy of Quake. Saves and settings stay in this folder, in utw.
 
 1. Extract this folder anywhere. Do not put it inside another Quake installation.
 2. Start: @START@.

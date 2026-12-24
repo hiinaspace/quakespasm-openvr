@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=$PWD
-t=$(mktemp -d /tmp/solo-campaign.XXXXXX)
+t=$(mktemp -d "${UTW_TEST_DIR:-/tmp}/solo-campaign.XXXXXX")
 echo "Logs and screenshots in $t"
 if [[ $# -ge 1 ]]; then
 	cp -rs "$(realpath "$1")" "$t/game"
