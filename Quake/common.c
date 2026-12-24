@@ -4554,7 +4554,7 @@ void COM_InitFilesystem (void) // johnfitz -- modified based on topaz's tutorial
 	// added so far, the userdir on top of everything as the write target
 	COM_AddBaseDir (com_basedir);
 	// a standalone mod folder run without game data of its own: its -game is beside the engine, not in the store's
-	// install. It goes above that install, so saves and settings land in the mod's folder too.
+	// install. It goes above that install, so a stale copy there does not win. Writes go to the user's pref dir.
 	const int game_parm = COM_CheckParm ("-game");
 	if (store_install && game_parm && game_parm < com_argc - 1 && !COM_ModForbiddenChars (com_argv[game_parm + 1]) &&
 		Sys_FileType (va ("%s/%s", host_parms->basedir, com_argv[game_parm + 1])) == FS_ENT_DIRECTORY)
