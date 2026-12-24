@@ -113,6 +113,7 @@ typedef struct
 	float	 outward_sign;
 } weak_t;
 
+#define DUEL_MAX_CARDS 32
 static struct
 {
 	qboolean active;
@@ -124,7 +125,8 @@ static struct
 	float	 sky_haze;
 	giant_mesh_t santa_mesh;
 	int muzzle[4];
-	edict_t *sky[72];
+	edict_t *sky[DUEL_MAX_CARDS + 66]; // credit cards, clouds, streaks
+	int		 cards;
 	edict_t *palm;
 	struct
 	{

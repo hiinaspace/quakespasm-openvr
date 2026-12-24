@@ -1,0 +1,10 @@
+# The credits of the boss fight, one card a line, in order: small line | big line
+# A "/" in the big line starts another row (up to three). Any number of cards up to 32: the fall gets as long as
+# they need. The last card stands still under the clouds and the one before it is the last to pass above them.
+# After an edit: tools/giant/build_credits.sh
+UNDER THE WORKSHOP | CLASH AT THE NORTH POLE
+A QUAKE EXPEDITION BY | HIINA
+MOTION REFERENCES | EXPLOSIVE LLC
+WORKSHOP CREW | THANKS FOR PLAYING
+BELOW THE ICE | THE INNER CONTINENT
+MERRY CHRISTMAS | TO BE CONTINUED

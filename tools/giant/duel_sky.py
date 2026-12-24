@@ -6,7 +6,9 @@ inners: the inner continent under the cloud deck, shown once the players fall th
 
 import numpy as np
 from PIL import Image, ImageFont, ImageDraw
+from pathlib import Path
 import struct
+import sys
 
 
 def smooth(x):
@@ -147,22 +149,28 @@ def sprite(path, pixels):
     )
 
 
-def fall_art(folder):
+def credits():
+    """(small line, [big rows]) for each card in credits.txt."""
+    cards = []
+    for line in (Path(__file__).parent / "credits.txt").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            small, big = line.split("|")
+            cards.append((small.strip(), [row.strip() for row in big.split("/")]))
+    return cards
+
+
+def title_cards(folder):
     # Floating title cards in the game world, set in Pillow's bundled font.
-    for i, (small, big) in enumerate(
-        [
-            ("UNDER THE WORKSHOP", "CLASH AT THE NORTH POLE"),
-            ("A QUAKE EXPEDITION BY", "HIINA"),
-            ("MOTION REFERENCES", "EXPLOSIVE LLC"),
-            ("WORKSHOP CREW", "THANKS FOR PLAYING"),
-            ("BELOW THE ICE", "THE INNER CONTINENT"),
-            ("MERRY CHRISTMAS", "TO BE CONTINUED"),
-        ]
-    ):
+    for old in folder.glob("roll*.spr"):
+        old.unlink()
+    for i, (small, big) in enumerate(credits()):
         image = Image.new("L", (2048, 448), 255)
         draw = ImageDraw.Draw(image)
-        for line, limit, y, col in [(small, 84, 90, 111), (big, 200, 270, 254)]:
-            size = limit
+        limit, step = {1: (200, 0), 2: (130, 142), 3: (86, 88)}[len(big)]
+        middle = 300 if len(big) == 3 else 270
+        rows = [(small, 84, 90, 111)]
+        rows += [(row, limit, middle + step * (n - (len(big) - 1) / 2), 254) for n, row in enumerate(big)]
+        for line, size, y, col in rows:
             while draw.textlength(line, ImageFont.load_default(size=size)) > 1960:
                 size -= 4
             draw.text(
@@ -179,6 +187,10 @@ def fall_art(folder):
         ink = np.where(np.arange(a.shape[0])[:, None] < 150, 111, 254)
         a = np.where(a == 255, 255, np.where(a > ink // 2, ink, 1)).astype("u1")
         sprite(folder / f"roll{i}.spr", a)
+
+
+def fall_art(folder):
+    title_cards(folder)
     # Solid billows with a broken rim, lit from above. Sprites cannot blend.
     y, x = np.indices((256, 768))
     rng = np.random.default_rng(87)
@@ -285,3 +297,7 @@ def flight(poses, parts, santa):
     if santa:
         clips["Touchdown"] = ([*range(start, begin), 0], 0.15)
     return clips
+
+
+if __name__ == "__main__":  # only the credit cards: tools/giant/build_credits.sh
+    title_cards(Path(sys.argv[1]))

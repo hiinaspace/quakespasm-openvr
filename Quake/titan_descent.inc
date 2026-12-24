@@ -1,16 +1,20 @@
 // Cinematic staging for giant_duel. Everything is carried by ordinary
 // brush, sprite and alias edicts. No moving collision during the collapse.
-static const char *const cards[] = {
-	"progs/titan/roll0.spr", "progs/titan/roll1.spr", "progs/titan/roll2.spr",
-	"progs/titan/roll3.spr", "progs/titan/roll4.spr", "progs/titan/roll5.spr"
-};
+// The credit cards are progs/titan/roll0.spr, roll1.spr and so on, as many as there are, one per line of
+// tools/giant/credits.txt. The whole descent is timed from their number.
+static char cards[DUEL_MAX_CARDS][32];
+#define DUEL_CARD_FIRST 5.f	// seconds into the fall: the first card
+#define DUEL_CARD_EVERY 4.f	// seconds from one card to the next
+#define DUEL_CARD_RISE	280 // units a second
 #define DUEL_MIST "progs/titan/mist.spr"
 #define DUEL_DUSK "progs/titan/dusk.spr" // the same cloud in cave light
 #define DUEL_WIND "progs/titan/wind.spr"
 #define DUEL_LEAD 6.5f	// from the last beacon to the hatch breaking
 #define DUEL_SHAFT 3960		// how far up the shaft Santa starts, his feet just above the hatch
-#define DUEL_BREAK 25.5f	// seconds into the fall: the cloud deck
+// Seconds into the fall: the cloud deck once the last card but one is by, what is under it, and the last card.
+#define DUEL_BREAK (DUEL_CARD_FIRST + DUEL_CARD_EVERY * q_max (0, giant.cards - 2) + 6.5f)
 #define DUEL_REVEAL (DUEL_BREAK + 1.5f)
+#define DUEL_LAST (DUEL_REVEAL + 2.4f)
 
 /*
 The credits fall past rock towards a cloud sea; under it is the inner continent. Each client gets both skies
@@ -65,8 +69,13 @@ static void Duel_Sky (float air)
 
 static void Duel_Scenery (void)
 {
-	for (int i = 0; i < countof (cards); i++)
-		SV_Precache_Model (cards[i]);
+	for (giant.cards = 0; giant.cards < DUEL_MAX_CARDS; giant.cards++)
+	{
+		q_snprintf (cards[giant.cards], sizeof (cards[0]), "progs/titan/roll%d.spr", giant.cards);
+		if (!COM_FileExists (cards[giant.cards], NULL))
+			break;
+		SV_Precache_Model (cards[giant.cards]);
+	}
 	SV_Precache_Model (DUEL_MIST);
 	SV_Precache_Model (DUEL_DUSK);
 	SV_Precache_Model (DUEL_WIND);
@@ -225,7 +234,10 @@ static void Duel_Wind (float t)
 	for (int i = 0; i < countof (giant.sky); i++)
 	{
 		edict_t *e = giant.sky[i];
-		qboolean title = i < countof (cards), mist = i < 23;
+		const int air = i - DUEL_MAX_CARDS; // clouds, then streaks, after the card slots
+		const qboolean title = air < 0, mist = air < 17, last = i == giant.cards - 1;
+		if (title && i >= giant.cards)
+			continue;
 		const char *model = title ? cards[i] : mist ? (t < DUEL_REVEAL ? DUEL_DUSK : DUEL_MIST) : DUEL_WIND;
 		if (!e)
 		{
@@ -236,8 +248,8 @@ static void Duel_Wind (float t)
 		// Cards rise in front of the players. Clouds keep to the sides and the
 		// far distance so they never cover a card. Streaks pass close by.
 		// "To be continued" waits for the view under the clouds.
-		const float start = i == countof (cards)-1 ? DUEL_REVEAL + 2.4f : 5+3.6f*i;
-		const float z = title ? q_min (1180 + (t-start)*330, i == countof (cards)-1 ? 1560.f : 1e9f) :
+		const float start = last ? DUEL_LAST : DUEL_CARD_FIRST + DUEL_CARD_EVERY*i;
+		const float z = title ? (t < start ? -1e9f : q_min (1180 + (t-start)*DUEL_CARD_RISE, last ? 1560.f : 1e9f)) :
 			-3250 + fmodf (i*2171+t*(mist ? 900+i*31 : 3400+i*23),7200);
 		if (z < -3250 || z > 3950)
 		{
@@ -279,10 +291,45 @@ static void Duel_Wind (float t)
 	}
 }
 
+// Seconds until the last credit card stands still; the hub waits for it. 0 when there is nothing to wait for.
+float SV_Giant_CreditsLeft (void)
+{
+	if (!SV_Giant_Active () || !giant.duel || giant.ent->v.health > 0)
+		return 0;
+	return q_max (0.f, giant.ent->v.ltime + 3 + DUEL_LAST + 1.5f - (float)sv.qcvm.time);
+}
+
+// Won: nobody dies any more, and whoever is down gets up to see the fall. Left dead, a player would watch it from
+// the floor without the cards, and alone would restart the fight with the next button.
+static void Duel_Raise (void)
+{
+	const int self = pr_global_struct->self;
+	for (int i = 0; i < svs.maxclients; i++)
+		if (svs.clients[i].active && svs.clients[i].spawned)
+			svs.clients[i].edict->v.takedamage = 0;
+	for (int i = 0; i < svs.maxclients; i++)
+	{
+		edict_t *p = svs.clients[i].edict;
+		if (!svs.clients[i].active || !svs.clients[i].spawned || (p->v.health > 0 && !p->v.deadflag))
+			continue;
+		pr_global_struct->time = qcvm->time;
+		pr_global_struct->self = EDICT_TO_PROG (p);
+		PR_ExecuteProgram (pr_global_struct->SetNewParms);
+		pr_global_struct->self = EDICT_TO_PROG (p);
+		PR_ExecuteProgram (pr_global_struct->PutClientInServer);
+		p->v.waterlevel = 0; // the body's, see Flight_Respawn
+		p->v.watertype = CONTENTS_EMPTY;
+		p->v.takedamage = 0;
+		Con_Printf ("duel: player %d gets up for the fall\n", i + 1);
+	}
+	pr_global_struct->self = self;
+}
+
 static void Duel_Freefall (float now)
 {
 	edict_t *boss = giant.ent, *s = giant.santa;
 	float t = now-boss->v.ltime;
+	Duel_Raise ();
 	if (t < 3)
 	{
 		if (now >= giant.next_pad_fx)

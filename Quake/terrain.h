@@ -495,6 +495,7 @@ void SV_Giant_Frame (void); // before entities think
 int	 SV_Giant_Active (void);
 const char *SV_Giant_FinaleMap (void);
 int SV_Giant_TitanDefeated (void);
+float SV_Giant_CreditsLeft (void); // seconds of the duel's credits still to come
 void SV_Giant_RestoreFinale (void);
 int	 SV_Giant_TraceRay (const float start[3], const float end[3], float max_frac, float *frac, giant_attach_t *at);
 int	 SV_Giant_AttachPoint (const giant_attach_t *at, float out[3]);
