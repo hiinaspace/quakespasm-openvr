@@ -82,8 +82,10 @@ send 'kill'
 sleep 4
 press space; press Return
 waitfor 'hub: this level was entered from the hub' 2 25
+send 'god' # the kill below queues a restart only for a living player
 sleep 6
-echo 'kill' >>cmd$n; send 'giant_defeat' # down at the last blow: still sees the credits
+# Down at the last blow, with the restart that a death queues still pending: still sees the credits.
+printf 'kill\ngiant_defeat\n' >>cmd$n; sleep .5
 waitfor 'gets up for the fall'
 waitfor 'duel: floor rupture'
 date +%s.%N >fall
