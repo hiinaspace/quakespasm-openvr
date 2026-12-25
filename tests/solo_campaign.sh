@@ -68,7 +68,7 @@ done
 send 'save s0' # the first slot of the Load menu
 sleep 3
 send quit
-waitfor '^exit '  || true
+waitfor '^exit ' 1 150
 n=2
 sleep 7
 press Return; press Down; press Return; shot menu-load; press Return
@@ -82,11 +82,14 @@ send 'kill'
 sleep 4
 press space; press Return
 waitfor 'hub: this level was entered from the hub' 2 25
+waitfor 'Light beacons: 0/3' 2 # commands sent while the level loads are lost, and the monsters are quick
 send 'god' # the kill below queues a restart only for a living player
-sleep 6
+waitfor 'godmode ON'
+sleep 3
 # Down at the last blow, with the restart that a death queues still pending: still sees the credits.
-printf 'kill\ngiant_defeat\n' >>cmd$n; sleep .5
+dead=$(count 'already dead'); printf 'kill\ngiant_defeat\n' >>cmd$n; sleep .5
 waitfor 'gets up for the fall'
+if [[ $(count 'already dead') -gt $dead ]]; then echo 'FAIL: dead before the last blow, nothing tested'; send quit; exit 1; fi
 waitfor 'duel: floor rupture'
 date +%s.%N >fall
 for ((s = 0; s < 110; s++)); do

@@ -1817,10 +1817,10 @@ static void Host_Restart_f (void)
 
 	if (cmd_source != src_command)
 		return;
-	if (svs.changelevel_issued && SV_Giant_CreditsLeft () > 0)
+	if (SV_Giant_CreditsLeft () > 0)
 	{
 		// A dead player's respawn, queued as the Titan went down. They are up again and the fight is won.
-		svs.changelevel_issued = false;
+		svs.changelevel_issued = false; // or the way back to the hub would wait for this restart
 		return;
 	}
 	Host_SavegameDrain ();
