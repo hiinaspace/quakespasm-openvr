@@ -2770,12 +2770,11 @@ static void KarstActivate (void)
 	KarstSpawnPoint (KARST_EXIT, 0, 0, anchors, point);
 	if (!KarstFloor (point, false, spot))
 	{
+		// Rock, a rough floor or a kit piece can take the exact spot in any mission (Deep Hold, seed 27).
 		terrain_karst_layout_t layout;
-		if (!KarstExpedition ())
-			Host_Error ("Karst extraction has no floor");
 		KarstLayout (&layout);
 		if (!KarstNearbyFloor (point, false, NULL, 0, spot) && !ExpeditionPad (layout.point[KARST_EXIT], 0, 0, spot))
-			Host_Error ("Expedition extraction has no floor near the exit");
+			Host_Error ("Karst extraction has no floor near the exit");
 		Con_Printf ("mission: adjusted extraction to nearby floor\n");
 	}
 	const char *model = UTW_LIFT_MODEL;
