@@ -12,9 +12,9 @@ Save in the workshop, between missions. A mission or the boss fight starts over 
 If the game found your Steam, GOG or Epic Quake by itself, saves and settings go to your user folder
 (%APPDATA%\vkQuake\utw on Windows). Otherwise they go to the utw folder here.
 
-Co-op for up to four: open the console and enter   exec host.cfg
-Friends with the same version open the console and enter   connect <your address>
-UDP port 26000 has to reach the host.
+Co-op for up to four: one player starts @HOST@.
+The others start the game as usual, then pick Multiplayer, Join a Game, and type the host's address.
+Everyone needs the same version. Over the internet, the host forwards UDP port 26000 to their computer.
 
 You need a graphics card with a current Vulkan driver.
 Source: https://github.com/hiinaspace/quakespasm-openvr

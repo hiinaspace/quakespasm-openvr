@@ -32,15 +32,19 @@ win=$(assemble win-x64)
 [[ -f "$win/quakespasm-openvr.exe" ]] || { echo "no Windows engine in $update" >&2; exit 1; }
 printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" quakespasm-openvr.exe -game utw -novr %%*\r\n' >"$win/Play Under the Workshop.bat"
 printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" quakespasm-openvr.exe -game utw -vr %%*\r\n' >"$win/Play Under the Workshop (VR).bat"
-sed "s/@START@/Play Under the Workshop.bat, or the one marked (VR) with your headset already running/" "$here/README-standalone.txt" | sed 's/$/\r/' >"$win/README.txt"
+printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" quakespasm-openvr.exe -game utw -novr +exec host.cfg %%*\r\n' >"$win/Host Co-op.bat"
+printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" quakespasm-openvr.exe -game utw -vr +exec host.cfg %%*\r\n' >"$win/Host Co-op (VR).bat"
+sed "s/@HOST@/Host Co-op.bat, or the one marked (VR)/; s/@START@/Play Under the Workshop.bat, or the one marked (VR) with your headset already running/" "$here/README-standalone.txt" | sed 's/$/\r/' >"$win/README.txt"
 
 linux=$(assemble linux-x64)
 for mode in "" -vr; do
 	f="$linux/play-under-the-workshop$mode.sh"
 	printf '#!/bin/sh\ncd "$(dirname "$(readlink -f "$0")")" && exec ./quakespasm-openvr -game utw %s "$@"\n' "${mode:--novr}" >"$f"
-	chmod +x "$f"
+	h="$linux/host-co-op$mode.sh"
+	sed 's/ "\$@"/ +exec host.cfg "$@"/' "$f" >"$h"
+	chmod +x "$f" "$h"
 done
-sed "s/@START@/.\/play-under-the-workshop.sh, or .\/play-under-the-workshop-vr.sh with your headset already running/" "$here/README-standalone.txt" >"$linux/README.txt"
+sed "s/@HOST@/.\/host-co-op.sh, or .\/host-co-op-vr.sh/; s/@START@/.\/play-under-the-workshop.sh, or .\/play-under-the-workshop-vr.sh with your headset already running/" "$here/README-standalone.txt" >"$linux/README.txt"
 
 find "$work" -iname 'pak[0-9].pak' | grep . && { echo "refusing: game data in the package" >&2; exit 1; } || true
 (cd "$work" && python3 -I -c 'import shutil,sys; shutil.make_archive(sys.argv[1], "zip", ".", sys.argv[2])' "$out/$(basename "$win")" "$(basename "$win")")
